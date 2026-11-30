@@ -661,6 +661,17 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 					draw_component_properties(ENTITY_COMPONENT::BEHAVIOR, entity);
 				}
 
+				ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+				if (entity.hasComponent<ConstraintComponent>() && ImGui::CollapsingHeader("Constraint"))
+				{
+					draw_component_properties(ENTITY_COMPONENT::CONSTRAINT, entity);
+				}
+
+				// "What's holding this crate?" without F8: constraint entities
+				// that name this body.
+				if (entity.hasComponent<PhysicsComponent>())
+					drawConstraintsOnBody(entity);
+
 				ImGui::Separator();
 
 				if (ImGui::Button("Add Component..."))

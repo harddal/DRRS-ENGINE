@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    RAGDOLL TEST PROP (2026-09-30) - Akanthasaur from the monster pack, with no
+    behaviour: it spawns holding frame 0 of its first clip and does nothing.
+    It exists so the ragdoll generator can be tried on a non-humanoid rig:
+
+        spawn npc/monster_akanthasaur      (at the crosshair)
+        ragdoll_generate              (read the report)
+        ragdoll_test                  (kill it and go limp)
+
+    There is no .ragdoll beside the mesh, so the profile is generated in memory
+    on first use. See "To Do Lists/ragdoll_physics_plan.md", phase 5.
+-->
+<cereal>
+    <entity>
+        <descriptor>
+            <value0>
+                <name>monster_akanthasaur</name>
+                <type>2</type>
+                <isDebug>false</isDebug>
+                <isSerializable>true</isSerializable>
+            </value0>
+        </descriptor>
+        <transform>
+            <value0>
+                <position.X>0</position.X>
+                <position.Y>0</position.Y>
+                <position.Z>0</position.Z>
+                <rotation.X>0</rotation.X>
+                <rotation.Y>0</rotation.Y>
+                <rotation.Z>0</rotation.Z>
+                <scale.X>1</scale.X>
+                <scale.Y>1</scale.Y>
+                <scale.Z>1</scale.Z>
+                <initialposition.X>0</initialposition.X>
+                <initialposition.Y>0</initialposition.Y>
+                <initialposition.Z>0</initialposition.Z>
+                <initialrotation.X>0</initialrotation.X>
+                <initialrotation.Y>0</initialrotation.Y>
+                <initialrotation.Z>0</initialrotation.Z>
+                <initialscale.X>1</initialscale.X>
+                <initialscale.Y>1</initialscale.Y>
+                <initialscale.Z>1</initialscale.Z>
+                <isParent>false</isParent>
+                <isChild>false</isChild>
+                <parent_name/>
+                <children_names/>
+            </value0>
+        </transform>
+        <render>
+            <value0>
+                <isVisible>true</isVisible>
+            </value0>
+        </render>
+        <mesh>
+            <value0>
+                <mesh>content/mesh/npc/monsters/Akanthasaur/Akanthasaur.glb</mesh>
+                <isAnimated>true</isAnimated>
+                <castShadows>true</castShadows>
+                <receiveShadows>true</receiveShadows>
+                <textures size="dynamic"/>
+                <isVisible>true</isVisible>
+                <transparent>false</transparent>
+                <disableZDraw>false</disableZDraw>
+                <recalculateNormals>false</recalculateNormals>
+                <texturePointFilter>false</texturePointFilter>
+                <renderMaterial>0</renderMaterial>
+                <isViewmodel>false</isViewmodel>
+                <navCookable>false</navCookable>
+            </value0>
+        </mesh>
+        <damagereceiver>
+            <value0>
+                <threshold>100</threshold>
+            </value0>
+        </damagereceiver>
+    </entity>
+</cereal>

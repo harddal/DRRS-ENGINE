@@ -19,6 +19,11 @@
 PlayerData g_PlayerData;
 CameraFX g_CameraFX;
 
+// Per-frame swim diagnostics to swim_trace.log, toggled by the swim_trace
+// console command. A plain global rather than a cvar: cvars are cleared on
+// scene load. TEMPORARY -- remove once the surfacing bounce is understood.
+bool g_swimTrace = false;
+
 #define vec3_t PxVec3
 
 
@@ -78,6 +83,14 @@ const float
 	                              // rises past the rest line — the surface tension
 	                              // that stops a held jump walking you out of the
 	                              // pool and into a mid-air hover
+	g_swimSurfaceArrive =  4.0f,  // 1/sec — rising toward the rest line, upward
+	                              // speed is capped at (distance left * this), so
+	                              // the eye ARRIVES at the waterline instead of
+	                              // overshooting it. The pull above is weaker than
+	                              // the held-jump drive, so on its own it could
+	                              // never stop a rise: the chest cleared the
+	                              // water, the swim flag dropped, and gravity
+	                              // dunked the player straight back under
 
 	// Water jump: the hop that gets you out at a ledge. Without it the swim flag
 	// simply drops at the lip, gravity returns, and the player bobs against the
@@ -283,6 +296,10 @@ void PlayerController::update(float dt)
 		m_isDead = true;
 		m_deathTime = currentTime;
 		lockPlayer(true);
+
+		// Weapons stop being ticked while dead; let the one in hand drop what it
+		// is running on its own (the gravity gun's held prop and hum).
+		m_weaponController.onPlayerDeath();
 		m_targetCrouchHeight = 0.2f;
 		player.getComponent<SoundComponent>().play("die");
 	}
@@ -335,6 +352,15 @@ void PlayerController::update(float dt)
 	if (!isPlayerLocked() && !g_PlayerInventoryIsDisplaying)
 	{
 		mouseDelta = InputManager::Get()->getMouseDelta();
+
+		// The weapon has claimed the mouse (gravity gun: USE held rotates the
+		// held prop). Still read above — that call is what keeps mouse-look
+		// engaged and the cursor locked — but it turns the prop, not the view.
+		if (m_weaponController.capturesMouseLook())
+		{
+			m_weaponController.feedMouseLook(mouseDelta);
+			mouseDelta = vector2df(0.0f, 0.0f);
+		}
 
 		// Zoom-proportional sensitivity.
 		//
@@ -482,7 +508,14 @@ void PlayerController::update(float dt)
 	// The fall-damage and landing guards further down deliberately keep testing
 	// the RAW isSwimming(), so touching the pool floor mid-hop still is not a
 	// landing and still cannot charge fall damage.
-	const bool swimming = isSwimming() && currentTime >= m_waterJumpUntil;
+	//
+	// Not const: a water jump or wade hop that fires THIS frame clears it below.
+	// Computed before the jump block, it would otherwise still be true on the
+	// launch frame, and the swim branch would drag the kick and then clamp it to
+	// g_swimFloatSpeed (no swimVertInput is set on that path) -- turning a 9.5
+	// u/s hop into a 2.2 u/s twitch that the following ballistic window's
+	// gravity dropped straight back into the water.
+	bool swimming = isSwimming() && currentTime >= m_waterJumpUntil;
 
 	// Vertical swim drive, collected from the jump/crouch keys below and applied
 	// as an acceleration in the swim movement branch.
@@ -594,6 +627,7 @@ void PlayerController::update(float dt)
 				{
 					m_jumpConsumed  = true;
 					jumpedThisFrame = true;
+					swimming        = false;   // ballistic from this frame on
 				}
 				else if (!m_jumpConsumed && g_isOnSurface && eyeY > m_waterSurfaceY)
 				{
@@ -606,6 +640,7 @@ void PlayerController::update(float dt)
 					// Same window the water jump uses: let it fly ballistically
 					// instead of being damped straight back down by the swim branch.
 					m_waterJumpUntil   = currentTime + 250;
+					swimming           = false;
 				}
 				else
 				{
@@ -656,7 +691,10 @@ void PlayerController::update(float dt)
 			}
 		}
 
-		if (InputManager::Get()->isActionPressed("use") && !g_used)
+		// Not while USE belongs to the weapon — rotating a held prop must not
+		// also press whatever button is behind it.
+		if (InputManager::Get()->isActionPressed("use") && !g_used
+			&& !m_weaponController.capturesMouseLook())
 		{
 			auto raycast_data = RenderManager::Get()->raycastWorldPosition(
 				RenderManager::Get()->sceneManager()->getActiveCamera()->getPosition(),
@@ -888,6 +926,18 @@ void PlayerController::update(float dt)
 				// Only the BUOYANT rise is capped. A deliberate swim up is not.
 				if (swimVertInput <= 0.0f && vel.Y > g_swimFloatSpeed)
 					vel.Y = g_swimFloatSpeed;
+
+				// ...except by the distance left to the rest line. Any upward
+				// speed still carried AT the waterline is what launches the
+				// chest out of the water, and once the swim flag drops nothing
+				// but gravity is left to answer it. Not while standing on the
+				// bottom: wading out up a ramp must stay free to climb.
+				if (!g_isOnSurface)
+				{
+					const float arriveCap = below * g_swimSurfaceArrive;
+					if (vel.Y > arriveCap)
+						vel.Y = arriveCap;
+				}
 			}
 			else if (!g_isOnSurface && below > -2.0f)
 			{
@@ -899,6 +949,13 @@ void PlayerController::update(float dt)
 				// The -2.0f floor keeps a stale or never-pushed waterline (a
 				// console-forced swim, say) from applying this far from any
 				// actual water.
+				//
+				// No upward speed survives up here either: the held-jump drive
+				// (g_swimVertAccel) out-pulls g_swimSurfacePull, so a rise that
+				// slipped past the rest line would otherwise keep climbing until
+				// the chest test dropped out.
+				if (vel.Y > 0.0f)
+					vel.Y = 0.0f;
 				vel.Y -= std::min(-below, 1.0f) * g_swimSurfacePull * dtSec;
 			}
 		}
@@ -1112,6 +1169,7 @@ void PlayerController::update(float dt)
 	filterData.word0 = RHG_STATIC | RHG_DYNAMIC | RHG_CLIP_PLAYER;  // static, kinematic/dynamic, and playerclip brushes
 	
 	physx::PxControllerFilters filters(&filterData);
+	filters.mFilterCallback = CharacterInteraction::moveFilter(); // walk through small debris
 
 	float elapsedSeconds = dt / 1000.0f;
 
@@ -1153,6 +1211,14 @@ void PlayerController::update(float dt)
 		m_playerVelocity.set(0.0f, 0.0f, 0.0f);
 		g_isOnSurface = false;
 	}
+
+	// Simulated bodies: pushes, weight and the ride on a floating prop. Handed
+	// the player's OWN motion, before the kinematic-mover delta below is added,
+	// so an elevator's speed never counts as the player shoving.
+	if (m_noclip)
+		CharacterInteraction::reset(m_physicsBody);
+	else
+		cct.displacement += CharacterInteraction::beforeMove(m_physicsBody, *cct.controller, cct.displacement, elapsedSeconds);
 
 	// Ride kinematic movers (elevators, doors): PhysX CCTs are not carried by
 	// kinematic platforms, so track the actor under our feet and add its
@@ -1200,7 +1266,45 @@ void PlayerController::update(float dt)
 	}
 	else
 	{
+		const double traceYBefore = cct.controller->getPosition().y;
 		collisionFlags = cct.controller->move(cct.displacement, 0.001f, elapsedSeconds, filters);
+		CharacterInteraction::afterMove(m_physicsBody, *cct.controller, isSwimming());
+
+		// --- swim_trace (TEMPORARY) ------------------------------------------
+		// Logged while in or near water. wantDY vs gotDY is the tell for a
+		// collision: the CCT was asked to move and something stopped it.
+		static int s_traceTail = 0;
+		if (isSwimming() || m_isHeadUnderWater)
+			s_traceTail = 90;   // keep logging ~1.5 s after leaving the water
+		if (g_swimTrace && s_traceTail > 0)
+		{
+			--s_traceTail;
+			static std::ofstream s_trace;
+			if (!s_trace.is_open())
+			{
+				s_trace.open("swim_trace.log", std::ios::out | std::ios::trunc);
+				s_trace << "t dt cctY smY eyeY surf below velY wantDY gotDY "
+				           "isSwim swimming headUnder onSurf flags(D/U/S) wjLeft jump jumpConsumed isJumping\n";
+			}
+			const float eyeY  = camera.camera->getAbsolutePosition().Y;
+			const double yNow = cct.controller->getPosition().y;
+			char line[512];
+			snprintf(line, sizeof(line),
+				"%d %d %.3f %.3f %.3f %.3f %.3f %.3f %.4f %.4f %d %d %d %d %d%d%d %d %d %d %d\n",
+				currentTime, static_cast<int>(dt),
+				yNow, m_smoothedY, eyeY, m_waterSurfaceY,
+				(m_waterSurfaceY + g_swimEyeRest) - eyeY, m_playerVelocity.Y,
+				cct.displacement.y, static_cast<float>(yNow - traceYBefore),
+				isSwimming() ? 1 : 0, swimming ? 1 : 0, m_isHeadUnderWater ? 1 : 0, g_isOnSurface ? 1 : 0,
+				(collisionFlags & PxControllerCollisionFlag::eCOLLISION_DOWN)  ? 1 : 0,
+				(collisionFlags & PxControllerCollisionFlag::eCOLLISION_UP)    ? 1 : 0,
+				(collisionFlags & PxControllerCollisionFlag::eCOLLISION_SIDES) ? 1 : 0,
+				m_waterJumpUntil - currentTime,
+				InputManager::Get()->isActionPressed("jump") ? 1 : 0,
+				m_jumpConsumed ? 1 : 0, m_isJumping ? 1 : 0);
+			s_trace << line;
+			s_trace.flush();
+		}
 	}
 	
 	// Frame-based buffering to prevent collision flag flicker from causing head bob jitter
@@ -1401,7 +1505,8 @@ void PlayerController::update(float dt)
 	// The F2 tuner's cursor request is handed over rather than taken: this is
 	// the only place that can see both controllers, and InventoryController is
 	// the single writer of the cursor and input-lock flags.
-	m_inventoryController.update(m_weaponController.isViewmodelDebugOpen());
+	m_inventoryController.update(m_weaponController.isViewmodelDebugOpen() || m_weaponController.weaponWantsCursor(),
+		Engine::Get()->isDebugConsoleVisible());
 #endif
 
 	// A .pak carrying a player.sav was loaded. Applied HERE, after the weapon

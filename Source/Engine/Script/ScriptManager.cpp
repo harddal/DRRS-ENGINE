@@ -98,87 +98,128 @@ int ScriptManager::execute(std::string module, std::string function, int entid)
     return 0;
 }
 
-int ScriptManager::execute(ScriptComponent script, asIScriptFunction* function, int entid)
+int ScriptManager::run(asIScriptFunction* func, const std::string& module, int entid, bool* ret)
 {
-    /*if (!function) {
+    if (!func)
+        return asNO_FUNCTION;
 
-        spdlog::warn("ScriptManager - Script Execute Error: Main entry point not defined in script module [" + script.module + "]", LOG_ERROR);
-        return 0;
-    }*/
+    // A hook is already running on the shared context: this call came from inside
+    // it. Save its state, run ours, then restore it.
+    const bool nested = m_executionContext->GetState() == asEXECUTION_ACTIVE;
+    if (nested)
+    {
+        const int pr = m_executionContext->PushState();
+        if (pr < 0)
+        {
+            spdlog::error("ScriptManager - Could not nest a call into module '{}' ({})", module, pr);
+            return pr;
+        }
+    }
 
-    auto r = m_executionContext->Prepare(function);
-    if (r == asNO_FUNCTION)
+    auto r = m_executionContext->Prepare(func);
+    if (r < 0)
     {
-        spdlog::error(
-            "ScriptManager - Failed to create the script context for module \'" + script.module +
-            "\'. Script function pointer was null");
-    }
-    if (r == asCONTEXT_ACTIVE)
-    {
-        spdlog::error(
-            "ScriptManager - Failed to create the script context for module \'" + script.module +
-            "\'. Context is already active/suspended");
-    }
-    if (r == asINVALID_ARG)
-    {
-        spdlog::error(
-            "ScriptManager - Failed to create the script context for module \'" + script.module +
-            "\'. Invalid function argument");
-    }
-    if (r == asOUT_OF_MEMORY)
-    {
-        spdlog::error(
-            "ScriptManager - Failed to create the script context for module \'" + script.module +
-            "\'. Context ran out of memory allocating script function call stack");
+        switch (r)
+        {
+        case asCONTEXT_ACTIVE:
+            spdlog::error("ScriptManager - Failed to prepare a call in module '{}'. Context is already active/suspended", module); break;
+        case asINVALID_ARG:
+            spdlog::error("ScriptManager - Failed to prepare a call in module '{}'. Invalid function argument", module); break;
+        case asOUT_OF_MEMORY:
+            spdlog::error("ScriptManager - Failed to prepare a call in module '{}'. Out of memory allocating the call stack", module); break;
+        default:
+            spdlog::error("ScriptManager - Failed to prepare a call in module '{}' ({})", module, r); break;
+        }
+
+        if (nested) m_executionContext->PopState();
+        return r;
     }
 
     m_executionContext->SetArgDWord(0, entid);
     r = m_executionContext->Execute();
 
-    if (r != asEXECUTION_FINISHED)
+    if (r == asEXECUTION_FINISHED)
     {
-        if (r == asEXECUTION_ABORTED)
-        {
-            spdlog::debug("--> The script module [" + script.module + "] was aborted before it could finish");
-        }
-        else if (r == asEXECUTION_EXCEPTION)
-        {
-            spdlog::warn("--> The script module [" + script.module + "] ended with an exception");
+        // AngelScript returns bool in the low byte of the return register.
+        if (ret) *ret = m_executionContext->GetReturnByte() != 0;
+    }
+    else if (r == asEXECUTION_ABORTED)
+    {
+        spdlog::debug("--> The script module [" + module + "] was aborted before it could finish");
+    }
+    else if (r == asEXECUTION_EXCEPTION)
+    {
+        spdlog::warn("--> The script module [" + module + "] ended with an exception");
 
-            auto func = m_executionContext->GetExceptionFunction();
-            spdlog::debug("    func: " + string(func->GetDeclaration()));
-            spdlog::debug("    modl: " + string(func->GetModuleName()));
-            spdlog::debug("    sect: " + string(func->GetScriptSectionName()));
-            spdlog::debug("    line: " + to_string(m_executionContext->GetExceptionLineNumber()));
-            spdlog::debug("    desc: " + string(m_executionContext->GetExceptionString()));
+        auto exFunc = m_executionContext->GetExceptionFunction();
+        if (exFunc)
+        {
+            spdlog::debug("    func: " + string(exFunc->GetDeclaration()));
+            spdlog::debug("    modl: " + string(exFunc->GetModuleName() ? exFunc->GetModuleName() : ""));
+            spdlog::debug("    sect: " + string(exFunc->GetScriptSectionName() ? exFunc->GetScriptSectionName() : ""));
         }
-        else
-            spdlog::debug(
-                "--> The script module [" + script.module + "] ended for some unforeseen reason (" + to_string(r) +
-                string(")"));
+        spdlog::debug("    line: " + to_string(m_executionContext->GetExceptionLineNumber()));
+        spdlog::debug("    desc: " + string(m_executionContext->GetExceptionString()));
+    }
+    else
+    {
+        spdlog::debug(
+            "--> The script module [" + module + "] ended for some unforeseen reason (" + to_string(r) + ")");
     }
 
+    if (nested) m_executionContext->PopState();
+    return r;
+}
+
+int ScriptManager::execute(const ScriptInstance& s, ScriptHook h, int entid)
+{
+    run(s.hook(h), s.module, entid, nullptr);
     return 0;
 }
 
-bool ScriptManager::executeBool(ScriptComponent script, asIScriptFunction* function, int entid, bool fallback)
+bool ScriptManager::executeBool(const ScriptInstance& s, ScriptHook h, int entid, bool fallback)
 {
-    if (!function)
+    if (!s.hook(h))
         return fallback;
 
-    if (m_executionContext->Prepare(function) < 0)
-        return fallback;
-
-    m_executionContext->SetArgDWord(0, entid);
-
-    if (m_executionContext->Execute() != asEXECUTION_FINISHED)
+    bool result = fallback;
+    if (run(s.hook(h), s.module, entid, &result) != asEXECUTION_FINISHED)
     {
-        spdlog::warn("ScriptManager - predicate in module [" + script.module + "] did not complete");
+        spdlog::warn("ScriptManager - predicate in module [" + s.module + "] did not complete");
         return fallback;
     }
 
-    // AngelScript returns bool in the low byte of the return register.
-    return m_executionContext->GetReturnByte() != 0;
+    return result;
+}
+
+void ScriptManager::dispatch(ScriptComponent& c, ScriptHook h, int entid)
+{
+    // By index, re-reading size() each step. Kills are deferred, so a hook should
+    // never change the list -- this is cheap insurance.
+    for (size_t i = 0; i < c.scripts.size(); ++i)
+    {
+        const ScriptInstance& s = c.scripts[i];
+        if (!s.enabled || !s.initialized || !s.hook(h)) continue;
+
+        execute(s, h, entid);
+    }
+}
+
+bool ScriptManager::all(ScriptComponent& c, ScriptHook h, int entid, bool fallback)
+{
+    bool any = false;
+
+    for (size_t i = 0; i < c.scripts.size(); ++i)
+    {
+        const ScriptInstance& s = c.scripts[i];
+        if (!s.enabled || !s.initialized || !s.hook(h)) continue;
+
+        any = true;
+        if (!executeBool(s, h, entid, fallback))
+            return false;
+    }
+
+    return any ? true : fallback;
 }
 
 void ScriptManager::MessageCallback(const asSMessageInfo* msg, void* param)
@@ -243,200 +284,137 @@ int ScriptManager::compile(std::string filename, std::string module)
     return r;
 }
 
-int ScriptManager::compile(ScriptComponent& script)
+static AS_DATA_TYPE dataTypeFromDecl(const std::string& decl)
 {
+    const auto type = decl.substr(0, decl.find_first_of(' '));
+
+    if (type == "int")      return AS_DATA_TYPE::INT;
+    if (type == "bool")     return AS_DATA_TYPE::BOOL;
+    if (type == "float")    return AS_DATA_TYPE::FLOAT;
+    if (type == "string")   return AS_DATA_TYPE::STRING;
+    if (type == "vector2d") return AS_DATA_TYPE::VECTOR2;
+    if (type == "vector3d") return AS_DATA_TYPE::VECTOR3;
+
+    // uint, double, arrays, handles, const ... -- not editable, never saved
+    return AS_DATA_TYPE::NO_TYPE;
+}
+
+int ScriptManager::compile(ScriptInstance& s)
+{
+    if (s.module.empty())
+        s.module = newModuleName();
+
+    s.built = false;
+    s.compileFailed = true;
+    s.hooks.fill(nullptr);
+    s.globals.clear();
+    s.global_values.clear();
+    s.exposed_global_indexes.clear();
+
     int r;
 
     CScriptBuilder builder;
 
-    r = builder.StartNewModule(m_engine, script.module.c_str());
+    r = builder.StartNewModule(m_engine, s.module.c_str());
     if (r < 0)
     {
-        spdlog::warn("ScriptManager - Failed to start new module [" + script.module + "]");
+        spdlog::warn("ScriptManager - Failed to start new module [" + s.module + "]");
         return r;
     }
 
-    r = builder.AddSectionFromFile(std::string(script.script).c_str());
+    r = builder.AddSectionFromFile(s.file.c_str());
     if (r < 0)
     {
-        spdlog::warn("ScriptManager - Failed to add script file " + std::string(script.script));
+        spdlog::warn("ScriptManager - Failed to add script file " + s.file);
         return r;
     }
 
     r = builder.BuildModule();
     if (r < 0)
     {
-        spdlog::warn("ScriptManager - Failed to build the module [" + script.module + "]");
+        spdlog::warn("ScriptManager - Failed to build the module [" + s.module + "] from " + s.file);
         return r;
     }
 
-    // Populate the list of global vars index and names
-    script.globals.clear();
-    std::vector<std::pair<int, std::string>>().swap(script.globals);
-    script.global_values.clear();
-    std::vector<std::pair<AS_DATA_TYPE, void*>>().swap(script.global_values);
-    script.exposed_global_indexes.clear();
-    std::vector<int>().swap(script.exposed_global_indexes);
+    asIScriptModule* mod = builder.GetModule();
 
-    int count = m_engine->GetModule(script.module.c_str())->GetGlobalVarCount();
+    // Populate the list of global vars index and names
+    const int count = mod->GetGlobalVarCount();
     for (auto n = 0; n < count; n++)
     {
-        auto decl = string(builder.GetModule()->GetGlobalVarDeclaration(n));
-        script.globals.emplace_back(pair<int, string>(n, decl));
+        auto decl = string(mod->GetGlobalVarDeclaration(n));
+        s.globals.emplace_back(n, decl);
 
-        if (!builder.GetMetadataForVar(n).empty()) {
-            std::string meta_data = builder.GetMetadataForVar(n).back(); // DEBUG: Function changed may cause crash
-            if (meta_data == "export") { script.exposed_global_indexes.emplace_back(n); }
-        }
+        auto meta = builder.GetMetadataForVar(n);
+        for (const auto& m : meta)
+            if (m == "export") { s.exposed_global_indexes.emplace_back(n); break; }
 
-        auto type = decl.substr(0, decl.find_first_of(' '));
-
-        AS_DATA_TYPE e_type;
-        if (type == "int") { e_type = AS_DATA_TYPE::INT; }
-        if (type == "bool") { e_type = AS_DATA_TYPE::BOOL; }
-        if (type == "float") { e_type = AS_DATA_TYPE::FLOAT; }
-        if (type == "string") { e_type = AS_DATA_TYPE::STRING; }
-        if (type == "vector2d") { e_type = AS_DATA_TYPE::VECTOR2; }
-        if (type == "vector3d") { e_type = AS_DATA_TYPE::VECTOR3; }
-
-        // CRITICAL *** DEBUG: Storing pointers to script vars could cause odd crashes
-        // DEBUG: With unqiue module names this problem has been 'solved' I think, still watching it though
-        script.global_values.emplace_back(
-            std::pair<AS_DATA_TYPE, void*>(e_type, builder.GetModule()->GetAddressOfGlobalVar(n)));
+        s.global_values.emplace_back(dataTypeFromDecl(decl), mod->GetAddressOfGlobalVar(n));
     }
 
-    if (!script.script_data.empty())
+    // Apply pending exposed values. By name for v2 data, by position for v1 data;
+    // either way only onto a global that is still [export] and of the same type.
+    for (const auto& ex : s.script_data)
     {
-        for (auto ex_data : script.script_data)
-        {
-            if (ex_data.index >= script.global_values.size()) continue;
+        int target = -1;
 
-            switch (ex_data.type)
+        if (!ex.name.empty())
+        {
+            for (int idx : s.exposed_global_indexes)
             {
-            case AS_DATA_TYPE::INT:
-                {
-                    auto* value = reinterpret_cast<int*>(script.global_values.at(ex_data.index).second);
-                    *value = atoi(ex_data.data.c_str());
-                    break;
-                }
-            case AS_DATA_TYPE::BOOL:
-                {
-                    auto* value = reinterpret_cast<bool*>(script.global_values.at(ex_data.index).second);
-                    *value = atoi(ex_data.data.c_str());
-                    break;
-                }
-            case AS_DATA_TYPE::FLOAT:
-                {
-                    auto* value = reinterpret_cast<float*>(script.global_values.at(ex_data.index).second);
-                    *value = static_cast<float>(atof(ex_data.data.c_str()));
-                    break;
-                }
-            case AS_DATA_TYPE::STRING:
-                {
-                    auto* value = reinterpret_cast<std::string*>(script.global_values.at(ex_data.index).second);
-                    *value = ex_data.data;
-                    break;
-                }
-            case AS_DATA_TYPE::VECTOR2:
-                {
-                    auto* value = reinterpret_cast<irr::core::vector2df*>(script.global_values.at(ex_data.index).second
-                    );
-                    value->X = static_cast<float>(atof(ex_data.data.substr(0, ex_data.data.find_first_of(',')).c_str()));
-                    value->Y = static_cast<float>(atof(ex_data.data.substr(ex_data.data.find_first_of(',') + 1).c_str()));
-                    break;
-                }
-            case AS_DATA_TYPE::VECTOR3:
-                {
-                    auto* value = reinterpret_cast<irr::core::vector3df*>(script.global_values.at(ex_data.index).second
-                    );
-                    value->X = static_cast<float>(atof(ex_data.data.substr(0, ex_data.data.find_first_of(',')).c_str()));
-                    value->Y = static_cast<float>(atof(
-                        ex_data.data.substr(ex_data.data.find_first_of(',') + 1, ex_data.data.find_last_of(',')).
-                                c_str()));
-                    value->Z = static_cast<float>(atof(ex_data.data.substr(ex_data.data.find_last_of(',') + 1).c_str()));
-                    break;
-                }
-            default:
-                break;
+                if (ScriptInstance::declName(s.globals[idx].second) == ex.name) { target = idx; break; }
+            }
+
+            if (target < 0)
+            {
+                spdlog::debug("{}: exposed '{}' no longer exists, value dropped", s.file, ex.name);
+                continue;
             }
         }
+        else if (ex.legacyIndex >= 0 && size_t(ex.legacyIndex) < s.global_values.size() && s.isExposed(ex.legacyIndex))
+        {
+            target = ex.legacyIndex;
+        }
+        else
+        {
+            continue;
+        }
+
+        const auto& gv = s.global_values[target];
+        if (gv.first == AS_DATA_TYPE::NO_TYPE)
+            continue;
+
+        if (gv.first != ex.type)
+        {
+            spdlog::warn("{}: exposed '{}' changed type, value dropped",
+                s.file, ScriptInstance::declName(s.globals[target].second));
+            continue;
+        }
+
+        decodeScriptValue(gv.first, ex.data, gv.second);
     }
+    s.script_data.clear();
 
-    if (r >= 0)
-    {
-        auto* func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_init);
-        if (func)
-        {
-            script.hasInit = true;
-            script.initFunc = func;
-        }
+    for (size_t h = 0; h < size_t(ScriptHook::Count); ++h)
+        s.hooks[h] = mod->GetFunctionByDecl(scriptHookDecl(static_cast<ScriptHook>(h)));
 
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_update);
-        if (func)
-        {
-            script.hasUpdate = true;
-            script.updateFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_destroy);
-        if (func)
-        {
-            script.hasDestroy = true;
-            script.destroyFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_on_interaction);
-        if (func)
-        {
-            script.hasOnInteraction = true;
-            script.onPlayerInteractionFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_on_kill_event);
-        if (func)
-        {
-            script.hasOnKillEventFunc = true;
-            script.onKillEventFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_on_use_event);
-        if (func)
-        {
-            script.hasOnUseEventFunc = true;
-            script.onUseEventFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_can_use_event);
-        if (func)
-        {
-            script.hasCanUseEventFunc = true;
-            script.canUseEventFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_on_logic_event);
-        if (func)
-        {
-            script.hasOnLogicEventActivate = true;
-            script.onLogicEventActivate = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_on_player_collide);
-        if (func)
-        {
-            script.hasOnPlayerCollide = true;
-            script.onPlayerCollideFunc = func;
-        }
-
-        func = m_engine->GetModule(script.module.c_str())->GetFunctionByDecl(_entity_script_npc_update);
-        if (func)
-        {
-            script.hasNpcUpdate = true;
-            script.npcUpdateFunc = func;
-        }
-
-        script.context = m_engine->CreateContext();
-        if (!script.context) { spdlog::error("Failed to create context for script module: " + script.module); }
-    }
+    s.built = true;
+    s.compileFailed = false;
 
     return r;
+}
+
+void ScriptManager::discard(ScriptInstance& s)
+{
+    // Null the hooks first -- do NOT Release() them, the module owns them.
+    s.hooks.fill(nullptr);
+    s.globals.clear();
+    s.global_values.clear();
+    s.exposed_global_indexes.clear();
+    s.built = false;
+
+    if (!s.module.empty())
+        m_engine->DiscardModule(s.module.c_str());
+
+    s.module.clear();
 }

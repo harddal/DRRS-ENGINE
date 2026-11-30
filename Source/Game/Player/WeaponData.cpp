@@ -56,6 +56,8 @@ WEAPON_CATEGORY weaponCategory(PLAYER_WEAPON weapon)
 	// Bucket 7 — neither gun nor melee.
 	case WEAP_CROSSBOW:   return WEAPCAT_EXOTIC;
 	case WEAP_SKULLSTAFF: return WEAPCAT_EXOTIC;
+	case WEAP_GRAVITYGUN: return WEAPCAT_EXOTIC;
+	case WEAP_TOOLGUN:    return WEAPCAT_EXOTIC;
 
 	// WEAP_NONE is reached with 0, not with a bucket.
 	case WEAP_NONE:
@@ -123,6 +125,8 @@ const char* weaponDisplayName(PLAYER_WEAPON weapon)
 	case WEAP_LAUNCHER:   return "Grenade Launcher";
 	case WEAP_CROSSBOW:   return "Crossbow";
 	case WEAP_SKULLSTAFF: return "Skull Staff";
+	case WEAP_GRAVITYGUN: return "Gravity Gun";
+	case WEAP_TOOLGUN:    return "Tool Gun";
 	case WEAP_NONE:
 	default:              return "";
 	}
@@ -149,6 +153,8 @@ const char* weaponIconPath(PLAYER_WEAPON weapon)
 	case WEAP_LAUNCHER:   return "content/texture/ui/weapon/grenadelauncher.png";
 	case WEAP_CROSSBOW:   return "content/texture/ui/weapon/crossbow.png";
 	case WEAP_SKULLSTAFF: return "content/texture/ui/weapon/skullstaff.png";
+	case WEAP_GRAVITYGUN: return "content/texture/ui/weapon/gravity_gun.png";
+	case WEAP_TOOLGUN:    return "content/texture/ui/weapon/tool_gun.png";
 	case WEAP_NONE:
 	default:              return nullptr;
 	}
@@ -175,13 +181,16 @@ AMMO_TYPE weaponAmmoType(PLAYER_WEAPON weapon)
 	case WEAP_CROSSBOW:   return AMMO_BOLT;
 	case WEAP_LAUNCHER:   return AMMO_GRENADE;
 
-	// Melee, the pitchfork, and the staff. The first two have no ammunition at
-	// all; the staff runs on mana, which regenerates at 14/sec and so is a
-	// cooldown wearing a resource's clothes — it is persisted through
-	// WeaponMagState::charge but it has no pool and nothing drops it.
+	// Melee, the pitchfork, the staff and the gravity gun. The knife, the
+	// pitchfork and the gravity gun have no ammunition at all; the staff runs on
+	// mana, which regenerates at 14/sec and so is a cooldown wearing a resource's
+	// clothes — it is persisted through WeaponMagState::charge but it has no pool
+	// and nothing drops it.
 	case WEAP_MELEE:
 	case WEAP_PITCHFORK:
 	case WEAP_SKULLSTAFF:
+	case WEAP_GRAVITYGUN:
+	case WEAP_TOOLGUN:
 	default:              return AMMO_NONE;
 	}
 }
@@ -822,6 +831,38 @@ void PlayerWeapon::playUnequipSound()
 {
 	SoundManager::Get()->sound()->playRandomized2D(
 		"content/sound/weapon/unequip", 0.04f, 2, -1.0f, "weapon_transition");
+}
+
+void PlayerWeapon::drawPreciseCrosshair(irr::video::SColor ink)
+{
+	auto* rm = RenderManager::Get();
+	if (!rm)
+		return;
+
+	const auto& cfg = rm->getConfiguration();
+
+	const irr::s32 cx = static_cast<irr::s32>(cfg.width)  / 2;
+	const irr::s32 cy = static_cast<irr::s32>(cfg.height) / 2;
+
+	const float    k   = (cfg.height > 1080) ? static_cast<float>(cfg.height) / 1080.0f : 1.0f;
+	const irr::s32 gap = static_cast<irr::s32>(4.0f * k + 0.5f);
+	const irr::s32 arm = gap + static_cast<irr::s32>(7.0f * k + 0.5f);
+
+	const irr::video::SColor outline(ink.getAlpha() * 3 / 4, 0, 0, 0);
+
+	// [x0, x1) x [y0, y1), with a one-pixel dark border drawn underneath so it
+	// reads on bright walls and dark ones alike.
+	auto bar = [&](irr::s32 x0, irr::s32 y0, irr::s32 x1, irr::s32 y1)
+	{
+		rm->renderRectangle2D(irr::core::rect<irr::s32>(x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline);
+		rm->renderRectangle2D(irr::core::rect<irr::s32>(x0, y0, x1, y1), ink);
+	};
+
+	bar(cx - arm, cy,       cx - gap + 1, cy + 1);       // left
+	bar(cx + gap, cy,       cx + arm + 1, cy + 1);       // right
+	bar(cx,       cy - arm, cx + 1,       cy - gap + 1); // top
+	bar(cx,       cy + gap, cx + 1,       cy + arm + 1); // bottom
+	bar(cx,       cy,       cx + 1,       cy + 1);       // the aim point
 }
 
 void PlayerWeapon::drawHitFeedback()

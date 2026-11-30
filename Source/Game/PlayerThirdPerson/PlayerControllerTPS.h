@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Engine/Physics/CharacterInteraction.h"
 #include "Game/IPlayerController.h"
 
 #include "anax/anax.hpp"
@@ -389,4 +390,8 @@ private:
 	bool m_onLadder       = false;
 	bool m_isBlocking     = false;
 	bool m_isMoving       = false;
+
+	// Pushing props, riding floating ones and weighing them down. Shared with
+	// the first-person controller; see Engine/Physics/CharacterInteraction.h.
+	CharacterInteraction::Body m_physicsBody;
 };

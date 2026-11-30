@@ -35,7 +35,11 @@ public:
 	// PlayerController owns both and is the only place that can see all the
 	// contributors; a window reaching for these flags itself is exactly the bug
 	// this parameter exists to close (see WeaponController::setViewmodelDebug).
-	void update(bool otherUiWantsInput = false);
+	//
+	// 'consoleOpen' is the drop-down GameConsole. It wants the cursor too, but
+	// it is also TYPING: Tab is its completion key and 'k' is a letter, so the
+	// panel toggles below must ignore their keys while it is up.
+	void update(bool otherUiWantsInput = false, bool consoleOpen = false);
 
 	// All the ImGui drawing, for both panels. Driven from
 	// PlayerController::updateUI(), which runs EXACTLY ONCE per rendered frame.

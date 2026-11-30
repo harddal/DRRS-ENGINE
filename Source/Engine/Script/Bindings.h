@@ -30,6 +30,14 @@ public:
     // that track how many entities have enabled the Geiger voice.
     static void BeginSoundSession();
 
+    // C++ contributors to the same per-frame max-accumulators the scripts feed
+    // (radiation brush zones).  Must run after ScriptSystem::update() in the
+    // tick.  Each also folds in what was written to the effect directly this
+    // frame (the Fuel Rod Cannon does), so a contribution never lowers it.
+    static void ContributeRadiationIntensity(float v);
+    static void ContributeFilmGrainStrength(float v);
+    static void ContributeGeigerStrength(float s);
+
 private:
     static void RegisterVector2d(asIScriptEngine* engine);
     static void RegisterVector3d(asIScriptEngine* engine);

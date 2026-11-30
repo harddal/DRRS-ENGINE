@@ -26,6 +26,11 @@ struct sSoundData
     float
         volume, minDist, maxDist;
 
+    // Play dry, bypassing the world reverb (SoundBus::Interface). For level
+    // music and ambience beds that already have their room recorded in --
+    // reverberating a reverberant recording just makes mud.
+    bool interfaceBus = false;
+
     sSoundData() :
         source(nullptr),
         play(false), is3D(false), startPaused(true), loop(false), isPlaying(false),
@@ -51,6 +56,9 @@ struct sSoundData
         archive(CEREAL_NVP(name), CEREAL_NVP(file), CEREAL_NVP(loop),
                 CEREAL_NVP(minDist), CEREAL_NVP(volume), CEREAL_NVP(is3D),
                 CEREAL_NVP(startPaused));
+
+        // Added with the reverb bus split; older files simply lack it.
+        try { archive(CEREAL_NVP(interfaceBus)); } catch (cereal::Exception&) {}
     }
 };
 

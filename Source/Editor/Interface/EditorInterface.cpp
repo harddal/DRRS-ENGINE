@@ -198,6 +198,7 @@ void EditorInterface::draw()
 		ImGui::PopStyleColor(); // opaque WindowBg for children
 	}
 	ImGui::End();
+	ImGui::PopStyleColor(); // transparent host WindowBg — top-level windows below get the theme's opaque one
 
 	// Toolbar and statusbar are submitted after the host window so they win
 	// hit-testing over editor_main_window and receive mouse clicks correctly.
@@ -206,10 +207,11 @@ void EditorInterface::draw()
 
 	// Top-level modals — submitted last so they render above everything.
 	drawScriptEditorPopups();
+	drawConstraintWindows();
 	draw_quit_prompt();
 	draw_invalid_playerstart_prompt();
 
-	ImGui::PopStyleColor(31); // 30 theme colors + 1 transparent main window bg
+	ImGui::PopStyleColor(30); // theme colors
 }
 
 void EditorInterface::detectKeyShortcuts()
@@ -258,6 +260,17 @@ void EditorInterface::detectKeyShortcuts()
 		static bool key_m = false;
 		if (control && InputManager::Get()->getKeyRelease(KEY_M, &key_m))
 			function_showhide_menubar();
+
+		// Shift+C: the Constraint Tool. Not while typing into a field.
+		// The release is read every frame so its edge state never goes stale.
+		static bool key_shift_c = false;
+		const bool cReleased = InputManager::Get()->getKeyRelease(KEY_C, &key_shift_c);
+		if (cReleased && !control && InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_LSHIFT)
+			&& !ImGui::GetIO().WantTextInput)
+		{
+			auto& tool = g_sceneInteractor.getConstraintTool();
+			tool.setActive(!tool.isActive());
+		}
 
 		static bool key_e = false;
 		if (control && InputManager::Get()->getKeyRelease(KEY_E, &key_e))
@@ -400,6 +413,10 @@ static void syncSceneDescriptorFromCallbacks()
 static bool exportSceneToPath(const std::string& path)
 {
 	if (path.empty()) return false;
+
+	// Non-blocking: problems go to the log and the status bar only.
+	runConstraintCheck(false);
+
 	syncSceneDescriptorFromCallbacks();
 	WorldManager::Get()->exportScene(path);
 	return true;

@@ -13,11 +13,13 @@
 #include "Editor/BrushTool.h"
 #include "Utility/Utility.h"
 #include "Game/Components.h"
+#include "Engine/Sound/ReverbPresets.h"
 
 #include <irrlicht/source/Irrlicht/COpenGLTexture.h>
 
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 
 namespace
 {
@@ -65,6 +67,8 @@ namespace
         { "Fog",          CONTENT_FOG,          "content/texture/tool/fog.png"         },
         { "Hurt",         CONTENT_HURT,         "content/texture/tool/damage.png"      },
         { "No Air",       CONTENT_NOAIR,        "content/texture/tool/noair.png"       },
+        { "Reverb",       CONTENT_REVERB,       "content/texture/tool/audiozone.png"   },
+        { "Radiation",    CONTENT_RADIATION,    "content/texture/tool/radiation.png"   },
     };
 
     // One undo entry snapshotting every selected brush (whole-brush snapshots,
@@ -175,6 +179,43 @@ namespace
         for (uint32_t id : dirty)
             BrushManager::Get()->markBrushDirty(id);
     }
+
+    // Name for a new brush entity (mover or water): unique across live
+    // entities AND the existing SOLID_ENTITY brush groups.
+    std::string uniqueBrushEntityName(const char* prefix)
+    {
+        for (int n = 1;; n++)
+        {
+            std::string name = prefix + std::to_string(n);
+            bool taken = WorldManager::Get()->managerSystem()->doesEntityExist(name);
+            if (!taken)
+            {
+                for (auto& g : BrushManager::Get()->getMoverGroups())
+                    if (g.first == name) { taken = true; break; }
+            }
+            if (!taken)
+                return name;
+        }
+    }
+
+    // A brush group is water when its owner entity carries a WaterComponent;
+    // movers and water share the SOLID_ENTITY pipeline and are otherwise alike.
+    bool isWaterGroup(const std::string& owner)
+    {
+        for (auto* e : WorldManager::Get()->managerSystem()->getEntitiesByName(owner))
+            if (e && e->isValid() && e->hasComponent<WaterComponent>())
+                return true;
+        return false;
+    }
+
+    // Water settings of reverted water brushes, keyed by brush id (ids are
+    // stable and never reused), so a designer can Revert, reshape the pool and
+    // Convert again without losing tuned colours and fog.  Editor-session only:
+    // it does not survive an editor restart.
+    std::unordered_map<uint32_t, WaterComponent> s_waterStash;
+
+    // Why the last "Convert to Water" was refused; empty when it was not.
+    std::string s_waterConvertError;
 }
 
 void EditorInterface::draw_window_brush_editor()
@@ -582,20 +623,7 @@ void EditorInterface::draw_window_brush_editor()
         ImGui::SameLine();
         if (ImGui::Button("Convert to Mover"))
         {
-            // Unique name across live entities AND existing mover groups
-            std::string moverName;
-            for (int n = 1;; n++)
-            {
-                moverName = "mover_" + std::to_string(n);
-                bool taken = WorldManager::Get()->managerSystem()->doesEntityExist(moverName);
-                if (!taken)
-                {
-                    for (auto& g : BrushManager::Get()->getMoverGroups())
-                        if (g.first == moverName) { taken = true; break; }
-                }
-                if (!taken)
-                    break;
-            }
+            const std::string moverName = uniqueBrushEntityName("mover_");
 
             const std::vector<uint32_t> ids = sel;  // copy — selection cleared below
             const irr::core::vector3df pivot = BrushManager::Get()->markAsMover(ids, moverName);
@@ -632,7 +660,7 @@ void EditorInterface::draw_window_brush_editor()
             entity.addComponent<LogicComponent>();
 
             entity.addComponent<ScriptComponent>();
-            entity.getComponent<ScriptComponent>().script = "content/script/object/sliding_door.asc";
+            entity.getComponent<ScriptComponent>().scripts.emplace_back("content/script/object/sliding_door.asc");
 
             entity.addComponent<SoundComponent>();
             auto& snd = entity.getComponent<SoundComponent>();
@@ -646,7 +674,109 @@ void EditorInterface::draw_window_brush_editor()
             g_sceneInteractor.setSelectedEntity(desc.id);
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Turn the selected brushes into a door/elevator entity.\nDefaults to sliding_door.asc — swap the script for elevator.asc in the property panel.\nUse the Movers list below to revert.");
+            ImGui::SetTooltip("Turn the selected brushes into a door/elevator entity.\nDefaults to sliding_door.asc — swap the script for elevator.asc in the property panel.\nUse the Brush Entities list below to revert.");
+
+        ImGui::SameLine();
+        if (ImGui::Button("Convert to Water"))
+        {
+            // Every water consumer (swimming, buoyancy, the underwater pass,
+            // ballistics) treats a water body as its AABB, so each water entity
+            // is exactly ONE axis-aligned box brush.  Validate the whole
+            // selection first: refuse all of it rather than convert some.
+            s_waterConvertError.clear();
+            for (uint32_t id : sel)
+            {
+                const Brush* b = BrushManager::Get()->getBrush(id);
+                if (!b)
+                    continue;
+                std::string why;
+                if (b->isMoverBrush())
+                    why = "it already belongs to a mover or water entity";
+                else
+                    BrushGeometry::isAxisAlignedBox(*b, &why);
+                if (!why.empty())
+                {
+                    const std::string label = b->name.empty() ? "Brush " + std::to_string(b->id) : b->name;
+                    s_waterConvertError = "Can't convert '" + label + "' to water: " + why + ".";
+                    break;
+                }
+            }
+
+            if (s_waterConvertError.empty())
+            {
+                const std::vector<uint32_t> ids = sel;  // copy — selection cleared below
+                uint32_t lastEntityId = 0;
+                for (uint32_t id : ids)
+                {
+                    const std::string waterName = uniqueBrushEntityName("water_");
+                    const irr::core::vector3df pivot = BrushManager::Get()->markAsMover({ id }, waterName);
+
+                    // Same components as the waterzone.ent prefab; only the
+                    // mesh differs (the cache-registered brush compile instead
+                    // of _primitive_cube).  No PhysicsComponent: a kinematic
+                    // box would let the player stand ON the water.
+                    auto entity = WorldManager::Get()->world()->createEntity();
+
+                    entity.addComponent<DescriptorComponent>();
+                    auto& desc = entity.getComponent<DescriptorComponent>();
+                    desc.id             = WorldManager::Get()->getNewID();
+                    desc.name           = waterName;
+                    desc.type           = ET_MARKER;
+                    desc.isSerializable = true;
+                    desc.isDebug        = false;
+                    desc.isAlive        = true;
+                    lastEntityId = desc.id;
+
+                    entity.addComponent<TransformComponent>();
+                    entity.getComponent<TransformComponent>().setPosition(pivot);
+
+                    entity.addComponent<RenderComponent>();
+
+                    entity.addComponent<MeshComponent>();
+                    auto& mc = entity.getComponent<MeshComponent>();
+                    mc.mesh           = BrushManager::moverMeshName(waterName);
+                    mc.castShadows    = true;
+                    mc.receiveShadows = true;
+                    mc.transparent    = true;
+                    mc.navCookable    = false;
+
+                    // Settings stashed by a Revert of this brush come back
+                    auto stashed = s_waterStash.find(id);
+                    if (stashed != s_waterStash.end())
+                    {
+                        entity.addComponent<WaterComponent>(stashed->second);
+                        s_waterStash.erase(stashed);
+                    }
+                    else
+                    {
+                        entity.addComponent<WaterComponent>();
+                    }
+
+                    entity.activate();
+                }
+                WorldManager::Get()->world()->refresh();
+
+                g_sceneInteractor.clearSelectedBrushes();
+                if (lastEntityId)
+                    g_sceneInteractor.setSelectedEntity(lastEntityId);
+            }
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Turn each selected brush into its own water entity (one pool per brush).\n"
+                              "Each brush must be an axis-aligned box: water is judged by its bounding box,\n"
+                              "so a wedge or rotated box would swim as the box around it.\n"
+                              "NODRAW the sides and bottom of a pool that sits against walls.\n"
+                              "Don't move or scale the water entity — Revert, edit the brush, Convert again.\n"
+                              "Not undoable with Ctrl+Z; use the Brush Entities list below to revert.");
+
+        if (!s_waterConvertError.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+            ImGui::TextWrapped("%s", s_waterConvertError.c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::SmallButton("OK##water_err"))
+                s_waterConvertError.clear();
+        }
     }
 
     // ---- Brush type / content flags ----
@@ -695,6 +825,10 @@ void EditorInterface::draw_window_brush_editor()
             "Invisible volume that damages the player while they stand in it.\nSet the rate in the Hurt Volume section below.");
         ImGui::SameLine(); presetButton(kToolPresets[8].label, kToolPresets[8].flags, kToolPresets[8].texture,
             "Invisible volume with no breathable air (gas, vacuum).\nThe player's air drains while their EYE is inside, then they start to drown.\nToggle the whole system with the 'breath' console command.");
+        presetButton(kToolPresets[9].label, kToolPresets[9].flags, kToolPresets[9].texture,
+            "Invisible volume that gives the space its acoustics (wood room, cave...)\nwhile the camera is inside. Pick the preset in the Reverb Zone section below.");
+        ImGui::SameLine(); presetButton(kToolPresets[10].label, kToolPresets[10].flags, kToolPresets[10].texture,
+            "Invisible radioactive volume: the same screen effect, Geiger counter and damage\nas a radiation_source entity, ramping up as the player goes deeper.\nSet the strength in the Radiation Zone section below.");
 
         if (primary->isToolBrush())
             ImGui::TextDisabled("Tool brush: stripped from the game's render mesh");
@@ -719,6 +853,8 @@ void EditorInterface::draw_window_brush_editor()
             flagCheckbox("Fog",          CONTENT_FOG);
             flagCheckbox("Hurt",         CONTENT_HURT);
             flagCheckbox("No air",       CONTENT_NOAIR);
+            flagCheckbox("Reverb",       CONTENT_REVERB);
+            flagCheckbox("Radiation",    CONTENT_RADIATION);
             ImGui::TreePop();
         }
 
@@ -837,32 +973,141 @@ void EditorInterface::draw_window_brush_editor()
                 ImGui::TextDisabled("~%.1fs to drain 100 health",
                     100.0f / primary->hurtDamagePerSecond);
         }
+
+        // ---- Reverb zone settings ----
+        // Runtime-only data like fog/hurt, so no markBrushDirty.
+        if (primary->contentFlags & CONTENT_REVERB)
+        {
+            ImGui::Separator();
+            ImGui::Text("Reverb Zone");
+            if (sel.size() > 1)
+                ImGui::TextDisabled("Values edit the primary brush only");
+
+            // Presets come from content/sound/reverb/*.rvb. A preset the brush
+            // names but that no longer exists is shown flagged rather than
+            // silently rewritten; at runtime it plays dry.
+            const std::vector<std::string> presets = ReverbPresets::names();
+            const bool known = std::find(presets.begin(), presets.end(), primary->reverbPreset) != presets.end();
+            const std::string label = known ? primary->reverbPreset : primary->reverbPreset + " (missing)";
+
+            ImGui::SetNextItemWidth(200);
+            if (ImGui::BeginCombo("Preset##reverb", label.c_str()))
+            {
+                for (const auto& name : presets)
+                {
+                    const bool selected = (name == primary->reverbPreset);
+                    if (ImGui::Selectable(name.c_str(), selected) && !selected)
+                    {
+                        pushSelectedBrushUndo({ primary->id });
+                        primary->reverbPreset = name;
+                    }
+                    if (selected)
+                        ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Acoustics while the camera is inside this volume.\n"
+                "Presets: content/sound/reverb/*.rvb ('snd_reverb_reload' after editing a file).");
+
+            ImGui::SetNextItemWidth(150);
+            ImGui::DragFloat("Fade (s)##reverb", &primary->reverbFade, 0.05f, 0.0f, 10.0f, "%.2f");
+            if (ImGui::IsItemActivated())
+                pushSelectedBrushUndo({ primary->id });
+            ImGui::SetItemTooltip("Seconds to morph into this preset on entering.\n"
+                "Leaving uses the same fade, so the room fades out as gently as it came in.");
+
+            ImGui::SetNextItemWidth(150);
+            ImGui::DragInt("Priority##reverb", &primary->reverbPriority, 0.1f, -100, 100);
+            if (ImGui::IsItemActivated())
+                pushSelectedBrushUndo({ primary->id });
+            ImGui::SetItemTooltip("Where reverb volumes overlap, the highest priority wins.\n"
+                "On a tie the SMALLER volume wins, so a room nested in a cave needs no priority.");
+
+            if (ImGui::SmallButton("Reload presets##reverb"))
+                ReverbPresets::reload();
+        }
+
+        // ---- Radiation zone settings ----
+        // Runtime-only data like fog/hurt/reverb, so no markBrushDirty.
+        if (primary->contentFlags & CONTENT_RADIATION)
+        {
+            ImGui::Separator();
+            ImGui::Text("Radiation Zone");
+            if (sel.size() > 1)
+                ImGui::TextDisabled("Values edit the primary brush only");
+
+            ImGui::SetNextItemWidth(150);
+            ImGui::DragFloat("Intensity##radiation", &primary->radiationIntensity, 0.01f, 0.0f, 2.0f, "%.2f");
+            if (ImGui::IsItemActivated())
+                pushSelectedBrushUndo({ primary->id });
+            ImGui::SetItemTooltip("Peak strength of the screen effect and Geiger (1 = a radiation_source at point blank).\n"
+                "Damage only happens above 0.5, so below that the zone is a warning only.\n"
+                "Overlapping radiation volumes take the strongest, they do not stack.");
+
+            ImGui::SetNextItemWidth(150);
+            ImGui::DragFloat("Falloff depth##radiation", &primary->radiationFalloff, 0.05f, 0.0f, 1000.0f, "%.2f");
+            if (ImGui::IsItemActivated())
+                pushSelectedBrushUndo({ primary->id });
+            ImGui::SetItemTooltip("World units inside the surface over which the effect ramps from 0 up to Intensity.\n"
+                "0 = hard edge, full strength the moment the player steps in.");
+
+            ImGui::SetNextItemWidth(150);
+            ImGui::DragFloat("Falloff power##radiation", &primary->radiationFalloffPower, 0.05f, 0.1f, 8.0f, "%.2f");
+            if (ImGui::IsItemActivated())
+                pushSelectedBrushUndo({ primary->id });
+            ImGui::SetItemTooltip("Shape of the ramp: 1 = linear, 2+ = stays faint near the edge and spikes deep inside.");
+
+            ImGui::SetNextItemWidth(150);
+            ImGui::DragFloat("Damage/sec##radiation", &primary->radiationDamagePerSecond, 0.5f, 0.0f, 10000.0f, "%.1f");
+            if (ImGui::IsItemActivated())
+                pushSelectedBrushUndo({ primary->id });
+            ImGui::SetItemTooltip("Health drained per second at intensity 1, scaled by the current intensity.\n"
+                "0 = a harmless, effect-only zone.");
+
+            if (primary->radiationIntensity <= 0.5f)
+                ImGui::TextDisabled("Intensity <= 0.5: Geiger and screen effect only, no damage");
+        }
     }
 
-    // ---- Movers ----
+    // ---- Brush entities (movers and water) ----
     const auto moverGroups = BrushManager::Get()->getMoverGroups();
     if (!moverGroups.empty())
     {
         ImGui::Separator();
-        ImGui::Text("Movers");
+        ImGui::Text("Brush Entities");
         for (const auto& group : moverGroups)
         {
+            const bool water = isWaterGroup(group.first);
             ImGui::PushID(group.first.c_str());
-            ImGui::Text("%s (%d brush%s)", group.first.c_str(), group.second,
-                        group.second == 1 ? "" : "es");
+            ImGui::Text("%s  [%s]  (%d brush%s)", group.first.c_str(), water ? "Water" : "Mover",
+                        group.second, group.second == 1 ? "" : "es");
             ImGui::SameLine();
             if (ImGui::SmallButton("Revert to Brushes"))
             {
                 for (auto* e : WorldManager::Get()->managerSystem()->getEntitiesByName(group.first))
                 {
-                    if (e && e->isValid())
-                        WorldManager::Get()->killEntityByID(
-                            e->getComponent<DescriptorComponent>().id);
+                    if (!e || !e->isValid())
+                        continue;
+                    // Keep the tuned water look for the next Convert to Water
+                    // of the same brush (a water group is one brush, but stash
+                    // under every owned id rather than assume it).
+                    if (e->hasComponent<WaterComponent>())
+                    {
+                        const WaterComponent settings = e->getComponent<WaterComponent>();
+                        for (const auto& b : BrushManager::Get()->getAllBrushes())
+                            if (b.isMoverBrush() && b.owner == group.first)
+                                s_waterStash[b.id] = settings;
+                    }
+                    WorldManager::Get()->killEntityByID(e->getComponent<DescriptorComponent>().id);
                 }
                 BrushManager::Get()->revertMover(group.first);
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Delete the mover entity and return its brushes to the world");
+                ImGui::SetTooltip(water
+                    ? "Delete the water entity and return its brush to the world.\n"
+                      "Its water settings come back on the next Convert to Water of that brush\n"
+                      "(this editor session only)."
+                    : "Delete the mover entity and return its brushes to the world");
             ImGui::PopID();
         }
     }

@@ -187,6 +187,18 @@ void EditorInterface::draw_toolbar()
 		ImGui::SetItemTooltip("Open the CSG brush editor - block out level geometry\nwith boxes, wedges and cylinders.");
 	}
 
+	// -- Constraint tool toggle --
+	ImGui::SameLine();
+	{
+		auto& tool = g_sceneInteractor.getConstraintTool();
+		const bool on = tool.isActive();
+		if (on) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (ImGui::Button("Constraint"))
+			tool.setActive(!on);
+		if (on) ImGui::PopStyleColor();
+		ImGui::SetItemTooltip("Constraint Tool (Shift+C): Shift+Click two surfaces to rope, weld or hinge them,\nlike the tool gun. The result is an editable constraint entity.");
+	}
+
 	// -- Separator --
 	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
 
@@ -386,6 +398,15 @@ void EditorInterface::draw_statusbar()
 		ImGui::TextColored(ImVec4(0.200f, 0.540f, 0.900f, 1.0f), "Snap ON");
 	else
 		ImGui::TextDisabled("Snap OFF");
+
+	// -- Constraint check after a save (never blocks the save) --
+	if (const char* notice = constraintCheckNotice())
+	{
+		ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+		ImGui::SameLine(0.0f, gap);
+		ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", notice);
+		ImGui::SetItemTooltip("Tools > Check Constraints lists them.");
+	}
 
 	// -- Stats (right-aligned) --
 	char stats[128];

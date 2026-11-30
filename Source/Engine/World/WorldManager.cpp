@@ -9,11 +9,13 @@
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/Prop/PropManager.h"
+#include "Engine/Physics/Constraints/ConstraintManager.h"
 
 #include <string>
 #include <fstream>
 #include <sstream>
 #include <cstdio>   // std::remove
+#include <unordered_map>
 
 #define MINIZ_IMPLEMENTATION
 #include "miniz/miniz.h"
@@ -62,6 +64,7 @@ WorldManager::WorldManager()
 	m_gameWorld.addSystem(m_particleSystem);
 	m_gameWorld.addSystem(m_behaviorSystem);
 	m_gameWorld.addSystem(m_animationSystem);
+	m_gameWorld.addSystem(m_constraintAuthoring);
 
     // Registered under BOTH names. "WeaponPickup" is what every already-placed
     // .ent file says, and renaming a behavior must not silently turn placed
@@ -112,6 +115,12 @@ void WorldManager::update(irr::f32 dt)
 
 	if (Engine::Get()->isGameMode())
 	{
+		// Constraints first: a game save's, then the authored recipes. Both
+		// BEFORE the scripts, so a script's init() (which runs inside the
+		// first ScriptSystem::update) already sees live handles.
+		ConstraintManager::get().resolveStaged();
+		m_constraintAuthoring.resolvePending();
+
 		m_scriptSystem.update();
 		m_tweenSystem.update(dt);
 		m_navigationSystem.update(dt);
@@ -128,6 +137,17 @@ void WorldManager::update(irr::f32 dt)
 
 		m_behaviorSystem.update(dt);
 		m_behaviorSystem.persist(dt);
+
+		// After the behaviours (they are what start ragdolls), before
+		// PhysicsManager::update (which Engine::run calls after this).
+		m_ragdollSystem.step(dt);
+
+		// Same slot, same reason: breaks from the last simulate are collected
+		// and motor/winch/hydraulic drives pushed before the next one. The
+		// authoring system then fires OnBreak for what broke.
+		ConstraintManager::get().step(dt);
+		m_constraintAuthoring.update();
+
 		m_particleSystem.update(dt);
 		if (ParticleManager::Get()) ParticleManager::Get()->update(dt);
 		m_gameplaySystem.update();
@@ -163,6 +183,10 @@ void WorldManager::update(irr::f32 dt)
 
     if (Engine::Get()->isGameMode())
     {
+		// See the NDEBUG branch: constraints resolve before the scripts.
+		ConstraintManager::get().resolveStaged();
+		m_constraintAuthoring.resolvePending();
+
 		m_scriptCurrent = Engine::Get()->GetCounter();
         m_scriptSystem.update();
 		m_scriptTime = Engine::Get()->GetCounter() - m_scriptCurrent;
@@ -185,6 +209,11 @@ void WorldManager::update(irr::f32 dt)
 
 		m_behaviorSystem.update(dt);
 		m_behaviorSystem.persist(dt);
+
+		// See the NDEBUG branch.
+		m_ragdollSystem.step(dt);
+		ConstraintManager::get().step(dt);
+		m_constraintAuthoring.update();
 
 		m_particleCurrent = Engine::Get()->GetCounter();
 		m_particleSystem.update(dt);
@@ -217,6 +246,15 @@ void WorldManager::updateAnimation(irr::f32 dt)
     // keep being posed in the editor too, or it freezes on whatever pose it held
     // when play mode ended - setExternalPose pins the node until it is cleared.
     m_animationSystem.update(dt);
+
+    // AFTER the animation system, always: a character that was on an AnimGraph
+    // has its graph released (clearExternalPose) above, and the ragdoll's
+    // setExternalPose must be the last write of the frame.
+    m_ragdollSystem.readback();
+
+    // Ropes follow the poses the props are DRAWN at, which are final only
+    // here, once per rendered frame. Empty outside game mode.
+    ConstraintManager::get().updateVisuals(dt);
 }
 
 void WorldManager::updateEntityQueues()
@@ -519,7 +557,11 @@ void WorldManager::importScene(const std::string& file)
 			brushFile->drop();
 		}
 
+		// Record which id each <entity> node became, for constraints.sav below.
+		m_importOrder.clear();
+		m_recordImportOrder = true;
 		deserializeEntity(tmpScn, _entity_null_value, true);
+		m_recordImportOrder = false;
 		std::remove(tmpScn.c_str());
 
 		// Apply baked lightmaps — the zip is still mounted so driver->getTexture
@@ -590,6 +632,36 @@ void WorldManager::importScene(const std::string& file)
 			}
 
 			std::remove(tmpSave.c_str());
+		}
+
+		// Constraints (tool gun, authored, persistent script ones) and
+		// player-frozen props, from a game save. Staged like player.sav:
+		// applied at the top of the first game-mode tick, once every
+		// PhysicsComponent has its actor. An editor-saved map has none, so its
+		// authored constraints are built from their recipes; a v2 game save
+		// replaces the recipes entirely (ConstraintSave::authoredResolved).
+		irr::io::IReadFile* constraintFile = fs->createAndOpenFile("constraints.sav");
+		if (constraintFile)
+		{
+			std::string constraintBuf(static_cast<size_t>(constraintFile->getSize()), '\0');
+			constraintFile->read(&constraintBuf[0], static_cast<irr::u32>(constraintBuf.size()));
+			constraintFile->drop();
+
+			try
+			{
+				std::istringstream iss(constraintBuf);
+				cereal::XMLInputArchive ar(iss);
+
+				ConstraintSave save;
+				ar(save);
+
+				ConstraintManager::get().stage(save, m_importOrder);
+			}
+			catch (std::exception& ex)
+			{
+				spdlog::warn("WorldManager::importScene: constraints.sav in '{}' could not be read ({}) — skipped",
+				    file, ex.what());
+			}
 		}
 
 		// Load baked navmesh if present
@@ -673,6 +745,8 @@ void WorldManager::importScene(const std::string& file)
 
 	if (PropManager::Get() && !Engine::Get()->isEditorMode())
 		PropManager::Get()->setVegetationBatched(true);
+
+	m_scriptSystem.logCompileStats(file);
 
 	g_currentScene = Utility::FilenameFromPath(file);
 }
@@ -861,14 +935,61 @@ void WorldManager::exportScene(const std::string& file)
 		}
 	}
 
+	// 7. Constraints and player-frozen props. GAME MODE ONLY, for the same
+	//    reason as player.sav. Entities are named by their ordinal among the
+	//    <entity> nodes written to scene.scn above; this walk must apply the
+	//    same skip rule as serializeEntity().
+	size_t constraintCount = 0;
+
+	if (!Engine::Get()->isEditorMode())
+	{
+		std::unordered_map<entityid, int> ordinals;
+		int ordinal = 0;
+		for (auto e : m_gameWorld.getEntities())
+		{
+			if (!e.hasComponent<DescriptorComponent>())
+				continue;
+			const auto& descriptor = e.getComponent<DescriptorComponent>();
+			if (!descriptor.isSerializable)
+				continue;
+			ordinals[descriptor.id] = ordinal++;
+		}
+
+		ConstraintSave constraintSave;
+		ConstraintManager::get().capture(constraintSave, [&ordinals](entityid id)
+		{
+			auto it = ordinals.find(id);
+			return it == ordinals.end() ? -1 : it->second;
+		});
+
+		// ALWAYS written in game mode, even when empty. Do not "optimise" this
+		// back to skipping an empty file: the file's presence (with
+		// authoredResolved set) is what says "every authored constraint is
+		// accounted for". Without it, a save whose only authored weld had
+		// broken would load the recipe from scene.scn and resurrect the weld.
+		{
+			std::ostringstream constraintStream;
+			{
+				cereal::XMLOutputArchive ar(constraintStream);
+				ar(constraintSave);
+			}
+			const std::string constraintData = constraintStream.str();
+
+			mz_zip_writer_add_mem(&zip, "constraints.sav",
+			    constraintData.data(), constraintData.size(), MZ_DEFAULT_COMPRESSION);
+
+			constraintCount = constraintSave.constraints.size();
+		}
+	}
+
 	if (!mz_zip_writer_finalize_archive(&zip))
 		spdlog::error("WorldManager::exportScene: failed to finalise zip '{}'", file);
 
 	mz_zip_writer_end(&zip);
 
-	spdlog::info("WorldManager::exportScene: saved '{}' ({} lightmap(s), {} prop(s), {} brush(es), {} brush lightmap(s), navmesh: {}, player: {})",
+	spdlog::info("WorldManager::exportScene: saved '{}' ({} lightmap(s), {} prop(s), {} brush(es), {} brush lightmap(s), navmesh: {}, player: {}, constraints: {})",
 	    file, lightmapFiles.size(), propCount, brushCount, brushLightmapCount,
-	    navBytes.empty() ? "no" : "yes", wrotePlayerState ? "yes" : "no");
+	    navBytes.empty() ? "no" : "yes", wrotePlayerState ? "yes" : "no", constraintCount);
 }
 
 bool WorldManager::getCVarExists(const std::string& name)

@@ -20,6 +20,12 @@ class asIScriptContext;
 // (ImGuiLogSink), and arbitrary AngelScript execution ("script <code>" or a
 // leading '>').
 //
+// Scrollback is a multi-select list: click / shift-click / ctrl-click /
+// drag-box / Ctrl+A select whole lines, Ctrl+C or the right-click menu copies
+// them. Mouse wheel and PageUp/PageDown scroll. Typing while the scrollback
+// holds focus hands focus back to the input line. The input line itself is a
+// stock ImGui InputText, so Ctrl+C/X/V/A work there already.
+//
 // Engine owns one instance: setOpen() follows the tilde toggle and draw(dt)
 // is called every frame in game mode with REAL (variable) frame time so the
 // slide animation is unaffected by timescale/hit-stop. Input blocking while
@@ -61,11 +67,15 @@ private:
 	{
 		ImVec4 color;
 		std::string text;
+		ImGuiID id;                             // stable selection key; indices shift as old lines drop
 	};
 
 	void registerBuiltins();
 	void drainEngineLog();
 	void runScript(const std::string& code);
+
+	void drawScrollback();
+	void copyLines(bool selectedOnly);
 
 	static int textEditCallbackStub(ImGuiInputTextCallbackData* data);
 	int textEditCallback(ImGuiInputTextCallbackData* data);
@@ -74,6 +84,9 @@ private:
 
 	std::deque<Line> m_lines;
 	static constexpr size_t k_maxLines = 1000;
+	ImGuiID m_nextLineId = 1;
+
+	ImGuiSelectionBasicStorage m_selection;     // keyed by Line::id
 
 	std::vector<std::string> m_history;
 	int m_historyPos = -1;                      // -1 = editing a fresh line
@@ -85,6 +98,13 @@ private:
 	bool  m_open = false;
 	float m_slide = 0.0f;                       // 0 = retracted, 1 = fully open
 	bool  m_focusInput = false;
+
+	// Characters typed while the scrollback held focus, waiting for the input
+	// line to come back. Inserted by the CallbackAlways handler rather than
+	// written into m_inputBuffer directly: re-activation recycles the old caret,
+	// and the input does not run callbacks on the frame it activates, so text
+	// written ahead of time would land wherever that caret was.
+	std::string m_typedAhead;
 	bool  m_scrollToBottom = false;
 
 	asIScriptContext* m_scriptCtx = nullptr;    // reused so exceptions are readable

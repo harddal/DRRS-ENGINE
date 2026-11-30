@@ -43,9 +43,22 @@ public:
     void update();
 	void updateHotReloadWatch();
 
-    void compile(ScriptComponent &script);
-    // ID is optional, defaults to ENTITY_NULL_VALUE
-    void execute(ScriptComponent &script, unsigned int id = 0xFFFF);
+    // Items: module = file stem, no hot reload.
+    void compile(ScriptInstance& script);
+
+    // Entity instances: fresh module, and the file is registered for hot reload.
+    // Returns ScriptManager::compile's result.
+    int compileInstance(ScriptInstance& script);
+
+    // destroy() if the instance has been initialised, then discard its module.
+    // Used by onEntityRemoved and by the editor when an instance is removed or
+    // its file changes.
+    static void teardownInstance(ScriptInstance& script, int entid);
+
+    // Logs and resets the compile count/time accumulated by compileInstance().
+    // Called at the end of a scene load so the cost of one module per instance
+    // stays visible.
+    void logCompileStats(const std::string& context);
 
     //void exportScript(const std::string& path, const std::string& module);
    // void importScript(const std::string& path, const std::string& module);
@@ -57,8 +70,11 @@ private:
     static bool m_fileHasChanged;
     static std::string m_modifiedFile;
 
+    void watchFile(const std::string& path);
+
     std::unordered_map<std::string, std::time_t> m_scriptModTimes;
     double m_nextPollTime = 0.0;
 
-    unsigned long m_id_generator;
+    double m_compileMs    = 0.0;
+    int    m_compileCount = 0;
 };

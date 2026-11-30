@@ -166,7 +166,7 @@ void IntroSlideshow::loadCurrentTexture()
     m_texture = RenderManager::Get()->driver()->getTexture(slide.imagePath.c_str());
 
     if (!slide.soundPath.empty())
-        m_soundHandle = SoundManager::Get()->sound()->play2D(slide.soundPath.c_str());
+        m_soundHandle = SoundManager::Get()->sound()->playInterface2D(slide.soundPath.c_str());
 }
 
 void IntroSlideshow::advanceSlide()

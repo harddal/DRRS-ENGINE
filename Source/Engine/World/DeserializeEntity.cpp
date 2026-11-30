@@ -296,6 +296,16 @@ entityid WorldManager::deserializeEntity(const string& file, entityid id, bool u
                         return s;
                     }());
             }
+
+            // One entry per <entity> node, failed ones included, so ordinals
+            // in constraints.sav stay aligned with the file.
+            if (m_recordImportOrder)
+            {
+                m_importOrder.push_back(
+                    (entityActivated && entity.isValid() && entity.hasComponent<DescriptorComponent>())
+                        ? entity.getComponent<DescriptorComponent>().id
+                        : _entity_null_value);
+            }
         }
     }
     catch (const cereal::Exception& e)

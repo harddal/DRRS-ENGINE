@@ -165,6 +165,9 @@ namespace scene
 		//! ENGINE FORK #6 - true while an external pose is installed
 		virtual bool hasExternalPose() const { return UseExternalPose; }
 
+		//! ENGINE FORK #7 - pose the shared mesh for this node and return it
+		virtual IMesh* getPosedMesh() { return Mesh ? getMeshForCurrentFrame() : 0; }
+
 		//! render mesh ignoring its transformation. Used with ragdolls. (culling is unaffected)
 		virtual void setRenderFromIdentity( bool On );
 

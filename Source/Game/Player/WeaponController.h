@@ -21,6 +21,8 @@
 #include "Weapon/Weapon_Pitchfork.h"
 #include "Weapon/Weapon_Rifle.h"
 #include "Weapon/Weapon_SMG.h"
+#include "Weapon/Weapon_GravityGun.h"
+#include "Weapon/Weapon_ToolGun.h"
 
 
 #include "Weapon/Weapon_Pistol.h"
@@ -50,6 +52,10 @@ public:
 	// InventoryController::update() is the one writer of those flags and reads
 	// this to fold the tuner into the same calculation as the player's panels.
 	bool isViewmodelDebugOpen() const { return m_showViewmodelDebug; }
+
+	// The weapon in hand has a window up that needs the mouse (the tool gun's
+	// menu). Handed to InventoryController alongside isViewmodelDebugOpen().
+	bool weaponWantsCursor() const;
 	void destroy();
 
 	// --- Reserve ammunition --------------------------------------------------
@@ -140,6 +146,17 @@ public:
 	// mentions a removed gun loads rather than throwing.
 	void loadWeaponMagState(PLAYER_WEAPON type, const WeaponMagState& state);
 
+	// --- Input claims ----------------------------------------------------------
+	// Pass-throughs to the weapon in hand; see PlayerWeapon::capturesMouseLook().
+	// PlayerController asks before turning the camera and, when claimed, feeds the
+	// mouse delta here instead.
+	bool capturesMouseLook() const;
+	void feedMouseLook(const irr::core::vector2df& delta);
+
+	// The player died. Weapons stop being ticked from here on, so the one in hand
+	// is told to let go of anything it keeps running by itself.
+	void onPlayerDeath();
+
 	std::vector<unsigned int> m_player_ammo;
 	std::vector<std::unique_ptr<PlayerWeapon>> m_player_weapon;
 
@@ -218,6 +235,8 @@ private:
 	Weapon_Pitchfork m_weapon_pitchfork;
 	Weapon_Rifle m_weapon_rifle;
 	Weapon_SMG m_weapon_smg;
+	Weapon_GravityGun m_weapon_gravitygun;
+	Weapon_ToolGun m_weapon_toolgun;
 	Weapon_Minigun m_weapon_minigun;
 	Weapon_RocketLauncher m_weapon_rocketlauncher;
 	Weapon_Shotgun m_weapon_shotgun;

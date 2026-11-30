@@ -69,7 +69,7 @@ struct ItemDef
 
 	// Compiled once at load, if 'script' is set. Shared by every stack of this
 	// item; nothing about a use is per-instance.
-	ScriptComponent scriptComponent;
+	ScriptInstance scriptInstance;
 
 	bool valid() const { return !id.empty(); }
 };

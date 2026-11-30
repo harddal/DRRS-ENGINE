@@ -12,6 +12,7 @@
 #include "Game/Components/BehaviorComponent.h"
 #include "Game/Components/DamageReceiverComponent.h"
 #include "Game/Components/Faction.h"
+#include "Game/Components/RagdollHitFromDamage.h"
 #include "Utility/Utility.h"
 
 #include <spdlog/spdlog.h>
@@ -64,6 +65,67 @@ namespace
     // one read its side as a wall and had slideAlongWall refuse to close the
     // last stride into melee range.
     const irr::u32 k_probeExclude = RHG_CHARACTER;
+
+    // --- Prop bypass (avoidProps) -------------------------------------------
+
+    // Lookahead along the steering direction. Long enough that the body starts
+    // its curve before it reaches the face, rather than stopping on it first.
+    const float k_propProbeDist     = 2.0f;
+
+    // Centre height of the probe sphere above the feet. With the 0.35 agent
+    // radius its bottom sits at ~0.25, so anything lower than shin height is
+    // not an obstacle -- NPCs have no body collision and simply pass over it.
+    const float k_propProbeHeight   = 0.6f;
+
+    // Kept between the prop's bounds and the body, ON TOP of the agent radius.
+    const float k_propClearance     = 0.25f;
+
+    // XZ half-extent window for something worth walking round. Below it is
+    // debris (gibs, shards mid-flight); above it is a platform or mover, whose
+    // AABB corners would send the NPC on a tour of the level.
+    const float k_propMinHalfExtent = 0.15f;
+    const float k_propMaxHalfExtent = 3.0f;
+
+    // A latched corner counts as reached inside this XZ distance; the latch is
+    // abandoned after the timeout in case the prop was shoved mid-bypass.
+    const float k_bypassReach        = 0.4f;
+    const float k_bypassTimeoutMs    = 2500.0f;
+
+    // How long after the last bypass the chosen side is still preferred. This
+    // is what keeps a corner-to-corner walk round a box on the same hand.
+    const float k_bypassSideMemoryMs = 1500.0f;
+
+    // followPath reports "did not move" once it has achieved under this
+    // fraction of its intended displacement for this long. Head-on pins only:
+    // a glancing wall slide keeps well over 10%.
+    const float k_pinnedFrac = 0.1f;
+    const float k_pinnedMs   = 400.0f;
+
+    // Dynamic actors only (the query sets eDYNAMIC), minus bodies. Ragdoll
+    // limbs and character capsules are RHG_DYNAMIC-adjacent but are not props
+    // to walk round -- the player in particular is the thing being chased.
+    struct PropSweepFilter : public physx::PxQueryFilterCallback
+    {
+        physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData& /*queryData*/,
+                                              const physx::PxShape* shape,
+                                              const physx::PxRigidActor* actor,
+                                              physx::PxHitFlags& /*flags*/) override
+        {
+            if (!actor || !actor->is<physx::PxRigidDynamic>())
+                return physx::PxQueryHitType::eNONE;
+
+            if (shape && (shape->getQueryFilterData().word0 & (RHG_CHARACTER | RHG_RAGDOLL)))
+                return physx::PxQueryHitType::eNONE;
+
+            return physx::PxQueryHitType::eBLOCK;
+        }
+
+        physx::PxQueryHitType::Enum postFilter(const physx::PxFilterData& /*queryData*/,
+                                               const physx::PxQueryHit& /*hit*/) override
+        {
+            return physx::PxQueryHitType::eBLOCK;
+        }
+    };
 
     // --- Ground smoothing ---------------------------------------------------
 
@@ -400,6 +462,9 @@ bool CharacterBehavior::canSee(anax::Entity& self, const vector3df& p)
 
 void CharacterBehavior::snapToGround(TransformComponent& tc, float dt)
 {
+    // The ragdoll owns this body's position now (see the header).
+    if (m_ragdolled) return;
+
     const vector3df p = tc.getPosition();
 
     auto ray = PhysicsManager::Get()->raycast(
@@ -482,6 +547,11 @@ void CharacterBehavior::resetMovement()
     m_path.clear();
     m_pathIndex    = 0;
     m_currentSpeed = 0.0f;
+
+    m_bypassActive    = false;
+    m_bypassSide      = -1;
+    m_bypassSideAgeMs = 1.0e9f;
+    m_pinnedMs        = 0.0f;
 }
 
 bool CharacterBehavior::followPath(anax::Entity& e, const vector3df& goal, float speed, float dt)
@@ -635,6 +705,11 @@ bool CharacterBehavior::followPath(anax::Entity& e, const vector3df& goal, float
         haveSteer        = true;
     }
 
+    // --- Prop bypass ---------------------------------------------------------
+    // Both steering sources above plan against the navmesh, and PhysX props are
+    // not in it. See avoidProps.
+    steer = avoidProps(myPos, steer, goal, dt);
+
     // --- Turn toward the steering direction at a limited rate ----------------
     const float desiredHeading = rad2deg(atan2f(steer.X, steer.Z));
 
@@ -775,9 +850,236 @@ bool CharacterBehavior::followPath(anax::Entity& e, const vector3df& goal, float
     const float movedXZ = std::sqrtf((newPos.X - myPos.X) * (newPos.X - myPos.X) +
                                      (newPos.Z - myPos.Z) * (newPos.Z - myPos.Z));
 
+    // --- Pinned --------------------------------------------------------------
+    // Still pushing, going nowhere: a prop with no way round, a stale navmesh
+    // pointing into a wall. Reporting "moved" here kept the walk clip running
+    // at the floor rate forever -- slow-motion walking on the spot. Returning
+    // false hands it to the subclass's still-timer, the same path a crowd hold
+    // takes, so the zombie drops to idle.
+    //
+    // ONCE PINNED, THE PLAYBACK RATE IS LEFT ALONE. The subclass swaps to idle
+    // AFTER this returns, at full rate; scaling it by the ~0 displacement on
+    // the next frame would freeze the idle into a statue.
+    const float intended = applied * (dt * 0.001f);
+
+    if (intended > 0.0001f && movedXZ < intended * k_pinnedFrac)
+        m_pinnedMs += dt;
+    else
+        m_pinnedMs = 0.0f;
+
+    if (m_pinnedMs >= k_pinnedMs)
+        return false;
+
     applyAnimSpeed(e, movedXZ / (dt * 0.001f), speed);
 
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Prop bypass
+// ---------------------------------------------------------------------------
+
+vector3df CharacterBehavior::avoidProps(const vector3df& pos, const vector3df& steer,
+                                        const vector3df& goal, float dt)
+{
+    m_bypassSideAgeMs += dt;
+
+    vector3df toGoal = goal - pos;
+    toGoal.Y = 0.0f;
+    const float goalDist = toGoal.getLength();
+
+    // --- Latched corner ------------------------------------------------------
+    if (m_bypassActive)
+    {
+        m_bypassMs       += dt;
+        m_bypassSideAgeMs = 0.0f;   // the side stays remembered for the whole walk
+
+        vector3df toCorner = m_bypassPoint - pos;
+        toCorner.Y = 0.0f;
+        const float d = toCorner.getLength();
+
+        if (d > k_bypassReach && m_bypassMs < k_bypassTimeoutMs)
+        {
+            if (AICoordinator::Get() && AICoordinator::Get()->debugLevel() >= 3)
+            {
+                RenderManager::Get()->renderLine3D(
+                    Line3D(irr::core::line3df(pos + vector3df(0.0f, 1.0f, 0.0f),
+                                              m_bypassPoint + vector3df(0.0f, 1.0f, 0.0f)),
+                           irr::video::SColor(255, 255, 0, 255)));
+            }
+            return toCorner / d;
+        }
+
+        // Reached (or gave up). Fall through and probe again from here -- if
+        // the prop is still between this corner and the goal, the next corner
+        // round is picked on the same side.
+        m_bypassActive = false;
+    }
+
+    PhysicsManager* pm = PhysicsManager::Get();
+    if (!pm || !pm->scene()) return steer;
+
+    vector3df dir(steer.X, 0.0f, steer.Z);
+    const float dirLen = dir.getLength();
+    if (dirLen < 0.001f) return steer;
+    dir /= dirLen;
+
+    // Never look past the goal: a prop BEHIND the target is not in the way.
+    const float probeDist = std::min(k_propProbeDist, goalDist);
+    if (probeDist <= 0.01f) return steer;
+
+    // --- Sweep the body along the steering direction -------------------------
+    // A SPHERE, not a ray. A centre ray misses a box whose corner the steering
+    // line passes 0.2 beside, and the body -- which has no collision of its
+    // own -- then clips straight through that corner.
+    //
+    // All-zero filter words switch PhysX's word equation off entirely; eDYNAMIC
+    // keeps statics out (clip brushes are static, so the structural-word guard
+    // raycast() needs is not needed here) and the prefilter drops bodies.
+    PropSweepFilter filter;
+    physx::PxQueryFilterData fd;
+    fd.flags = physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::ePREFILTER;
+
+    physx::PxSweepBuffer sweep;
+    const physx::PxTransform start(physx::PxVec3(pos.X, pos.Y + k_propProbeHeight, pos.Z));
+
+    if (!pm->scene()->sweep(physx::PxSphereGeometry(m_agentRadius), start,
+                            physx::PxVec3(dir.X, 0.0f, dir.Z), probeDist, sweep,
+                            physx::PxHitFlag::eDEFAULT, fd, &filter) ||
+        !sweep.hasBlock || !sweep.block.actor)
+        return steer;
+
+    const physx::PxBounds3 b = sweep.block.actor->getWorldBounds();
+    const physx::PxVec3    ext = b.getExtents();
+    const float halfXZ = std::max(ext.x, ext.z);
+    if (halfXZ < k_propMinHalfExtent || halfXZ > k_propMaxHalfExtent) return steer;
+
+    // --- Footprint, inflated to where the body's CENTRE may go -------------
+    // World AABB, so a prop rotated 45 degrees is walked round a little wider
+    // than it needs to be. Conservative, and corners that end up in a wall
+    // are rejected below.
+    const float inflate = m_agentRadius + k_propClearance;
+    const float minX = b.minimum.x - inflate, maxX = b.maximum.x + inflate;
+    const float minZ = b.minimum.z - inflate, maxZ = b.maximum.z + inflate;
+
+    // Goal inside the footprint -- the player stood on the crate. Walking round
+    // it never arrives; leave it to the crowd.
+    if (goal.X > minX && goal.X < maxX && goal.Z > minZ && goal.Z < maxZ) return steer;
+
+    // Tangents are taken from OUTSIDE the rectangle. A body already inside the
+    // clearance band (it was pressed against the face before this ran, or the
+    // prop was pushed into it) is moved out to the nearest edge first; from on
+    // an edge the two tangents are that edge's corners, which is exactly
+    // "walk along the face to the end".
+    float px = pos.X, pz = pos.Z;
+    if (px > minX && px < maxX && pz > minZ && pz < maxZ)
+    {
+        const float eps = 0.01f;
+        const float dl = px - minX, dr = maxX - px, dn = pz - minZ, df = maxZ - pz;
+        const float m  = std::min(std::min(dl, dr), std::min(dn, df));
+
+        if      (m == dl) px = minX - eps;
+        else if (m == dr) px = maxX + eps;
+        else if (m == dn) pz = minZ - eps;
+        else              pz = maxZ + eps;
+    }
+
+    // From an outside point the rectangle spans under 180 degrees and the
+    // sweep hit means 'dir' points into that span, so signed angles relative to
+    // 'dir' never wrap. The extreme on each side is that side's tangent corner.
+    const float cx[4] = { minX, maxX, maxX, minX };
+    const float cz[4] = { minZ, minZ, maxZ, maxZ };
+
+    int   best[2]    = { -1, -1 };          // [0] max angle, [1] min angle
+    float bestAng[2] = { -1.0e9f, 1.0e9f };
+
+    for (int i = 0; i < 4; ++i)
+    {
+        const float vx  = cx[i] - px;
+        const float vz  = cz[i] - pz;
+        const float ang = atan2f(dir.X * vz - dir.Z * vx, dir.X * vx + dir.Z * vz);
+
+        if (ang > bestAng[0]) { bestAng[0] = ang; best[0] = i; }
+        if (ang < bestAng[1]) { bestAng[1] = ang; best[1] = i; }
+    }
+
+    vector3df corner[2];
+    bool      valid[2];
+    float     cost[2];
+
+    for (int s = 0; s < 2; ++s)
+    {
+        corner[s] = vector3df(cx[best[s]], pos.Y, cz[best[s]]);
+        valid[s]  = bypassCornerClear(pos, corner[s]);
+
+        vector3df a = corner[s] - pos;  a.Y = 0.0f;
+        vector3df c = goal - corner[s]; c.Y = 0.0f;
+        cost[s] = a.getLength() + c.getLength();
+    }
+
+    // Side choice. The remembered side wins while it is still open -- without
+    // that, the re-probe at each corner could pick the shorter way BACK and the
+    // NPC would oscillate on the box's corner. Otherwise the shorter way round.
+    int side = -1;
+    if (m_bypassSide >= 0 && m_bypassSideAgeMs < k_bypassSideMemoryMs && valid[m_bypassSide])
+        side = m_bypassSide;
+    else if (valid[0] && valid[1])
+        side = (cost[0] <= cost[1]) ? 0 : 1;
+    else if (valid[0])
+        side = 0;
+    else if (valid[1])
+        side = 1;
+
+    // Wedged: no corner is reachable. Carry on as before -- slideAlongWall
+    // stops the body, and followPath's pinned report stops the walk cycle.
+    if (side < 0) return steer;
+
+    vector3df toCorner = corner[side] - pos;
+    toCorner.Y = 0.0f;
+    const float d = toCorner.getLength();
+    if (d <= 0.001f) return steer;
+
+    m_bypassActive    = true;
+    m_bypassPoint     = corner[side];
+    m_bypassMs        = 0.0f;
+    m_bypassSide      = side;
+    m_bypassSideAgeMs = 0.0f;
+
+    return toCorner / d;
+}
+
+bool CharacterBehavior::bypassCornerClear(const vector3df& from, const vector3df& corner)
+{
+    // Line of travel. At probe height, against everything structural -- a wall
+    // between here and the corner, or a second prop beside the first.
+    vector3df d = corner - from;
+    d.Y = 0.0f;
+    const float len = d.getLength();
+
+    if (len > 0.01f)
+    {
+        auto ray = PhysicsManager::Get()->raycast(from + vector3df(0.0f, k_propProbeHeight, 0.0f),
+                                                  d / len, len, RHG_ANY_HIT, k_probeExclude);
+        if (ray.hit) return false;
+    }
+
+    // Somewhere to stand. The navmesh when there is one -- it is eroded by the
+    // agent radius, so a corner tucked against a wall fails here even when the
+    // ray above squeezed past it -- otherwise any floor at all.
+    NavigationManager* nav = NavigationManager::Get();
+    if (nav && nav->isNavMeshBuilt())
+    {
+        vector3df nearest;
+        if (!nav->findNearestPoint(corner, nearest)) return false;
+
+        const float dx = nearest.X - corner.X;
+        const float dz = nearest.Z - corner.Z;
+        return (dx * dx + dz * dz) < (0.3f * 0.3f) && std::fabs(nearest.Y - corner.Y) < 1.0f;
+    }
+
+    return PhysicsManager::Get()->raycast(corner + vector3df(0.0f, k_groundProbeUp, 0.0f),
+                                          vector3df(0.0f, -1.0f, 0.0f), k_groundProbeDist,
+                                          RHG_ANY_HIT, k_probeExclude).hit;
 }
 
 // ---------------------------------------------------------------------------
@@ -947,6 +1249,12 @@ bool CharacterBehavior::handleDeath(anax::Entity& e, const std::string& dieClip,
 
     m_isDead = true;
 
+    // The body's ground velocity, taken BEFORE resetMovement() zeroes the
+    // speed - a charging bomber should pitch forward, not drop on the spot.
+    // Same heading convention as followPath: 0 degrees is +Z.
+    const float     headingRad    = deg2rad(m_heading);
+    const vector3df deathVelocity = vector3df(sinf(headingRad), 0.0f, cosf(headingRad)) * m_currentSpeed;
+
     // resetMovement(), not a bare m_path.clear(): the momentum has to go too,
     // or a corpse that is later revived (or a pooled behaviour re-used) starts
     // already at a run.
@@ -968,7 +1276,16 @@ bool CharacterBehavior::handleDeath(anax::Entity& e, const std::string& dieClip,
     // frame after it stopped existing.
     if (drc.gibbed) return true;
 
-    if (!dieClip.empty() && e.hasComponent<MeshComponent>())
+    if (m_deathMode == 1)
+    {
+        // lastHit is plain state latched by damageEntity(); reading it here is
+        // not one of the consuming reads the header warns about.
+        const RagdollHit hit = ragdollHitFromDamage(drc.lastHit, drc.lastHitAmount);
+        m_ragdolled = WorldManager::Get()->ragdollSystem()->activate(
+            e, hit.valid ? &hit : nullptr, deathVelocity);
+    }
+
+    if (!m_ragdolled && !dieClip.empty() && e.hasComponent<MeshComponent>())
         playAnim(e.getComponent<MeshComponent>(), dieClip);
 
     if (dieSound && e.hasComponent<SoundComponent>())
@@ -1009,5 +1326,8 @@ std::vector<BehaviorProperty> CharacterBehavior::baseProperties()
     props.push_back({ "Vision Cone",       BehaviorPropType::FLOAT, &m_visionCone       });
     props.push_back({ "Accel",             BehaviorPropType::FLOAT, &m_accel            });
     props.push_back({ "Decel",             BehaviorPropType::FLOAT, &m_decel            });
+
+    // Appended LAST, same rule as every block above.
+    props.push_back({ "Death Mode",        BehaviorPropType::INT,   &m_deathMode        });
     return props;
 }

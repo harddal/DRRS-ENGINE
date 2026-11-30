@@ -290,6 +290,18 @@ static void AS_ContributeRadiationIntensity(float v)
         rm->setRadiationEnabled(true);
 }
 
+void ScriptBindings::ContributeRadiationIntensity(float v)
+{
+#undef max
+    AS_ContributeRadiationIntensity(std::max(v, RenderManager::Get()->radiationCallback()->intensity));
+}
+
+void ScriptBindings::ContributeFilmGrainStrength(float v)
+{
+#undef max
+    AS_ContributeFilmGrainStrength(std::max(v, RenderManager::Get()->filmGrainCallback()->strength));
+}
+
 static void  AS_SetBloomEnabled(bool b)       { RenderManager::Get()->setBloomEnabled(b); }
 static void  AS_SetBloomThreshold(float v)    { RenderManager::Get()->bloomBrightCallback()->threshold = v; }
 static void  AS_SetBloomStrength(float v)     { RenderManager::Get()->bloomCompositeCallback()->strength = v; }

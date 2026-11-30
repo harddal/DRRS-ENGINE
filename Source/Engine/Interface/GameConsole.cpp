@@ -8,20 +8,29 @@
 #include "Engine/Brush/BrushGeometry.h"
 #include "Engine/Engine.h"
 #include "Engine/Navigation/CrowdManager.h"
+#include "Engine/Physics/Buoyancy.h"
+#include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Resource/FilePaths.h"
 #include "Engine/Script/ScriptManager.h"
+#include "Engine/Sound/ReverbPresets.h"
 #include "Engine/Sound/SoundManager.h"
 #include "Editor/ImGuiLogSink.h"
 
 #include "Game/AI/AICoordinator.h"
 #include "Game/Components.h"
+#include "Game/Components/RagdollHitFromDamage.h"
 #include "Game/Player/PlayerController.h"
 #include "Game/Player/Weapon/WaterBallistics.h"
+#include "Game/Player/Weapon/Weapon_GravityGun.h"
+#include "Game/Player/Weapon/Weapon_ToolGun.h"
+#include "Engine/Physics/Constraints/ConstraintManager.h"
 #include "Game/Player/Weapon/WeaponEffects.h"
 #include "Game/Gore/FractureManager.h"
 #include "Game/Gore/FractureGeometry.h"
+#include "Game/Gore/GoreManager.h"
 #include "Game/Skill/SkillSystem.h"
+#include "Game/ConstraintTests.h"
 
 #include "angelscript.h"
 #include "angelscript/sdk/add_on/scripthelper/scripthelper.h"
@@ -35,6 +44,30 @@ static const ImVec4 kColLogDim  (0.50f, 0.58f, 0.65f, 1.0f); // spdlog info/debu
 static const ImVec4 kColCVar    (0.40f, 0.85f, 0.90f, 1.0f); // cvar prints
 static const ImVec4 kColAccent  (0.35f, 0.55f, 0.95f, 1.0f); // bottom edge / prompt
 
+// The entity under the crosshair, by the same triangle-selector raycast the
+// hitscan weapons use (so an NPC is found by its bounding box, as a bullet
+// would find it). Aims along camera -> target rather than the camera's Euler
+// rotation, which is not the view direction on every camera. Returns an invalid
+// entity, and fills 'ray' with the hit, as far as it got.
+static anax::Entity pickEntityUnderCrosshair(RaycastResultData& ray, irr::core::vector3df& dir)
+{
+	auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+	if (!cam)
+		return anax::Entity();
+
+	const irr::core::vector3df start = cam->getAbsolutePosition();
+	dir = cam->getTarget() - start;
+	if (dir.getLengthSQ() < 1e-8f)
+		dir = Math::GetDirectionVector(cam->getRotation(), true);
+	dir.normalize();
+
+	ray = RenderManager::Get()->raycastWorldPosition(start, start + dir * 500.0f, true);
+	if (!ray.hit || !ray.node)
+		return anax::Entity();
+
+	return WorldManager::Get()->managerSystem()->getEntityByID(ray.node->getID());
+}
+
 static std::string trim(const std::string& s)
 {
 	size_t a = s.find_first_not_of(" \t\r\n");
@@ -43,8 +76,49 @@ static std::string trim(const std::string& s)
 	return s.substr(a, b - a + 1);
 }
 
+// Typed or pasted text headed for the input line by a route that skips the
+// InputText's own char filter (typing redirected from the scrollback, the
+// right-click Paste). Same rules: printable only, and never the toggle key.
+static bool acceptInputChar(unsigned int c)
+{
+	return c >= 32 && c != 127 && c != '`' && c != '~';
+}
+
+static void appendUtf8(std::string& out, unsigned int c)
+{
+	if (c < 0x80)
+		out += static_cast<char>(c);
+	else if (c < 0x800)
+	{
+		out += static_cast<char>(0xC0 | (c >> 6));
+		out += static_cast<char>(0x80 | (c & 0x3F));
+	}
+	else if (c < 0x10000)
+	{
+		out += static_cast<char>(0xE0 | (c >> 12));
+		out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+		out += static_cast<char>(0x80 | (c & 0x3F));
+	}
+	else
+	{
+		out += static_cast<char>(0xF0 | (c >> 18));
+		out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+		out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+		out += static_cast<char>(0x80 | (c & 0x3F));
+	}
+}
+
 GameConsole::GameConsole()
 {
+	// Selection is stored by Line::id, not deque index: the scrollback is a
+	// bounded deque, so every line pushed past k_maxLines shifts every index
+	// down by one and an index-keyed selection would crawl up the screen.
+	m_selection.UserData = this;
+	m_selection.AdapterIndexToStorageId = [](ImGuiSelectionBasicStorage* self, int idx)
+	{
+		return static_cast<GameConsole*>(self->UserData)->m_lines[idx].id;
+	};
+
 	clearInputBuffer();
 	registerBuiltins();
 }
@@ -64,6 +138,8 @@ void GameConsole::setOpen(bool open)
 	{
 		m_focusInput = true;
 		m_scrollToBottom = true;
+		m_selection.Clear();
+		m_typedAhead.clear();
 	}
 	m_open = open;
 }
@@ -75,9 +151,43 @@ void GameConsole::clearInputBuffer()
 
 void GameConsole::printLine(const ImVec4& color, const std::string& text)
 {
-	while (m_lines.size() >= k_maxLines)
-		m_lines.pop_front();
-	m_lines.push_back({ color, text });
+	// One row per line of text. Script errors and some log entries carry
+	// embedded newlines; split here so every row is one text line tall (the
+	// list clipper needs uniform rows) and selects/copies as its own line.
+	size_t start = 0;
+	for (;;)
+	{
+		const size_t end = text.find('\n', start);
+		std::string row = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+		if (!row.empty() && row.back() == '\r')
+			row.pop_back();
+
+		while (m_lines.size() >= k_maxLines)
+		{
+			m_selection.SetItemSelected(m_lines.front().id, false);
+			m_lines.pop_front();
+		}
+		m_lines.push_back({ color, std::move(row), m_nextLineId++ });
+
+		if (end == std::string::npos)
+			break;
+		start = end + 1;
+	}
+}
+
+void GameConsole::copyLines(bool selectedOnly)
+{
+	std::string out;
+	for (const auto& line : m_lines)
+	{
+		if (selectedOnly && !m_selection.Contains(line.id))
+			continue;
+		out += line.text;
+		out += '\n';
+	}
+
+	if (!out.empty())
+		ImGui::SetClipboardText(out.c_str());
 }
 
 void GameConsole::print(const std::string& text)
@@ -231,6 +341,7 @@ void GameConsole::registerBuiltins()
 		[this](const std::vector<std::string>&, const std::string&)
 	{
 		m_lines.clear();
+		m_selection.Clear();
 	});
 	m_commands["cls"] = m_commands["clear"];
 
@@ -339,6 +450,56 @@ void GameConsole::registerBuiltins()
 		print("water_bubble_spacing: " + std::to_string(WaterBallistics::bubbleSpacing()) + " units");
 	});
 
+	// --- Gib gate ---------------------------------------------------------------
+	// Fractions of the target's health pool that ONE hit (a shotgun volley
+	// counts as one) must reach. Never the running total. Session-only: they
+	// reset to GoreManager's defaults on restart.
+	auto goreRatioCommand = [this](const char* name, const char* help, float GoreManager::* field)
+	{
+		registerCommand(name, help,
+			[this, name, field](const std::vector<std::string>& args, const std::string&)
+		{
+			GoreManager* gore = GoreManager::Get();
+			if (!gore)
+			{
+				printLine(kColError, std::string(name) + ": gore is not running");
+				return;
+			}
+
+			if (!args.empty())
+				gore->*field = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+
+			print(std::string(name) + ": " + std::to_string(gore->*field) + " x health");
+		});
+	};
+
+	goreRatioCommand("gore_gib_ratio",
+		"<ratio> one hit must deal this x the target's health to gib it (default 0.8); no arg prints",
+		&GoreManager::gibRatio);
+	goreRatioCommand("gore_gib_explosive_ratio",
+		"<ratio> gib threshold when the hit was a blast (default 0.5); no arg prints",
+		&GoreManager::gibExplosiveRatio);
+	goreRatioCommand("gore_messy_ratio",
+		"<ratio> one hit at this x health kills messily, throwing partial gibs (default 0.5); no arg prints",
+		&GoreManager::messyRatio);
+	goreRatioCommand("gore_messy_explosive_ratio",
+		"<ratio> messy-kill threshold when the hit was a blast (default 0.3); no arg prints",
+		&GoreManager::messyExplosiveRatio);
+
+	registerCommand("gore_debug", "[0|1] log each kill/corpse hit's burst damage, gib threshold and tier; no arg toggles",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		GoreManager* gore = GoreManager::Get();
+		if (!gore)
+		{
+			printLine(kColError, "gore_debug: gore is not running");
+			return;
+		}
+
+		gore->debugLog = args.empty() ? !gore->debugLog : (atoi(args[0].c_str()) != 0);
+		print(std::string("gore_debug: ") + (gore->debugLog ? "on" : "off"));
+	});
+
 	// --- Underwater shell casings ---------------------------------------------
 	// Global across every weapon's casings; only applied while a casing is inside
 	// a water volume. Sink speed is 9.81 * gravity / drag, so shell_water_gravity 1
@@ -368,6 +529,495 @@ void GameConsole::registerBuiltins()
 			WeaponEffects::setShellWaterAngularDrag(static_cast<float>(atof(args[0].c_str())));
 
 		print("shell_water_spin_drag: " + std::to_string(WeaponEffects::shellWaterAngularDrag()) + " /s");
+	});
+
+	// --- PhysX buoyancy ----------------------------------------------------------
+	// Global across every water zone. Density is in PhysicsComponent::density
+	// units: a body floats when its density is below this, riding with
+	// density / water density of itself under. See Engine/Physics/Buoyancy.h.
+	registerCommand("phys_water_density", "<density> water density for PhysX buoyancy; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setWaterDensity(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_density: " + std::to_string(Buoyancy::waterDensity()));
+	});
+
+	registerCommand("phys_water_drag", "<per-second> PhysX body drag in water, all axes; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setLinearDrag(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_drag: " + std::to_string(Buoyancy::linearDrag()) + " /s");
+	});
+
+	registerCommand("phys_water_heave_drag", "<per-second> extra vertical drag that settles bobbing; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setHeaveDrag(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_heave_drag: " + std::to_string(Buoyancy::heaveDrag()) + " /s");
+	});
+
+	registerCommand("phys_water_spin_drag", "<per-second> PhysX body spin drag in water; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setAngularDrag(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_spin_drag: " + std::to_string(Buoyancy::angularDrag()) + " /s");
+	});
+
+	// Physics-only swell: the water mesh is flat, so keep the height to a few
+	// centimetres or floaters visibly rise and sink through a still surface.
+	registerCommand("phys_water_wave_height", "<units> main swell wave height, 0 = off; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setWaveHeight(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_wave_height: " + std::to_string(Buoyancy::waveHeight()) + " units");
+	});
+
+	registerCommand("phys_water_wave_length", "<units> main swell wavelength; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setWaveLength(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_wave_length: " + std::to_string(Buoyancy::waveLength()) + " units");
+	});
+
+	registerCommand("phys_water_wave_speed", "<units/sec> main swell travel speed; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setWaveSpeed(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_wave_speed: " + std::to_string(Buoyancy::waveSpeed()) + " units/s");
+	});
+
+	registerCommand("phys_water_drift", "<units/sec> wandering surface drift speed, 0 = off; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setDriftSpeed(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_drift: " + std::to_string(Buoyancy::driftSpeed()) + " units/s");
+	});
+
+	registerCommand("phys_water_splash_speed", "<units/sec> slowest entry that splashes; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Buoyancy::setSplashSpeed(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_water_splash_speed: " + std::to_string(Buoyancy::splashSpeed()) + " units/s");
+	});
+
+	// --- Player vs PhysX props -----------------------------------------------------
+	// Player mass = density x standing capsule volume, in the same units as prop
+	// and water density: a float holds the player when
+	// (water density - prop density) x prop volume >= player mass.
+	// See Engine/Physics/CharacterInteraction.h.
+	registerCommand("phys_player_density", "<density> player density for pushing/weighing props; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			CharacterInteraction::setPlayerDensity(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_player_density: " + std::to_string(CharacterInteraction::playerDensity()));
+	});
+
+	registerCommand("phys_player_push", "<multiple of weight> hardest shove the player gives a prop, 0 = off; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			CharacterInteraction::setPushStrength(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_player_push: " + std::to_string(CharacterInteraction::pushStrength()) + " x weight");
+	});
+
+	registerCommand("phys_player_push_spin", "<0..1> how much an off-centre push twists a prop, 0 = straight; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			CharacterInteraction::setPushSpin(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_player_push_spin: " + std::to_string(CharacterInteraction::pushSpin()));
+	});
+
+	// Small AND light props are debris: walked through and kicked aside, never
+	// stood on or pushed like a crate.
+	registerCommand("phys_player_debris_size", "<units> longest side of a prop the player walks through, 0 = off; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			CharacterInteraction::setDebrisSize(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_player_debris_size: " + std::to_string(CharacterInteraction::debrisSize()) + " units");
+	});
+
+	registerCommand("phys_player_debris_mass", "<mass> heaviest prop the player walks through (player ~1.2); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			CharacterInteraction::setDebrisMass(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_player_debris_mass: " + std::to_string(CharacterInteraction::debrisMass()));
+	});
+
+	registerCommand("phys_player_weight", "<scale> player weight on props stood on, 0 = weightless; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			CharacterInteraction::setWeightScale(static_cast<float>(atof(args[0].c_str())));
+
+		print("phys_player_weight: " + std::to_string(CharacterInteraction::weightScale()));
+	});
+
+	// --- Ragdolls (Engine/World/Systems/RagdollSystem.h) ------------------------
+	registerCommand("ragdoll", "[0|1] death ragdolls; 0 = every NPC plays its die clip. No arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::enabled = atoi(args[0].c_str()) != 0;
+
+		auto* rs = WorldManager::Get()->ragdollSystem();
+		print(std::string("ragdoll: ") + (RagdollSystem::enabled ? "1" : "0") +
+			"  (" + std::to_string(rs->activeCount()) + " active, " +
+			std::to_string(rs->frozenCount()) + " frozen)");
+	});
+
+	registerCommand("ragdoll_debug", "[0|1] draw ragdoll capsules and joint frames (red parent, green child)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RagdollSystem::debugDraw = args.empty() ? !RagdollSystem::debugDraw : (atoi(args[0].c_str()) != 0);
+		print(std::string("ragdoll_debug: ") + (RagdollSystem::debugDraw ? "1" : "0"));
+	});
+
+	registerCommand("ragdoll_test", "[impulse] kill whatever is under the crosshair with a shot along the view and ragdoll it; a corpse is pushed",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RaycastResultData ray;
+		irr::core::vector3df dir;
+		anax::Entity e = pickEntityUnderCrosshair(ray, dir);
+
+		if (!e.isValid() || !e.hasComponent<DescriptorComponent>() || !e.hasComponent<DamageReceiverComponent>())
+		{
+			printLine(kColError, "ragdoll_test: nothing damageable under the crosshair");
+			return;
+		}
+
+		auto& desc = e.getComponent<DescriptorComponent>();
+		auto& drc  = e.getComponent<DamageReceiverComponent>();
+
+		// Exactly enough to kill: a bigger hit could reach GoreManager's gib
+		// threshold, and the body would be removed instead of ragdolled.
+		const int remaining = std::max(1, drc.threshold - drc.damageReceived);
+
+		WorldManager::Get()->gameplaySystem()->damageEntity(desc.id, static_cast<unsigned int>(remaining),
+			DAMAGE_TYPE::DEFAULT, DamageContext::fromImpact(ray.point, ray.normal, dir));
+
+		// The ragdoll is thrown by lastHitAmount x ragdoll_impulse; set the latch
+		// so it comes out at the impulse asked for.
+		if (!args.empty() && RagdollSystem::hitImpulseScale > 1e-4f)
+			drc.lastHitAmount = static_cast<float>(atof(args[0].c_str())) / RagdollSystem::hitImpulseScale;
+
+		// Go limp NOW rather than waiting for a behaviour's handleDeath - which
+		// a monster test prop does not have. An NPC's own death call a step
+		// later finds the ragdoll already active and only marks itself limp.
+		if (!drc.gibbed)
+		{
+			const RagdollHit hit = ragdollHitFromDamage(drc.lastHit, drc.lastHitAmount);
+			if (!WorldManager::Get()->ragdollSystem()->activate(e, hit.valid ? &hit : nullptr))
+				printLine(kColWarn, "ragdoll_test: no ragdoll for this entity (profile? 'ragdoll 0'?) - see the log");
+		}
+
+		print("ragdoll_test: entity " + std::to_string(desc.id) + " hit for " + std::to_string(remaining) +
+			", impulse " + std::to_string(drc.lastHitAmount * RagdollSystem::hitImpulseScale));
+	});
+
+	registerCommand("ragdoll_roundtrip", "transform round-trip test on the NPC under the crosshair (must read ~0)",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		RaycastResultData ray;
+		irr::core::vector3df dir;
+		anax::Entity e = pickEntityUnderCrosshair(ray, dir);
+
+		if (!e.isValid())
+		{
+			printLine(kColError, "ragdoll_roundtrip: nothing under the crosshair");
+			return;
+		}
+
+		std::stringstream report(WorldManager::Get()->ragdollSystem()->roundtrip(e));
+		std::string line;
+		while (std::getline(report, line))
+			print(line);
+	});
+
+	registerCommand("ragdoll_reload", "re-read every .ragdoll profile (live ragdolls are frozen first)",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		WorldManager::Get()->ragdollSystem()->reloadProfiles();
+		print("ragdoll_reload: profiles dropped; each is re-read on its next use");
+	});
+
+	registerCommand("ragdoll_generate", "['use'|'write'] generate a ragdoll for the NPC under the crosshair; 'use' tries it in memory, 'write' saves it",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RaycastResultData ray;
+		irr::core::vector3df dir;
+		anax::Entity e = pickEntityUnderCrosshair(ray, dir);
+
+		if (!e.isValid())
+		{
+			printLine(kColError, "ragdoll_generate: nothing under the crosshair");
+			return;
+		}
+
+		const std::string mode = args.empty() ? std::string() : args[0];
+
+		std::stringstream report(WorldManager::Get()->ragdollSystem()->generate(e, mode));
+		std::string line;
+		while (std::getline(report, line))
+			print(line);
+	});
+
+	registerCommand("ragdoll_autogen", "[0|1] generate a ragdoll in memory for meshes with no .ragdoll file; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+		{
+			RagdollSystem::autoGenerate = atoi(args[0].c_str()) != 0;
+			WorldManager::Get()->ragdollSystem()->reloadProfiles();   // forget cached "no profile" answers
+		}
+
+		print(std::string("ragdoll_autogen: ") + (RagdollSystem::autoGenerate ? "1" : "0"));
+	});
+
+	registerCommand("ragdoll_panel", "[0|1] the ragdoll tuning panel (use it with the console open); no arg flips it",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RagdollSystem::panelOpen = args.empty() ? !RagdollSystem::panelOpen : (atoi(args[0].c_str()) != 0);
+		print(std::string("ragdoll_panel: ") + (RagdollSystem::panelOpen ? "1" : "0"));
+	});
+
+	registerCommand("ragdoll_float", "<ratio> corpse density / water density: below 1 floats, 0 = no buoyancy; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::floatRatio = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+
+		print("ragdoll_float: " + std::to_string(RagdollSystem::floatRatio));
+	});
+
+	registerCommand("ragdoll_max_active", "<n> simulating ragdolls before the oldest is frozen; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::maxActive = std::max(1, atoi(args[0].c_str()));
+
+		print("ragdoll_max_active: " + std::to_string(RagdollSystem::maxActive));
+	});
+
+	registerCommand("ragdoll_max_time", "<ms> freeze a ragdoll after this long even if it is still moving; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::maxTimeMs = std::max(100.0f, static_cast<float>(atof(args[0].c_str())));
+
+		print("ragdoll_max_time: " + std::to_string(RagdollSystem::maxTimeMs) + " ms");
+	});
+
+	registerCommand("ragdoll_bake", "[0|1] frozen corpses render from a static copy instead of re-skinning every pass; no arg prints counts",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RagdollSystem* rs = WorldManager::Get()->ragdollSystem();
+		if (!args.empty())
+		{
+			RagdollSystem::bakeFrozen = (args[0] != "0");
+			rs->applyBakeSetting();
+		}
+
+		print("ragdoll_bake: " + std::string(RagdollSystem::bakeFrozen ? "1" : "0") +
+			"  (active " + std::to_string(rs->activeCount()) +
+			", frozen " + std::to_string(rs->frozenCount()) +
+			", baked " + std::to_string(rs->bakedCount()) + ")");
+	});
+
+	registerCommand("ragdoll_gravity_scale", "<x> ragdoll gravity as a multiple of the scene's (applies to new ragdolls); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::gravityScale = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+
+		print("ragdoll_gravity_scale: " + std::to_string(RagdollSystem::gravityScale));
+	});
+
+	registerCommand("ragdoll_impulse", "<x> shot impulse per point of damage; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::hitImpulseScale = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+
+		print("ragdoll_impulse: " + std::to_string(RagdollSystem::hitImpulseScale));
+	});
+
+	registerCommand("ragdoll_blast_impulse", "<x> explosion impulse per point of damage; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			RagdollSystem::blastImpulseScale = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+
+		print("ragdoll_blast_impulse: " + std::to_string(RagdollSystem::blastImpulseScale));
+	});
+
+	registerCommand("ragdoll_damping", "[linear angular joint] link and joint damping for new ragdolls; no args prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RagdollTuning& t = RagdollSystem::tuning;
+		if (args.size() >= 1) t.linearDamping  = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+		if (args.size() >= 2) t.angularDamping = std::max(0.0f, static_cast<float>(atof(args[1].c_str())));
+		if (args.size() >= 3) t.jointDamping   = std::max(0.0f, static_cast<float>(atof(args[2].c_str())));
+
+		print("ragdoll_damping: linear " + std::to_string(t.linearDamping) +
+			", angular " + std::to_string(t.angularDamping) +
+			", joint " + std::to_string(t.jointDamping));
+	});
+
+	// --- Gravity gun (Game/Player/Weapon/Weapon_GravityGun.h) ------------------
+	registerCommand("physgun_range", "<units> how far the gravity gun's beam reaches; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Weapon_GravityGun::setRange(static_cast<float>(atof(args[0].c_str())));
+
+		print("physgun_range: " + std::to_string(Weapon_GravityGun::range()) + " units");
+	});
+
+	registerCommand("physgun_stiffness", "<1/sec> how hard a held prop chases the crosshair; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Weapon_GravityGun::setStiffness(static_cast<float>(atof(args[0].c_str())));
+
+		print("physgun_stiffness: " + std::to_string(Weapon_GravityGun::stiffness()) + " /s");
+	});
+
+	registerCommand("physgun_max_speed", "<units/sec> fastest a held prop moves, and so the hardest throw; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Weapon_GravityGun::setMaxSpeed(static_cast<float>(atof(args[0].c_str())));
+
+		print("physgun_max_speed: " + std::to_string(Weapon_GravityGun::maxSpeed()) + " units/s");
+	});
+
+	registerCommand("physgun_rotate_speed", "<degrees per mouse count> USE+mouse rotation rate; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Weapon_GravityGun::setRotateSpeed(static_cast<float>(atof(args[0].c_str())));
+
+		print("physgun_rotate_speed: " + std::to_string(Weapon_GravityGun::rotateSpeed()) + " deg/count");
+	});
+
+	// --- Constraints + tool gun (Engine/Physics/Constraints, Weapon_ToolGun) ---
+	registerCommand("constraint_list", "every live constraint: type, ends, load / break force",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		std::vector<std::string> lines;
+		ConstraintManager::get().describe(lines);
+		for (const auto& line : lines)
+			print(line);
+		print(std::to_string(lines.size()) + " constraint(s)");
+	});
+
+	registerCommand("constraint_test", "confirm: run the constraint self-tests in an EMPTY scene (clears the current scene; reload it after)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty() || args[0] != "confirm")
+		{
+			print("constraint_test clears the current scene and does not restore it. Run: constraint_test confirm");
+			return;
+		}
+		const int failures = ConstraintTests::run();
+		print(failures == 0 ? std::string("constraint_test: all passed")
+		                    : "constraint_test: " + std::to_string(failures) + " FAILED - see the log ([constraint_test] FAIL lines)");
+	});
+
+	registerCommand("constraint_clear", "remove every constraint in the world",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		const int n = ConstraintManager::get().removeAll();
+		print("constraint_clear: removed " + std::to_string(n));
+	});
+
+	registerCommand("constraint_debug", "[0|1] draw constraint frames, axes and load (green -> red near breaking)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ConstraintManager::debugDraw = atoi(args[0].c_str()) != 0;
+		else
+			ConstraintManager::debugDraw = !ConstraintManager::debugDraw;
+
+		print(std::string("constraint_debug: ") + (ConstraintManager::debugDraw ? "1" : "0"));
+	});
+
+	registerCommand("constraint_iters", "[position velocity] solver iteration floor for constrained bodies (new constraints); no args prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() >= 1) ConstraintManager::solverPosIters = std::max(1, atoi(args[0].c_str()));
+		if (args.size() >= 2) ConstraintManager::solverVelIters = std::max(1, atoi(args[1].c_str()));
+
+		print("constraint_iters: position " + std::to_string(ConstraintManager::solverPosIters) +
+			", velocity " + std::to_string(ConstraintManager::solverVelIters));
+	});
+
+	registerCommand("constraint_mass_ratio", "[ratio] the heaviest:lightest ratio a new constraint lets the solver see (0 = off); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ConstraintManager::maxMassRatio = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+
+		print("constraint_mass_ratio: " + std::to_string(ConstraintManager::maxMassRatio));
+	});
+
+	registerCommand("constraint_damping", "[linear angular] damping floor (1/s) for constrained bodies (new constraints); no args prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() >= 1) ConstraintManager::linearDamping  = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+		if (args.size() >= 2) ConstraintManager::angularDamping = std::max(0.0f, static_cast<float>(atof(args[1].c_str())));
+
+		print("constraint_damping: linear " + std::to_string(ConstraintManager::linearDamping) +
+			", angular " + std::to_string(ConstraintManager::angularDamping));
+	});
+
+	registerCommand("toolgun_range", "<units> how far the tool gun reaches; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			Weapon_ToolGun::setRange(static_cast<float>(atof(args[0].c_str())));
+
+		print("toolgun_range: " + std::to_string(Weapon_ToolGun::range()) + " units");
+	});
+
+	registerCommand("toolgun_mode", "<number> select a tool gun mode without the menu; no arg lists them",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty() && Weapon_ToolGun::setMode(atoi(args[0].c_str())))
+		{
+			print(std::string("toolgun_mode: ") + constraintTypeName(Weapon_ToolGun::mode()));
+			return;
+		}
+
+		for (int t = 0; t < CT_COUNT; ++t)
+			print(std::to_string(t) + "  " + constraintTypeName(t) + (t == Weapon_ToolGun::mode() ? "  <" : ""));
 	});
 
 	registerCommand("shell_water_bounce", "<0..1> casing bounce energy kept underwater; no arg prints",
@@ -971,6 +1621,146 @@ void GameConsole::registerBuiltins()
 		print(buf);
 	});
 
+	// --- Reverb zones ------------------------------------------------------
+	// Presets live in content/sound/reverb/*.rvb. In game mode the zone the
+	// listener stands in picks the preset every frame (GameplaySystem); a forced
+	// preset from here overrides every zone until 'snd_reverb auto'.
+
+	auto printReverb = [this](SoundEngine* snd)
+	{
+		const ReverbParams& c = snd->reverbCurrent();
+		char buf[384];
+		snprintf(buf, sizeof(buf),
+			"reverb: '%s'%s%s -- room %.2f damp %.2f width %.2f wet %.2f | echo wet %.2f delay %.3f decay %.2f filter %.2f | lowpass %.0f Hz highpass %.0f Hz",
+			snd->reverbName().c_str(),
+			ReverbPresets::forced().empty() ? " (zones)" : " (FORCED)",
+			snd->isReverbMorphing() ? " morphing" : "",
+			c.roomSize, c.damp, c.width, c.wet,
+			c.echoWet, c.echoDelay, c.echoDecay, c.echoFilter, c.lowpassHz, c.highpassHz);
+		print(buf);
+	};
+
+	registerCommand("snd_reverb", "[preset|auto|list] [fadeSeconds] force a reverb preset; 'auto' hands back to zones; no args prints current",
+		[this, printReverb](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!SoundManager::Get())
+		{
+			print("snd_reverb: no sound engine");
+			return;
+		}
+		auto* snd = SoundManager::Get()->sound();
+
+		if (!args.empty())
+		{
+			if (args[0] == "list")
+			{
+				std::string line = "presets:";
+				for (auto& n : ReverbPresets::names())
+					line += " " + n;
+				print(line);
+				return;
+			}
+
+			if (args[0] == "auto")
+			{
+				// Zones take over again on the next game-mode frame.
+				ReverbPresets::setForced("");
+			}
+			else
+			{
+				const ReverbParams* p = ReverbPresets::find(args[0]);
+				if (!p)
+				{
+					print("snd_reverb: unknown preset '" + args[0] + "' (try 'snd_reverb list')");
+					return;
+				}
+				const float fade = args.size() > 1 ? (float)atof(args[1].c_str()) : 0.5f;
+				ReverbPresets::setForced(args[0]);
+				// Applied here as well as by the zone driver, so it also works
+				// outside game mode -- where nothing ticks the morph, so use
+				// 'snd_reverb <preset> 0' there.
+				snd->setReverb(args[0], *p, fade);
+			}
+		}
+
+		printReverb(snd);
+	});
+
+	registerCommand("snd_reverb_reload", "re-read content/sound/reverb/*.rvb (discards snd_reverb_set edits)",
+		[this, printReverb](const std::vector<std::string>&, const std::string&)
+	{
+		ReverbPresets::reload();
+		print("snd_reverb_reload: " + std::to_string(ReverbPresets::names().size()) + " preset(s) incl. dry");
+
+		if (!SoundManager::Get())
+			return;
+		auto* snd = SoundManager::Get()->sound();
+
+		// Re-push the active preset; the params changed, so the edge guard lets
+		// it through and it morphs to the reloaded values.
+		if (const ReverbParams* p = ReverbPresets::find(snd->reverbName()))
+			snd->setReverb(snd->reverbName(), *p, 0.25f);
+		printReverb(snd);
+	});
+
+	registerCommand("snd_reverb_set", "<room|damp|width|wet|echo_wet|echo_delay|echo_decay|echo_filter|lowpass_hz|highpass_hz> <value> tune the ACTIVE preset live",
+		[this, printReverb](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!SoundManager::Get())
+		{
+			print("snd_reverb_set: no sound engine");
+			return;
+		}
+		auto* snd = SoundManager::Get()->sound();
+		const std::string name = snd->reverbName();
+
+		if (name == ReverbPresets::k_dry)
+		{
+			print("snd_reverb_set: the active preset is 'dry', which is not tunable -- stand in a zone or 'snd_reverb <preset>' first");
+			return;
+		}
+
+		ReverbParams* p = ReverbPresets::findMutable(name);
+		if (!p)
+		{
+			print("snd_reverb_set: active preset '" + name + "' is not loaded");
+			return;
+		}
+
+		if (args.size() >= 2)
+		{
+			const std::string& key = args[0];
+			const float v = (float)atof(args[1].c_str());
+
+			if      (key == "room")        p->roomSize   = v;
+			else if (key == "damp")        p->damp       = v;
+			else if (key == "width")       p->width      = v;
+			else if (key == "wet")         p->wet        = v;
+			else if (key == "echo_wet")    p->echoWet    = v;
+			else if (key == "echo_delay")  p->echoDelay  = v;
+			else if (key == "echo_decay")  p->echoDecay  = v;
+			else if (key == "echo_filter") p->echoFilter = v;
+			else if (key == "lowpass_hz")  p->lowpassHz  = v;
+			else if (key == "highpass_hz") p->highpassHz = v;
+			else
+			{
+				print("snd_reverb_set: unknown param '" + key + "'");
+				return;
+			}
+
+			*p = p->clamped();
+			snd->setReverb(name, *p, 0.1f);
+		}
+
+		printReverb(snd);
+
+		// Paste-ready: live edits are never written to disk.
+		print("--- content/sound/reverb/" + name + ".rvb ---");
+		std::istringstream lines(ReverbPresets::toIni(*p));
+		for (std::string line; std::getline(lines, line); )
+			print(line);
+	});
+
 	registerCommand("r_prepass", "[0|1] toggle the depth/normal pre-pass (SSAO, decals, soft particles)",
 		[this](const std::vector<std::string>& args, const std::string&)
 	{
@@ -1123,6 +1913,16 @@ void GameConsole::registerBuiltins()
 		if (!args.empty())
 			cb->ripple = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
 		print("r_underwater_ripple = " + std::to_string(cb->ripple));
+	});
+
+	registerCommand("r_underwater_mindist", "[float] fog distance floor in world units, so the viewmodel gets murked (0 = true distance, default 3)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* cb = RenderManager::Get()->underwaterCallback();
+		if (!cb) { printLine(kColError, "underwater pass not available"); return; }
+		if (!args.empty())
+			cb->minDist = std::max(0.0f, static_cast<float>(atof(args[0].c_str())));
+		print("r_underwater_mindist = " + std::to_string(cb->minDist));
 	});
 
 	registerCommand("r_ssao", "[0|1] toggle SSAO (pre-pass consumption + apply pass)",
@@ -1346,6 +2146,20 @@ void GameConsole::registerBuiltins()
 		print(std::string("noclip ") + (on ? "on" : "off"));
 	});
 
+	// TEMPORARY: per-frame swim diagnostics to swim_trace.log (see
+	// PlayerController.cpp). Remove with the trace once the surfacing bounce
+	// is fixed.
+	registerCommand("swim_trace", "[0|1] log per-frame swim state to swim_trace.log; no arg flips it",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		extern bool g_swimTrace;
+		bool on = !g_swimTrace;
+		if (!args.empty())
+			on = (args[0] != "0" && args[0] != "off" && args[0] != "false");
+		g_swimTrace = on;
+		print(std::string("swim_trace ") + (on ? "on -> swim_trace.log" : "off"));
+	});
+
 	// --- Breath / drowning ---------------------------------------------------
 	// The enable flag is session-wide (PlayerBreath::s_enabled), so it holds
 	// across scene loads and works with no player spawned. Off = full air and
@@ -1422,6 +2236,17 @@ int GameConsole::textEditCallback(ImGuiInputTextCallbackData* data)
 {
 	switch (data->EventFlag)
 	{
+	case ImGuiInputTextFlags_CallbackAlways:
+		// Text typed while the scrollback had focus (see drawScrollback). It
+		// goes on the END of the line, not at the recycled caret.
+		if (!m_typedAhead.empty())
+		{
+			data->InsertChars(data->BufTextLen, m_typedAhead.c_str());
+			data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
+			m_typedAhead.clear();
+		}
+		return 0;
+
 	case ImGuiInputTextFlags_CallbackCharFilter:
 		// The toggle key must never land in the buffer
 		if (data->EventChar == '`' || data->EventChar == '~')
@@ -1522,6 +2347,139 @@ int GameConsole::textEditCallback(ImGuiInputTextCallbackData* data)
 
 // --- Drawing ------------------------------------------------------------------------
 
+void GameConsole::drawScrollback()
+{
+	if (ImGui::BeginChild("##scrollback", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), false))
+	{
+		ImGuiIO& io = ImGui::GetIO();
+		const bool focused = ImGui::IsWindowFocused();
+
+		// Clicking a line takes keyboard focus off the input. Typing should
+		// still type, so printable characters arriving while the scrollback
+		// holds focus are taken from ImGui's queue and handed to the input
+		// line, which is told to take focus back. Keeps stealing until the
+		// input has inserted them, so nothing typed in between lands at the
+		// recycled caret either. Ctrl chords are left alone (Ctrl+C/A below).
+		if (m_open && (focused || !m_typedAhead.empty()) && !io.KeyCtrl && !io.InputQueueCharacters.empty())
+		{
+			bool any = false;
+			for (const ImWchar c : io.InputQueueCharacters)
+			{
+				if (acceptInputChar(c))
+				{
+					appendUtf8(m_typedAhead, c);
+					any = true;
+				}
+			}
+			if (any)
+			{
+				io.InputQueueCharacters.resize(0);
+				m_focusInput = true;
+			}
+		}
+
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 1));
+		ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(kColAccent.x, kColAccent.y, kColAccent.z, 0.35f));
+		ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(kColAccent.x, kColAccent.y, kColAccent.z, 0.12f));
+		ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ImVec4(kColAccent.x, kColAccent.y, kColAccent.z, 0.45f));
+
+		// Whole-line multi-select: click, shift/ctrl-click, drag a box from
+		// empty space or from a line, Ctrl+A, Escape or a click in the void
+		// to clear.
+		const int count = static_cast<int>(m_lines.size());
+		ImGuiMultiSelectIO* ms = ImGui::BeginMultiSelect(
+			ImGuiMultiSelectFlags_BoxSelect1d | ImGuiMultiSelectFlags_ClearOnEscape |
+			ImGuiMultiSelectFlags_ClearOnClickVoid, m_selection.Size, count);
+		m_selection.ApplyRequests(ms);
+
+		const float rowH = ImGui::GetTextLineHeight();
+
+		// printLine() keeps every row one text line tall, so rows are uniform
+		// and the clipper can skip the off-screen ones.
+		ImGuiListClipper clipper;
+		clipper.Begin(count);
+		if (ms->RangeSrcItem != -1)
+			clipper.IncludeItemByIndex(static_cast<int>(ms->RangeSrcItem));
+
+		while (clipper.Step())
+		{
+			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+			{
+				const Line& line = m_lines[i];
+				const ImVec2 textPos = ImGui::GetCursorScreenPos();
+
+				// The label is drawn separately so its text can never be read
+				// as an ImGui ID ("##" is common enough in log output).
+				ImGui::PushID(static_cast<int>(line.id));
+				ImGui::SetNextItemSelectionUserData(i);
+				ImGui::Selectable("##row", m_selection.Contains(line.id), ImGuiSelectableFlags_None, ImVec2(0, rowH));
+				ImGui::PopID();
+
+				ImGui::GetWindowDrawList()->AddText(textPos, ImGui::GetColorU32(line.color),
+					line.text.c_str(), line.text.c_str() + line.text.size());
+			}
+		}
+
+		ms = ImGui::EndMultiSelect();
+		m_selection.ApplyRequests(ms);
+
+		// Ctrl+C while the scrollback has focus. Routed to this window, so it
+		// never competes with the input line's own Ctrl+C.
+		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C))
+			copyLines(true);
+
+		if (ImGui::BeginPopupContextWindow("##scrollback_ctx"))
+		{
+			if (ImGui::MenuItem("Copy", "Ctrl+C", false, m_selection.Size > 0))
+				copyLines(true);
+			if (ImGui::MenuItem("Copy all"))
+				copyLines(false);
+			ImGui::Separator();
+			if (ImGui::MenuItem("Select all", "Ctrl+A"))
+				for (const auto& line : m_lines)
+					m_selection.SetItemSelected(line.id, true);
+			if (ImGui::MenuItem("Clear selection", "Esc", false, m_selection.Size > 0))
+				m_selection.Clear();
+			ImGui::Separator();
+			if (ImGui::MenuItem("Clear console"))
+			{
+				m_lines.clear();
+				m_selection.Clear();
+			}
+			ImGui::EndPopup();
+		}
+
+		// PageUp/PageDown while typing. When the scrollback itself has focus,
+		// ImGui's keyboard nav already pages it (moving the nav cursor too).
+		bool pagedThisFrame = false;
+		if (!focused)
+		{
+			const float page = std::max(rowH, ImGui::GetWindowHeight() - rowH * 2.0f);
+			if (ImGui::IsKeyPressed(ImGuiKey_PageUp))
+			{
+				ImGui::SetScrollY(ImGui::GetScrollY() - page);
+				pagedThisFrame = true;
+			}
+			else if (ImGui::IsKeyPressed(ImGuiKey_PageDown))
+			{
+				ImGui::SetScrollY(ImGui::GetScrollY() + page);
+				pagedThisFrame = true;
+			}
+		}
+
+		// Pin to bottom while the user hasn't scrolled up; force on command.
+		// Not on a paging frame: SetScrollY lands next frame, so the scroll
+		// position read here still says "at the bottom" and would undo it.
+		if (m_scrollToBottom || (!pagedThisFrame && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f))
+			ImGui::SetScrollHereY(1.0f);
+		m_scrollToBottom = false;
+
+		ImGui::PopStyleColor(3);
+		ImGui::PopStyleVar();
+	}
+	ImGui::EndChild();
+}
+
 void GameConsole::draw(float dtMs)
 {
 	// Slide runs on REAL frame time so the animation is identical during
@@ -1555,26 +2513,7 @@ void GameConsole::draw(float dtMs)
 		ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
 		ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar))
 	{
-		// Scrollback
-		if (ImGui::BeginChild("##scrollback", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), false))
-		{
-			ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 1));
-
-			for (auto& line : m_lines)
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, line.color);
-				ImGui::TextUnformatted(line.text.c_str());
-				ImGui::PopStyleColor();
-			}
-
-			// Pin to bottom while the user hasn't scrolled up; force on command
-			if (m_scrollToBottom || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f)
-				ImGui::SetScrollHereY(1.0f);
-			m_scrollToBottom = false;
-
-			ImGui::PopStyleVar();
-		}
-		ImGui::EndChild();
+		drawScrollback();
 
 		ImGui::Separator();
 
@@ -1593,6 +2532,7 @@ void GameConsole::draw(float dtMs)
 		ImGui::PushItemWidth(-1.0f);
 		const ImGuiInputTextFlags flags =
 			ImGuiInputTextFlags_EnterReturnsTrue |
+			ImGuiInputTextFlags_CallbackAlways |
 			ImGuiInputTextFlags_CallbackCompletion |
 			ImGuiInputTextFlags_CallbackHistory |
 			ImGuiInputTextFlags_CallbackCharFilter;
@@ -1603,6 +2543,34 @@ void GameConsole::draw(float dtMs)
 			executeCommand(m_inputBuffer);
 			clearInputBuffer();
 			m_focusInput = true;
+		}
+
+		// ImGui's InputText has no menu of its own; Ctrl+V already pastes.
+		// Pasted text goes on the END of the line (through m_typedAhead).
+		if (ImGui::BeginPopupContextItem("##input_ctx"))
+		{
+			const char* clip = ImGui::GetClipboardText();
+			if (ImGui::MenuItem("Paste", "Ctrl+V", false, clip && *clip))
+			{
+				// A multi-line clipboard becomes one line; a single-line
+				// InputText would otherwise just drop the newlines and glue
+				// the lines together.
+				for (const char* c = clip; *c; ++c)
+				{
+					const unsigned char uc = static_cast<unsigned char>(*c);
+					if (uc == '\n' || uc == '\t')
+						m_typedAhead += ' ';
+					else if (uc >= 0x80 || acceptInputChar(uc))
+						m_typedAhead += *c;
+				}
+				m_focusInput = true;
+			}
+			if (ImGui::MenuItem("Clear line"))
+			{
+				clearInputBuffer();
+				m_focusInput = true;
+			}
+			ImGui::EndPopup();
 		}
 		ImGui::PopItemWidth();
 	}

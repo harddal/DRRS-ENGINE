@@ -1,5 +1,6 @@
 #include "GameplaySystem.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
@@ -30,6 +31,12 @@
 #include "Game/Item/ItemDatabase.h"
 #include "Game/Gore/GoreManager.h"
 #include "Game/Gore/FractureManager.h"
+#include "Game/Components/RagdollHitFromDamage.h"
+#include "Game/Player/Weapon/WaterBallistics.h"
+#include "Engine/Sound/ReverbPresets.h"
+#include "Engine/Sound/SoundManager.h"
+#include "Engine/Sound/GeigerEffect.h"
+#include "Engine/Script/Bindings.h"
 
 #include "DialogManager.h"
 
@@ -212,6 +219,14 @@ void GameplaySystem::ensureEffects()
 		ok = false;
 	}
 
+	// A PhysX body (crate, barrel) falling into water -- Buoyancy reports the
+	// entry and PhysicsSystem spawns it. Small bodies reuse water_splash.
+	if (!pm->precache("water_splash_body", _asset_psys("water_splash_body")))
+	{
+		spdlog::warn("GameplaySystem: water_splash_body.psys failed to load; props falling into water will not splash");
+		ok = false;
+	}
+
 	// The bubble trail a shot leaves underwater. Same ownership as the splash;
 	// WaterBallistics keeps one persistent instance of it and re-spawns that
 	// after every clear().
@@ -237,10 +252,12 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
         auto& logic  = entity.getComponent<LogicComponent>();
         auto& script = entity.getComponent<ScriptComponent>();
 
-        if (script.hasOnLogicEventActivate)
+        if (script.has(ScriptHook::LogicEvent))
         {
+            // Reset ONCE, then every script gets its say; any may set it true and
+            // the last write wins (see entity.asc).
             logic.isActivated = false;
-            ScriptManager::Get()->execute(script, script.onLogicEventActivate, id);
+            ScriptManager::Get()->dispatch(script, ScriptHook::LogicEvent, id);
         }
         else
         {
@@ -257,6 +274,12 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
             logic.isActivated = false;
         }
     }
+    // After Logic+Script, so a script on the constraint entity takes the
+    // signal instead, as everywhere else.
+    else if (entity.hasComponent<ConstraintComponent>())
+    {
+        WorldManager::Get()->constraintAuthoringSystem()->onSignal(entity);
+    }
     else if (entity.hasComponent<BehaviorComponent>())
     {
         auto& bc = entity.getComponent<BehaviorComponent>();
@@ -267,6 +290,19 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
     {
         entity.getComponent<RenderComponent>().isVisible =
             !entity.getComponent<RenderComponent>().isVisible;
+    }
+}
+
+void GameplaySystem::fireReceivers(entityid source, const std::string& csv)
+{
+    std::unordered_set<entityid> visited;
+    if (source < _entity_null_value)
+        visited.insert(source);
+
+    for (auto& token : LogicLinks::splitNameList(csv))
+    {
+        for (auto* target : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
+            propagateLogicSignal(*target, visited);
     }
 }
 
@@ -283,15 +319,24 @@ void GameplaySystem::fireReceiverList(const std::string& csv)
 void GameplaySystem::updateBrushVolumes()
 {
     if (!BrushManager::Get())
+    {
+        applyRadiationExposure(0.0f);
         return;
+    }
 
     auto* ms = WorldManager::Get()->managerSystem();
     if (!ms->doesEntityExist("player"))
+    {
+        applyRadiationExposure(0.0f);
         return;
+    }
     auto& player = ms->getEntityByName("player");
     if (!player.isValid() || !player.hasComponent<TransformComponent>()
         || !player.hasComponent<DescriptorComponent>())
+    {
+        applyRadiationExposure(0.0f);
         return;
+    }
 
     const irr::core::vector3df p = player.getComponent<TransformComponent>().position;
 
@@ -327,6 +372,11 @@ void GameplaySystem::updateBrushVolumes()
     const auto& playerDesc = player.getComponent<DescriptorComponent>();
     const float dtSeconds  = Engine::Get()->getDeltaTime() / 1000.0f;
 
+    // Radiation zones combine by MAX, matching the script accumulators, so a
+    // core zone nested in a wider low-level zone reads as the core.
+    float radiation    = 0.0f;
+    float radiationDps = 0.0f;
+
     for (auto& brush : BrushManager::Get()->getAllBrushesMutable())
     {
         if (!brush.geometryValid || brush.isMoverBrush())
@@ -358,6 +408,30 @@ void GameplaySystem::updateBrushVolumes()
             }
         }
 
+        // Depth-ramped like radiation_source.asc's distance falloff, but
+        // inward: 0 at the surface, full strength radiationFalloff deep.
+        // Taken at the deeper of the two body points.
+        if ((brush.contentFlags & CONTENT_RADIATION) && brush.radiationIntensity > 0.0f
+            && (brush.bounds.isPointInside(bodyFeet) || brush.bounds.isPointInside(bodyChest)))
+        {
+            const float depth = -(std::min)(BrushGeometry::signedDistance(brush, bodyFeet),
+                                            BrushGeometry::signedDistance(brush, bodyChest));
+            if (depth > 0.0f)
+            {
+                const float t = brush.radiationFalloff > 0.0f
+                    ? (std::min)(depth / brush.radiationFalloff, 1.0f) : 1.0f;
+                const float intensity = brush.radiationIntensity
+                    * std::pow(t, (std::max)(brush.radiationFalloffPower, 0.01f));
+
+                radiation = (std::max)(radiation, intensity);
+
+                // The script's rule: only the hotter half of the ramp hurts,
+                // so the soft edge is a Geiger-only warning band.
+                if (intensity > 0.5f)
+                    radiationDps = (std::max)(radiationDps, brush.radiationDamagePerSecond * intensity);
+            }
+        }
+
         if (!(brush.contentFlags & CONTENT_TRIGGER))
             continue;
         if ((brush.contentFlags & CONTENT_TRIGGER_ONCE) && brush.triggerFired)
@@ -373,6 +447,24 @@ void GameplaySystem::updateBrushVolumes()
         brush.triggerInside = inside;
     }
 
+    // Noclip keeps the screen effect and Geiger (flying through a level is how
+    // you check where the zones are) but, like hurt volumes, deals no damage.
+    applyRadiationExposure(radiation);
+    if (radiationDps > 0.0f && playerDesc.isAlive && !noclip)
+    {
+        m_radiationDamageAccum += radiationDps * dtSeconds;
+        if (m_radiationDamageAccum >= 1.0f)
+        {
+            const unsigned int points = static_cast<unsigned int>(m_radiationDamageAccum);
+            m_radiationDamageAccum -= static_cast<float>(points);
+            damageEntity(playerDesc.id, points);
+        }
+    }
+    else
+    {
+        m_radiationDamageAccum = 0.0f;
+    }
+
     if (g_PlayerController)
     {
         g_PlayerController->setOnLadder(onLadder);
@@ -384,6 +476,44 @@ void GameplaySystem::updateBrushVolumes()
     // Fog is no longer resolved here: the global scene fog stays as WorldManager
     // set it at scene load, and per-zone fog is rendered per-view-ray from the
     // CONTENT_FOG volume array gathered in RenderManager::updatePerFrameUBO.
+}
+
+void GameplaySystem::applyRadiationExposure(float intensity)
+{
+    if (intensity > 0.0f)
+    {
+        ScriptBindings::ContributeRadiationIntensity(intensity);
+        ScriptBindings::ContributeFilmGrainStrength(intensity * 0.1f);  // the script's ratio
+    }
+
+    if (!SoundManager::Get())
+        return;
+    auto* geiger = GeigerEffect::Get();
+
+    // A scene reset (killAllEntities) zeroes the refcount under us: our
+    // reference no longer exists, and releasing it would drop a script's.
+    if (m_radiationGeigerHeld && geiger->session() != m_radiationGeigerSession)
+        m_radiationGeigerHeld = false;
+
+    if (intensity > 0.0f && !m_radiationGeigerHeld)
+    {
+        // First enabler sets the gain; otherwise a radiation entity's
+        // setGeigerGain() already has.  0.3 is the script's value.
+        const bool first = !geiger->enabled;
+        geiger->setEnabled(true);
+        if (first)
+            geiger->setGain(0.3f);
+        m_radiationGeigerHeld    = true;
+        m_radiationGeigerSession = geiger->session();
+    }
+    else if (intensity <= 0.0f && m_radiationGeigerHeld)
+    {
+        geiger->setEnabled(false);
+        m_radiationGeigerHeld = false;
+    }
+
+    if (intensity > 0.0f)
+        ScriptBindings::ContributeGeigerStrength(intensity);
 }
 
 static void s_drawLinkArrow(const irr::core::vector3df& from, const irr::core::vector3df& to,
@@ -592,16 +722,11 @@ void GameplaySystem::update()
 	if (auto* rm = RenderManager::Get())
 		rm->clearWaterVolumes();
 
+	// Where the ears are this frame, for the reverb zone test after the loop.
+	irr::core::vector3df listenerPos;
+	bool haveListener = false;
+
 	updateBrushVolumes();
-
-	// Gore ticks here rather than in WorldManager so it only simulates in game
-	// mode — gibs must not tumble around the editor viewport.
-	if (GoreManager::Get())
-		GoreManager::Get()->update(Engine::Get()->getDeltaTime());
-
-	if (FractureManager::Get())
-		FractureManager::Get()->update(Engine::Get()->getDeltaTime());
-
 	// Stops zones from overwriting each other if there are more than one, only works for player
 	static bool player_in_trigger_zone = false, player_in_water_zone = false;
 
@@ -622,6 +747,10 @@ void GameplaySystem::update()
 			auto camera = entity.getComponent<CameraComponent>().camera;
 			
 			auto lPos    = camera->getAbsolutePosition();
+			// The reverb zone test uses the EARS, not the body: in third person
+			// the camera can be in a different room from the character.
+			listenerPos  = lPos;
+			haveListener = true;
 			auto lTarget = camera->getTarget();
 			auto lUp     = camera->getUpVector();
 			// SoLoud expects a direction vector, not a target point.
@@ -642,10 +771,10 @@ void GameplaySystem::update()
 				{
 					auto& script = entity.getComponent<ScriptComponent>();
 
-					if (script.hasOnInteraction)
+					if (script.has(ScriptHook::Interaction))
 					{
-						ScriptManager::Get()->execute(
-							script, script.onPlayerInteractionFunc, descriptorComponent.id);
+						ScriptManager::Get()->dispatch(
+							script, ScriptHook::Interaction, descriptorComponent.id);
 					}
 
 					entity.getComponent<InteractionComponent>().interact = false;
@@ -658,7 +787,7 @@ void GameplaySystem::update()
 		{
 			auto& script = entity.getComponent<ScriptComponent>();
 
-			if (script.hasOnPlayerCollide && WorldManager::Get()->managerSystem()->doesEntityExist("player"))
+			if (script.has(ScriptHook::PlayerCollide) && WorldManager::Get()->managerSystem()->doesEntityExist("player"))
 			{
 				auto& player = WorldManager::Get()->managerSystem()->getEntityByName("player");
 				if (player.isValid())
@@ -690,7 +819,7 @@ void GameplaySystem::update()
 
 					if (overlapping)
 					{
-						ScriptManager::Get()->execute(script, script.onPlayerCollideFunc, descriptorComponent.id);
+						ScriptManager::Get()->dispatch(script, ScriptHook::PlayerCollide, descriptorComponent.id);
 					}
 				}
 			}
@@ -725,10 +854,10 @@ void GameplaySystem::update()
 			{
 				auto& script = entity.getComponent<ScriptComponent>();
 
-				if (script.hasOnKillEventFunc) 
+				if (script.has(ScriptHook::Kill))
 				{
-					ScriptManager::Get()->execute(
-						script, script.onKillEventFunc, descriptorComponent.id);
+					ScriptManager::Get()->dispatch(
+						script, ScriptHook::Kill, descriptorComponent.id);
 				}
 
 				continue;
@@ -1049,11 +1178,12 @@ void GameplaySystem::update()
 								auto& ent_logic = entity.getComponent<LogicComponent>();
 								auto& ent_script = entity.getComponent<ScriptComponent>();
 
-								if (ent_script.hasOnLogicEventActivate)
+								if (ent_script.has(ScriptHook::LogicEvent))
 								{
+									// Same rule as propagateLogicSignal: reset once, last write wins.
 									ent_logic.isActivated = false;
-									ScriptManager::Get()->execute(
-										ent_script, ent_script.onLogicEventActivate,
+									ScriptManager::Get()->dispatch(
+										ent_script, ScriptHook::LogicEvent,
 										entity.getComponent<DescriptorComponent>().id);
 								}
 								else
@@ -1220,6 +1350,24 @@ void GameplaySystem::update()
 
 	player_in_trigger_zone = false;
 	player_in_water_zone = false;
+
+	updateReverbZones(listenerPos, haveListener);
+
+	// Gore ticks here rather than in WorldManager so it only simulates in game
+	// mode — gibs must not tumble around the editor viewport. AFTER the loop:
+	// the water zones and nodes are cleared at the top of update() and only
+	// refilled by the loop, so ticking gibs before it saw no water at all —
+	// isSubmerged() was always false and castThroughWater() treated the
+	// surface as solid, leaving gibs resting on top of the pool.
+	if (GoreManager::Get())
+		GoreManager::Get()->update(Engine::Get()->getDeltaTime());
+
+	if (FractureManager::Get())
+		FractureManager::Get()->update(Engine::Get()->getDeltaTime());
+
+	// After the loop: it is what refills m_waterZones, which the bubble pop
+	// test reads.
+	WaterBallistics::updateBubbles();
 }
 
 // A water entity's node carries a triangle selector like any other mesh, so a
@@ -1239,6 +1387,70 @@ bool GameplaySystem::isWaterNode(const irr::scene::ISceneNode* node) const
 	return false;
 }
 
+// Picks the reverb environment for this frame and hands it to the sound engine,
+// which morphs toward it. setReverb() is edge-guarded, so pushing the same
+// answer every frame costs nothing.
+void GameplaySystem::updateReverbZones(const irr::core::vector3df& listener, bool haveListener)
+{
+	if (!SoundManager::Get())
+		return;
+	auto* snd = SoundManager::Get()->sound();
+
+	// Console override ('snd_reverb <preset>') beats every zone.
+	const std::string& forced = ReverbPresets::forced();
+	if (!forced.empty())
+	{
+		if (const ReverbParams* p = ReverbPresets::find(forced))
+			snd->setReverb(forced, *p, 0.5f);
+		return;
+	}
+
+	// CONTENT_REVERB brushes, tested at the exact brush shape (not just its
+	// box), so a wedge under a staircase or an L-shaped room built from two
+	// brushes behaves as drawn. Highest priority wins; on a tie the smallest
+	// volume (by bounds), so a room nested in a cave just works.
+	const Brush* winner = nullptr;
+	float winnerVolume  = 0.0f;
+	if (haveListener && BrushManager::Get())
+	{
+		for (const auto& b : BrushManager::Get()->getAllBrushesMutable())
+		{
+			if (!(b.contentFlags & CONTENT_REVERB) || !b.geometryValid || b.isMoverBrush())
+				continue;
+			if (!b.bounds.isPointInside(listener) || !BrushGeometry::containsPoint(b, listener))
+				continue;
+
+			const float volume = b.bounds.getVolume();
+			if (!winner
+				|| b.reverbPriority > winner->reverbPriority
+				|| (b.reverbPriority == winner->reverbPriority && volume < winnerVolume))
+			{
+				winner       = &b;
+				winnerVolume = volume;
+			}
+		}
+	}
+
+	std::string name = winner ? winner->reverbPreset : std::string(ReverbPresets::k_dry);
+	const ReverbParams* params = ReverbPresets::find(name);
+	if (!params)
+	{
+		// Zone names a preset that does not exist (warned once) -- play dry.
+		name   = ReverbPresets::k_dry;
+		params = ReverbPresets::find(name);
+		if (!params)
+			return;
+	}
+
+	// Entering a zone uses ITS fade. Leaving to dry uses the fade of the zone
+	// just left, so a cave mouth fades out as gently as it faded in.
+	const float fade = winner ? winner->reverbFade : m_reverbExitFade;
+	if (winner)
+		m_reverbExitFade = winner->reverbFade;
+
+	snd->setReverb(name, *params, fade);
+}
+
 void GameplaySystem::destroy()
 {
 	if (GoreManager::Get())
@@ -1250,6 +1462,36 @@ void GameplaySystem::destroy()
 		FractureManager::Get()->clear();
 
 	FractureManager::destroy();
+}
+
+// --- Damage volleys ----------------------------------------------------------
+// Every hit gets a burst id. Outside a volley each call takes a fresh one, so it
+// is its own burst; inside one, every call shares the volley's id. 0 is never
+// issued, so a component's default burstId never matches a real hit.
+namespace
+{
+	unsigned int g_nextBurstId   = 0;
+	unsigned int g_volleyBurstId = 0;
+	int          g_volleyDepth   = 0;
+
+	unsigned int issueBurstId()
+	{
+		if (++g_nextBurstId == 0)
+			++g_nextBurstId;
+		return g_nextBurstId;
+	}
+}
+
+void GameplaySystem::beginVolley()
+{
+	if (g_volleyDepth++ == 0)
+		g_volleyBurstId = issueBurstId();
+}
+
+void GameplaySystem::endVolley()
+{
+	if (g_volleyDepth > 0 && --g_volleyDepth == 0)
+		g_volleyBurstId = 0;
 }
 
 HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE_TYPE type,
@@ -1292,6 +1534,41 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 				dcomp.lastReceivedType = type;
 				dcomp.receivedDamage = true;
 
+				// The burst - what gibbing is judged on. A new hit (or the first
+				// pellet of a new volley) starts it over; later pellets of the same
+				// volley add to it. After the minimum-damage gate, so a refused hit
+				// neither counts nor resets it.
+				{
+					const unsigned int burst = (g_volleyDepth > 0) ? g_volleyBurstId : issueBurstId();
+
+					if (dcomp.burstId != burst)
+					{
+						dcomp.burstId        = burst;
+						dcomp.burstDamage    = 0.0f;
+						dcomp.burstExplosive = false;
+					}
+
+					dcomp.burstDamage += static_cast<float>(damage);
+					if (ctx.explosive)
+						dcomp.burstExplosive = true;
+				}
+
+				// Latched for the death ragdoll, which is started a step or two
+				// from now by the behaviour's handleDeath(). A hit on a body that
+				// is dead but not yet limp ADDS its weight to the latch, so every
+				// pellet of a point-blank shotgun blast throws the body, not just
+				// the last one.
+				if (ctx.valid)
+				{
+					const bool awaitingRagdoll = (!desc.isAlive || pendingDead) &&
+						!WorldManager::Get()->ragdollSystem()->isRagdoll(desc.id);
+
+					dcomp.lastHitAmount = (awaitingRagdoll && dcomp.lastHit.valid)
+						? dcomp.lastHitAmount + static_cast<float>(damage)
+						: static_cast<float>(damage);
+					dcomp.lastHit = ctx;
+				}
+
 				// Latched, never cleared here — the behaviour layer consumes it
 				// with didReceiveExplosive(). Set after the minimum-damage gate
 				// so a refused hit cannot set off anything.
@@ -1328,21 +1605,45 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 					if (dcomp.fractured)
 						return HIT_RESULT::NONE;
 
-					// Corpse. Damage is still recorded above — that accumulation is
-					// what lets a body keep climbing the overkill ladder while it is
-					// shot, and cross the gib threshold long after it died.
-					if (fleshy && GoreManager::Get() && !dcomp.gibbed)
-					{
-						const float overkill = dcomp.overkillRatio();
+					// Corpse. It gibs only when ONE burst is big enough - a rocket, a
+					// sniper round, or the rest of the shotgun volley that just killed
+					// it (later pellets of the same volley land here, still counting
+					// towards the same burst). Emptying an SMG into a body only
+					// wounds it: summing every round was what let any weapon gib.
+					GoreManager* gore = GoreManager::Get();
+					const bool gibs = fleshy && gore && !dcomp.gibbed &&
+						dcomp.burstDamage >= gore->gibDamageFor(dcomp);
 
-						if (overkill >= GoreManager::Get()->gibRatio)
+					// A limp body is pushed by what hits it; a frozen one is woken
+					// to take the hit. NOT for a body that is about to come apart (or
+					// already has): waking a frozen corpse unbakes it, building a
+					// fresh articulation for an entity removed this same frame.
+					if (ctx.valid && !gibs && !dcomp.gibbed)
+						WorldManager::Get()->ragdollSystem()->applyHit(
+							desc.id, ragdollHitFromDamage(ctx, static_cast<float>(damage)));
+
+					if (fleshy && gore && !dcomp.gibbed)
+					{
+						if (gore->debugLog)
+						{
+							irr::core::vector3df root;
+							const bool ragdoll = WorldManager::Get()->ragdollSystem()->rootPosition(desc.id, root);
+
+							spdlog::info("gore: corpse '{}' burst {:.0f}{} / gib {:.0f} -> {}{}",
+								desc.name, dcomp.burstDamage, dcomp.burstExplosive ? " (blast)" : "",
+								gore->gibDamageFor(dcomp), gibs ? "GIB" : "wound",
+								ragdoll ? fmt::format(" at pelvis ({:.2f}, {:.2f}, {:.2f})", root.X, root.Y, root.Z)
+								        : std::string());
+						}
+
+						if (gibs)
 						{
 							dcomp.gibbed = true;
-							GoreManager::Get()->gib(entities[i], ctx, overkill);
+							gore->gib(entities[i], ctx, dcomp.burstRatio());
 						}
 						else
 						{
-							GoreManager::Get()->wound(entities[i], ctx, damage);
+							gore->wound(entities[i], ctx, damage);
 						}
 					}
 					else if (!fleshy)
@@ -1378,13 +1679,22 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 				{
 					if (willDie)
 					{
-						const float overkill = dcomp.overkillRatio();
+						GoreManager* gore = GoreManager::Get();
+						const GORE_TIER tier = gore->tierFor(dcomp);
 
 						dcomp.deathResolved = true;
 
+						if (gore->debugLog)
+						{
+							static const char* const k_tierNames[] = { "HIT", "DEATH", "MESSY", "GIB" };
+							spdlog::info("gore: kill '{}' burst {:.0f}{} / gib {:.0f} -> {}",
+								desc.name, dcomp.burstDamage, dcomp.burstExplosive ? " (blast)" : "",
+								gore->gibDamageFor(dcomp), k_tierNames[tier]);
+						}
+
 						// TIER_GIB means the body is removed outright, so the behavior
 						// layer must not also play a death animation over the top.
-						if (GoreManager::Get()->kill(entities[i], ctx, overkill) == TIER_GIB)
+						if (gore->kill(entities[i], ctx, tier, dcomp.burstRatio()) == TIER_GIB)
 							dcomp.gibbed = true;
 					}
 					else

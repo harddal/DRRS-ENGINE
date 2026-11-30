@@ -5,6 +5,7 @@
 
 #include "anax/anax.hpp"
 
+#include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Resource/MaterialBuilder.h"   // E_MANAGED_MATERIAL
 
 #include "Game/IPlayerController.h"
@@ -237,6 +238,10 @@ private:
 	bool  m_isCrouched = false;
 	physx::PxRigidDynamic* m_groundMover = nullptr;
 	irr::core::vector3df   m_groundMoverLastPos = irr::core::vector3df(0.0f, 0.0f, 0.0f);
+
+	// Pushing props, riding floating ones and weighing them down. Kinematic
+	// movers stay on m_groundMover above; this covers simulated bodies only.
+	CharacterInteraction::Body m_physicsBody;
 
 	HUDController         m_hudController;
 	InteractionController m_interactionController;

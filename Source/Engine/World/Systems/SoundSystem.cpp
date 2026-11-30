@@ -3,6 +3,14 @@
 #include "Engine/Engine.h"
 #include "Game/IPlayerController.h"
 
+namespace
+{
+	SoundBus busFor(const sSoundData& s)
+	{
+		return s.interfaceBus ? SoundBus::Interface : SoundBus::World;
+	}
+}
+
 void SoundComponent::add(sSoundData sound)
 {
 	sounds.push_back(sound);
@@ -76,14 +84,16 @@ void SoundSystem::update()
 						sounds[i].sound->drop();
                     }
 					sounds[i].sound = SoundManager::Get()->sound()->play3D(
-						sounds[i].source, pos, sounds[i].loop, true, true);
+						sounds[i].source, pos, sounds[i].loop, true, true,
+						0, -1.0f, nullptr, 1.0f, busFor(sounds[i]));
 					toUnpause.push_back(sounds[i].sound);
                 }
                 else {
                     if (sounds[i].sound) {
 						sounds[i].sound->drop();
                     }
-					sounds[i].sound = SoundManager::Get()->sound()->play2D(sounds[i].source, sounds[i].loop);
+					sounds[i].sound = SoundManager::Get()->sound()->play2D(sounds[i].source, sounds[i].loop,
+						0, -1.0f, nullptr, false, 1.0f, busFor(sounds[i]));
                 }
 
                 sounds[i].isPlaying = false;
@@ -97,14 +107,16 @@ void SoundSystem::update()
 						sounds[i].sound->stop();
 					}
 					sounds[i].sound = SoundManager::Get()->sound()->play3D(
-						sounds[i].source, pos, sounds[i].loop, true, true);
+						sounds[i].source, pos, sounds[i].loop, true, true,
+						0, -1.0f, nullptr, 1.0f, busFor(sounds[i]));
 					toUnpause.push_back(sounds[i].sound);
                 }
                 else {
                     if (sounds[i].sound) {
 						sounds[i].sound->stop();
                     }
-					sounds[i].sound = SoundManager::Get()->sound()->play2D(sounds[i].source, sounds[i].loop);
+					sounds[i].sound = SoundManager::Get()->sound()->play2D(sounds[i].source, sounds[i].loop,
+						0, -1.0f, nullptr, false, 1.0f, busFor(sounds[i]));
                 }
 
                 sounds[i].isPlaying = true;
@@ -126,6 +138,10 @@ void SoundSystem::update()
     // because this update only runs in game mode.
     SoundManager::Get()->sound()->setUnderwater(
         g_PlayerController && g_PlayerController->isHeadUnderWater());
+
+    // Advance any in-progress reverb morph. The zone that picks the preset is
+    // chosen in GameplaySystem, which runs before this.
+    SoundManager::Get()->sound()->updateReverb();
 
     SoundManager::Get()->sound()->update3dAudio();
 

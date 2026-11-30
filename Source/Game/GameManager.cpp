@@ -109,7 +109,13 @@ void GameManager::destroy()
 	// SoundSystem::update(), which only runs in game mode. Quitting to the editor
 	// while submerged would otherwise leave the whole editor muffled.
 	if (SoundManager::Get())
+	{
 		SoundManager::Get()->sound()->setUnderwater(false, 0.0f);
+
+		// Same reason for the reverb: zones are only evaluated in game mode, so
+		// quitting from inside a cave would leave the editor ringing.
+		SoundManager::Get()->sound()->clearReverb(0.0f);
+	}
 }
 
 void GameManager::reset()

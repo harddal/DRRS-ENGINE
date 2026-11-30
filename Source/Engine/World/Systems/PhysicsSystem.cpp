@@ -1,6 +1,9 @@
 #include "PhysicsSystem.h"
 
 #include "Engine/Engine.h"
+#include "Engine/Physics/Buoyancy.h"
+#include "Engine/Physics/CharacterInteraction.h"
+#include "Engine/Physics/Constraints/ConstraintManager.h"
 
 #undef max
 
@@ -8,6 +11,46 @@ using namespace anax;
 using namespace irr;
 using namespace core;
 using namespace physx;
+
+namespace
+{
+	// Collider volume below which a body gets the bullet-sized splash. Shell
+	// casings and vials sit well under it; the stock 2x2x2 crate is 8.
+	constexpr float kBodySplashMinVolume = 0.1f;
+
+	// A body breaking the water surface: spray plus a sound, louder the harder
+	// it came down. Silent until content/sound/effect/water_body_splash.wav (or
+	// water_body_splash1.wav, 2, ... for variants) exists -- SoundEngine no-ops
+	// on a missing file. Small bodies reuse the bullet splash and its sound.
+	void splashBody(const Buoyancy::Result& water)
+	{
+		// Lift clear of the surface plane: the ripple is a horizontal quad and
+		// would z-fight the water.
+		const vector3df position = water.splashPoint + vector3df(0.0f, 0.03f, 0.0f);
+		const bool      big      = water.volume >= kBodySplashMinVolume;
+
+		if (auto* pm = ParticleManager::Get())
+		{
+			const uint32_t handle = pm->spawn(big ? "water_splash_body" : "water_splash",
+			                                  SPK::IRR::irr2spk(position));
+			if (handle)
+				pm->setEmitterDirection(handle, vector3df(0.0f, 1.0f, 0.0f));
+		}
+
+		if (SoundManager::Get() && SoundManager::Get()->sound())
+		{
+			// 0.35 at the splash threshold, full at 4x it.
+			const float minSpeed = std::max(0.01f, Buoyancy::splashSpeed());
+			const float t        = std::min(1.0f, std::max(0.0f,
+				(water.impactSpeed - minSpeed) / (3.0f * minSpeed)));
+			const float volume   = 0.35f + 0.65f * t;
+
+			SoundManager::Get()->sound()->playRandomized3D(
+				big ? "content/sound/effect/water_body_splash" : "content/sound/effect/water_impact",
+				position, 0.08f, 4, volume, big ? "water_body_splash" : "water_impact");
+		}
+	}
+}
 
 // TODO: Flushs simulation memory, implement a fixed call every ~1000 frames or so?
 // gScene->flushSimulation(false);
@@ -271,7 +314,15 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
 
 void PhysicsSystem::onEntityRemoved(anax::Entity& entity)
 {
+    // Every type, trimesh movers included, and BEFORE the release: PhysX only
+    // detaches a released actor's joints, it never frees them. See
+    // ConstraintManager.h.
+    ConstraintManager::get().forgetActor(
+        reinterpret_cast<PxRigidActor*>(entity.getComponent<PhysicsComponent>().actor));
+
     if (entity.getComponent<PhysicsComponent>().type != PCT_TRIANGLE) {
+        // Before release: a new actor can reuse the address.
+        Buoyancy::forget(entity.getComponent<PhysicsComponent>().actor);
         PhysicsManager::Get()->scene()->removeActor(*entity.getComponent<PhysicsComponent>().actor);
 		entity.getComponent<PhysicsComponent>().actor->release();
     }
@@ -286,6 +337,11 @@ void PhysicsSystem::init()
 
 void PhysicsSystem::update(float dt)
 {
+    // Wave clock. dt is MILLISECONDS and already time-scaled.
+    Buoyancy::advance(dt * 0.001f);
+
+    const auto& waterZones = WorldManager::Get()->gameplaySystem()->waterZones();
+
     auto& entities = getEntities();
     for (auto& entity : entities) 
 	{
@@ -306,7 +362,14 @@ void PhysicsSystem::update(float dt)
 				physics.actor->setActorFlag(PxActorFlag::eDISABLE_SIMULATION, false);
 			}
 
-            if (actor->isSleeping()) { continue; }
+            if (actor->isSleeping())
+            {
+                // Moving water wakes a body asleep at the surface; Buoyancy
+                // leaves every other sleeper alone.
+                if (!physics.kinematic)
+                    Buoyancy::apply(*actor, waterZones);
+                continue;
+            }
 
             PxU32 nShapes = actor->getNbShapes();
             PxShape** shapes = new PxShape *[nShapes];
@@ -393,24 +456,16 @@ void PhysicsSystem::update(float dt)
             delete[] shapes;
             shapes = nullptr;
 
-			auto test_point = entity.getComponent<TransformComponent>().position;
-
-			for (auto& zone : WorldManager::Get()->gameplaySystem()->getWaterZones())
+			// Archimedes at sample points -- lift follows the actor's own volume
+			// (so density decides float or sink) and acts where the water is, so
+			// tilted bodies right themselves. Replaced a flat 80-unit push at the
+			// centre plus a permanent setLinearDamping(1.0), which floated only
+			// the lightest props and bobbed them forever. See Buoyancy.h.
+			if (!physics.kinematic)
 			{
-				if (test_point.X <= zone.second.X && test_point.X >= zone.first.X &&
-					test_point.Y <= zone.second.Y && test_point.Y >= zone.first.Y &&
-					test_point.Z <= zone.second.Z && test_point.Z >= zone.first.Z)
-				{
-					if (physics.actor && !physics.kinematic)
-					{
-						// Both scaled for the move to real-time physics (see
-						// PHYSX_DEFAULT_GRAVITY). Damping is a per-simulated-second
-						// decay rate, so it doubles (was .5); buoyancy is balanced
-						// against actor weight, so it tracks gravity x4 (was 20).
-						physics.actor->setLinearDamping(1.0);
-						physics.actor->addForce(PxVec3(0.0, 80, 0.0));
-					}
-				}
+				const Buoyancy::Result water = Buoyancy::apply(*actor, waterZones);
+				if (water.entered)
+					splashBody(water);
 			}
         }
     }
@@ -644,6 +699,11 @@ void CCTSubsystem::init(PxScene* scene)
     m_capsuleDesc.invisibleWallHeight = 0.0f;
     m_capsuleDesc.maxJumpHeight = 0.0f;
     m_capsuleDesc.material = PhysicsManager::Get()->getDefaultMaterial();
+
+    // Pushing props and riding floating ones. Both callbacks are shared by every
+    // controller built from this desc; see Engine/Physics/CharacterInteraction.h.
+    m_capsuleDesc.reportCallback   = CharacterInteraction::hitReport();
+    m_capsuleDesc.behaviorCallback = CharacterInteraction::behaviorCallback();
 }
 
 void CCTSubsystem::update(float dt)

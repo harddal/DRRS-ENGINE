@@ -783,6 +783,9 @@ void Weapon_Sawnoffs::fireBarrel(int gun, int barrel)
 
 	const float spreadRad = m_spreadAngle * 3.14159265f / 180.0f;
 
+	// One barrel's pellets are one hit as far as gibbing goes - see DamageVolley.
+	DamageVolley volley;
+
 	for (int p = 0; p < m_pelletCount; ++p)
 	{
 		// Rolled inside a cone rather than in a square, so the pattern is round

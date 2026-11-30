@@ -250,12 +250,10 @@ void main()
     // belongs to an occluder, drives this to 0, and collapses the tap back to
     // the undistorted position.
     //
-    // This is deliberately applied to the COLOUR tap only. Feeding a distorted
-    // depth into fogT is what shattered the surface into hard blotches before:
-    // fogT swings between "clear" and "solid fog colour", so any discontinuity
-    // in it is enormous. Here both sides of the boundary still sample the pool
-    // bottom, just at slightly different offsets, so the seam is a slight kink
-    // in the bottom's pattern rather than a ghost of a model.
+    // The guard only moves the COLOUR tap. fogT is re-measured at the final tap
+    // below, but only once the tap is known to sit behind the surface -- a raw
+    // distorted depth landing on above-water shore reads as zero water depth,
+    // and that is what shattered shallow water into hard clear blotches before.
     if (uPrepassValid > 0.5)
     {
         float zAtOffset = texture(tPrepass, duv).a;
@@ -263,6 +261,28 @@ void main()
                         ? 1e6
                         : (zAtOffset - vViewZ) * rayScale;
         duv = mix(screen, duv, clamp(behind * 2.0, 0.0, 1.0));
+    }
+
+    // FOG MUST FOLLOW THE COLOUR TAP. fogT above was measured at the undistorted
+    // pixel, but the colour comes from duv. Around a SUBMERGED object the two
+    // disagree: a pixel whose undistorted depth is the object (shallow, little
+    // fog) can refract onto the floor beside it, so the floor shows through
+    // almost unfogged -- a pale halo hugging every underwater model, wobbling
+    // with the waves. (The mirror case, object colour under floor-depth fog,
+    // darkens the object's other edge.)
+    //
+    // Re-measure the depth at the final tap. The occluder guard has already
+    // pulled duv off anything in front of the surface, so this lands on real
+    // underwater geometry; if a partially-collapsed tap still hits something in
+    // front, keep the undistorted depth rather than reading it as zero water
+    // (that zero is what broke shallow grazing water into clear blotches).
+    if (uHasRefract > 0.5 && uPrepassValid > 0.5 && gl_FrontFacing)
+    {
+        float zTap = texture(tPrepass, duv).a;
+        float tapDepth = (zTap <= 0.001) ? 1e6 : (zTap - vViewZ) * rayScale;
+        if (tapDepth > 0.0)
+            fogT = clamp((tapDepth - uWaterFogStart)
+                         / max(uWaterFogEnd - uWaterFogStart, 1e-4), 0.0, 1.0);
     }
 
     // Author-facing colours are sRGB; the working space is linear.

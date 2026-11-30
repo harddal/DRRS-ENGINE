@@ -198,7 +198,39 @@ void EditorInterface::draw_window_entity_debug_info()
 				}
 				if (entity.hasComponent<ScriptComponent>() && ImGui::CollapsingHeader("Script"))
 				{
-					ImGui::Text("No Data Present");
+					auto& sc = entity.getComponent<ScriptComponent>();
+					if (sc.scripts.empty())
+						ImGui::Text("No scripts attached");
+
+					static const char* k_hookNames[] = {
+						"init", "update", "destroy", "onInteraction", "onKill", "onUse",
+						"canUse", "onLogicEvent", "onPlayerCollide", "npcUpdate" };
+					static_assert(sizeof(k_hookNames) / sizeof(k_hookNames[0]) == size_t(ScriptHook::Count),
+						"k_hookNames must match ScriptHook");
+
+					for (const auto& s : sc.scripts)
+					{
+						std::string hooks;
+						for (size_t h = 0; h < size_t(ScriptHook::Count); ++h)
+						{
+							if (!s.hooks[h]) continue;
+							if (!hooks.empty()) hooks += ",";
+							hooks += k_hookNames[h];
+						}
+
+						ImGui::Text("%s | %s | %s | %s%s",
+							s.file.c_str(), s.module.empty() ? "-" : s.module.c_str(),
+							hooks.empty() ? "no hooks" : hooks.c_str(),
+							s.enabled ? "enabled" : "disabled",
+							s.compileFailed ? " | COMPILE FAILED" : (s.initialized ? "" : " | not initialised"));
+					}
+
+					if (!sc.vars.empty())
+					{
+						ImGui::Text("vars:");
+						for (const auto& kv : sc.vars)
+							ImGui::BulletText("%s = %s", kv.first.c_str(), kv.second.c_str());
+					}
 				}
 				if (entity.hasComponent<LogicComponent>() && ImGui::CollapsingHeader("Logic Event"))
 				{

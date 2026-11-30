@@ -14,7 +14,7 @@ void MenuState::init(std::string args)
 	PhysicsManager::Get()->createScene();
 	WorldManager::Get()->importScene(_asset_scn_pak("dm_turbine"));
 
-	SoundManager::Get()->sound()->play2D("content/sound/music/main_menu.wav", true);
+	SoundManager::Get()->sound()->playInterface2D("content/sound/music/main_menu.wav", true);
 }
 
 void MenuState::update(float dt)
@@ -63,7 +63,9 @@ void MenuState::destroy()
 
 void MenuState::pause()
 {
-	SoundManager::Get()->sound()->soloud().stopAll();
+	// stopAllVoices, never soloud().stopAll(): the raw call also kills the world
+	// reverb bus and nothing would restart it.
+	SoundManager::Get()->sound()->stopAllVoices();
 }
 
 void MenuState::resume()

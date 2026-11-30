@@ -756,6 +756,67 @@ static void AS_Data_Clear(entityid e)
     catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Data_Clear", ex.what(), e); }
 }
 
+// ---- ScriptComponent::vars ----
+// Per-entity blackboard shared by every script instance on the entity (each
+// instance has its own module, so they cannot see each other's globals). Values
+// are stored in the encodeScriptValue format. Runtime only: init() sets them up.
+
+static std::unordered_map<std::string, std::string>* AS_Vars_Of(entityid e, const char* fn)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<ScriptComponent>()) throw ex_ent_invalid_comp;
+        return &entity.getComponent<ScriptComponent>().vars;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: {}", ex.what(), e, fn); }
+    return nullptr;
+}
+
+template <typename T>
+static void AS_Vars_SetT(entityid e, const std::string& key, const T& v, AS_DATA_TYPE type, const char* fn)
+{
+    if (auto* vars = AS_Vars_Of(e, fn))
+        (*vars)[key] = encodeScriptValue(type, &v);
+}
+
+template <typename T>
+static T AS_Vars_GetT(entityid e, const std::string& key, T fallback, AS_DATA_TYPE type, const char* fn)
+{
+    auto* vars = AS_Vars_Of(e, fn);
+    if (!vars) return fallback;
+
+    auto it = vars->find(key);
+    if (it == vars->end()) return fallback;
+
+    T out = fallback;
+    decodeScriptValue(type, it->second, &out);
+    return out;
+}
+
+static void  AS_Vars_SetInt(entityid e, std::string key, int v)                      { AS_Vars_SetT(e, key, v, AS_DATA_TYPE::INT,   "AS_Vars_SetInt"); }
+static int   AS_Vars_GetInt(entityid e, std::string key, int fallback)               { return AS_Vars_GetT(e, key, fallback, AS_DATA_TYPE::INT,   "AS_Vars_GetInt"); }
+static void  AS_Vars_SetFloat(entityid e, std::string key, float v)                  { AS_Vars_SetT(e, key, v, AS_DATA_TYPE::FLOAT, "AS_Vars_SetFloat"); }
+static float AS_Vars_GetFloat(entityid e, std::string key, float fallback)           { return AS_Vars_GetT(e, key, fallback, AS_DATA_TYPE::FLOAT, "AS_Vars_GetFloat"); }
+static void  AS_Vars_SetBool(entityid e, std::string key, bool v)                    { AS_Vars_SetT(e, key, v, AS_DATA_TYPE::BOOL,  "AS_Vars_SetBool"); }
+static bool  AS_Vars_GetBool(entityid e, std::string key, bool fallback)             { return AS_Vars_GetT(e, key, fallback, AS_DATA_TYPE::BOOL,  "AS_Vars_GetBool"); }
+static void  AS_Vars_SetString(entityid e, std::string key, std::string v)           { AS_Vars_SetT(e, key, v, AS_DATA_TYPE::STRING, "AS_Vars_SetString"); }
+static std::string AS_Vars_GetString(entityid e, std::string key, std::string fallback) { return AS_Vars_GetT(e, key, fallback, AS_DATA_TYPE::STRING, "AS_Vars_GetString"); }
+static void  AS_Vars_SetVector3(entityid e, std::string key, irr::core::vector3df v) { AS_Vars_SetT(e, key, v, AS_DATA_TYPE::VECTOR3, "AS_Vars_SetVector3"); }
+static irr::core::vector3df AS_Vars_GetVector3(entityid e, std::string key, irr::core::vector3df fallback) { return AS_Vars_GetT(e, key, fallback, AS_DATA_TYPE::VECTOR3, "AS_Vars_GetVector3"); }
+
+static bool AS_Vars_Has(entityid e, std::string key)
+{
+    auto* vars = AS_Vars_Of(e, "AS_Vars_Has");
+    return vars && vars->count(key) != 0;
+}
+
+static void AS_Vars_Remove(entityid e, std::string key)
+{
+    if (auto* vars = AS_Vars_Of(e, "AS_Vars_Remove"))
+        vars->erase(key);
+}
+
 // ---- ItemComponent ----
 
 static std::string AS_Item_GetName(entityid e)
@@ -1192,6 +1253,23 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 		engine->RegisterGlobalFunction("void set(int entityId, int index, string value)", asFUNCTION(AS_Data_Set), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void add(int entityId, string value)",        asFUNCTION(AS_Data_Add),   asCALL_CDECL);
 		engine->RegisterGlobalFunction("void clear(int entityId)",                    asFUNCTION(AS_Data_Clear), asCALL_CDECL);
+	}
+
+	// Script-to-script state on one entity; see ScriptComponent::vars.
+	engine->SetDefaultNamespace("vars");
+	{
+		engine->RegisterGlobalFunction("void setInt(int entityId, string key, int value)",                asFUNCTION(AS_Vars_SetInt),     asCALL_CDECL);
+		engine->RegisterGlobalFunction("int getInt(int entityId, string key, int fallback = 0)",          asFUNCTION(AS_Vars_GetInt),     asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setFloat(int entityId, string key, float value)",            asFUNCTION(AS_Vars_SetFloat),   asCALL_CDECL);
+		engine->RegisterGlobalFunction("float getFloat(int entityId, string key, float fallback = 0)",    asFUNCTION(AS_Vars_GetFloat),   asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setBool(int entityId, string key, bool value)",              asFUNCTION(AS_Vars_SetBool),    asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool getBool(int entityId, string key, bool fallback = false)",   asFUNCTION(AS_Vars_GetBool),    asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setString(int entityId, string key, string value)",          asFUNCTION(AS_Vars_SetString),  asCALL_CDECL);
+		engine->RegisterGlobalFunction("string getString(int entityId, string key, string fallback = \"\")", asFUNCTION(AS_Vars_GetString), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setVector3(int entityId, string key, vector3d value)",       asFUNCTION(AS_Vars_SetVector3), asCALL_CDECL);
+		engine->RegisterGlobalFunction("vector3d getVector3(int entityId, string key, vector3d fallback = vector3d(0, 0, 0))", asFUNCTION(AS_Vars_GetVector3), asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool has(int entityId, string key)",                              asFUNCTION(AS_Vars_Has),        asCALL_CDECL);
+		engine->RegisterGlobalFunction("void remove(int entityId, string key)",                           asFUNCTION(AS_Vars_Remove),     asCALL_CDECL);
 	}
 
 	engine->SetDefaultNamespace("item");

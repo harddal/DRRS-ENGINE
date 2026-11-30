@@ -94,12 +94,12 @@ namespace
 	// the scene -- bubbles right there would show through the gun.
 	const float kBubbleMuzzleClearance = 0.6f;
 
-	// Bubbles are kept this far below every surface. One shared system serves
-	// every pool, so nothing can kill a bubble at its own pool's surface; the
-	// .psys instead caps how far a bubble can ever rise (~0.55 units, see the
-	// RISE BUDGET note in water_bubbles.psys) and trails stay deeper than that.
-	// Grow this if that budget grows, or bubbles float up out of the water.
-	const float kBubbleSurfaceClearance = 0.6f;
+	// Trails start this far below the surface. Keeping bubbles IN the water is
+	// updateBubbles()' job -- it pops anything outside every volume -- so this
+	// only keeps a trail from being laid exactly on the surface plane. It was
+	// 0.6 when the .psys rise cap was the only guard, which left a visible gap
+	// under the entry point of every shot fired in from above.
+	const float kBubbleSurfaceClearance = 0.05f;
 
 	// Hard cap per trail; a long underwater run widens the spacing instead of
 	// emitting more. A swimmer firing down a long canal would otherwise pour
@@ -271,7 +271,7 @@ namespace
 			if (out[read].first <= out[write].second)
 				out[write].second = std::max(out[write].second, out[read].second);
 			else
-				out[++write] = out[read];
+				out[++write] = out[read]; 
 		}
 
 		out.resize(write + 1);
@@ -499,6 +499,35 @@ static void emitTrail(const vector3df& start, const vector3df& end,
 void bubbleTrail(const vector3df& start, const vector3df& end, float density)
 {
 	emitTrail(start, end, density, kBubbleMuzzleClearance);
+}
+
+void updateBubbles()
+{
+	auto* pm = ParticleManager::Get();
+	if (!pm || !pm->isAlive(s_bubbleHandle))
+		return;
+
+	// Depth test off only while the soft fade is doing the occluding. Without
+	// the shader or the prepass nothing else would hide bubbles behind walls,
+	// so they go back to the depth test (and to being hidden under the surface
+	// when seen from above).
+	auto* rm = RenderManager::Get();
+	const bool softOcclusion = rm
+		&& rm->isPrePassEnabled()
+		&& rm->softParticleShaderEnabled()
+		&& rm->softParticleCallback()
+		&& rm->softParticleCallback()->softDistance > 0.001f
+		&& pm->usesSoftParticleShader(s_bubbleHandle);
+	pm->setDepthTest(s_bubbleHandle, !softOcclusion);
+
+	// Pop at the surface. The volumes are the same AABBs the trail was laid in,
+	// so a bubble only fails this by rising out of the top (or drifting through
+	// a wall, where it would be hidden anyway).
+	const size_t popped = pm->killParticlesWhere(s_bubbleHandle,
+		[](const vector3df& position) { return !isSubmerged(position); });
+
+	if (s_debug && popped)
+		spdlog::info("[water_debug] {} bubble(s) popped leaving the water", popped);
 }
 
 unsigned int Shot::scaled(float baseDamage) const

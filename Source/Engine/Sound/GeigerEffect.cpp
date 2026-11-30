@@ -134,7 +134,9 @@ void GeigerEffect::setEnabled(bool b)
         {
             if (m_handle) { sl.stop(m_handle); m_handle = 0; }
             ensureSource();
-            m_handle = sl.play(*m_source);
+            // World bus: it is a device the player is holding, so it should
+            // ring in a cave like their footsteps do.
+            m_handle = SoundManager::Get()->sound()->playRaw(*m_source, SoundBus::World);
         }
     }
     else
@@ -150,6 +152,7 @@ void GeigerEffect::resetSession()
     m_enableRefCount = 0;
     m_handle         = 0;
     enabled          = false;
+    ++m_session;
 }
 
 void GeigerEffect::setGain(float g)

@@ -9,6 +9,7 @@
 #include "Engine/Interface/ImGuiExtensions.h"
 
 #include "Engine/Engine.h"
+#include "Engine/Physics/Buoyancy.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "SPK.h"
 #include "Game/Components.h"
@@ -17,9 +18,96 @@
 #include "Game/LogicLinks.h"
 #include "Game/Gore/FractureManager.h"
 #include "Engine/World/Systems/RenderSystem.h"
+#include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Engine/Physics/Constraints/ConstraintSettingsUI.h"
+#include "Game/ConstraintAuthoringSystem.h"
 #include <tinyxml2.h>
 
+#include <algorithm>
 #include <string>
+
+// The [export] globals of one script instance, edited in place. Writes go straight
+// into the module's globals; save() reads them back by name.
+static void drawExposedGlobals(ScriptInstance& script)
+{
+	for (int i : script.exposed_global_indexes)
+	{
+		if (i < 0 || size_t(i) >= script.global_values.size() || size_t(i) >= script.globals.size())
+			continue;
+
+		std::string var_name = ScriptInstance::declName(script.globals[i].second);
+
+		if (var_name.size() > 2)
+		{
+			if (var_name.at(0) == 'g' && var_name.at(1) == '_')
+				var_name = var_name.substr(2);
+		}
+
+		// Unique per-slot ID: exposed globals can share a display name
+		// with each other or with behavior properties in the same window
+		ImGui::PushID(("script_gbl_" + std::to_string(i)).c_str());
+
+		switch (script.global_values.at(i).first)
+		{
+		case AS_DATA_TYPE::INT:
+			{
+				auto* value = reinterpret_cast<int*>(script.global_values.at(i).second);
+				ImGui::InputInt(var_name.c_str(), value, 1, 10);
+				break;
+			}
+		case AS_DATA_TYPE::BOOL:
+			{
+				auto* value = reinterpret_cast<bool*>(script.global_values.at(i).second);
+				ImGui::Checkbox(var_name.c_str(), value);
+				break;
+			}
+		case AS_DATA_TYPE::FLOAT:
+			{
+				auto* value = reinterpret_cast<float*>(script.global_values.at(i).second);
+				ImGui::InputFloat(var_name.c_str(), value, 0, 0, "%.2f");
+				break;
+			}
+		case AS_DATA_TYPE::STRING:
+			{
+				auto* value = reinterpret_cast<std::string*>(script.global_values.at(i).second);
+				char strbuf[256];
+				memset(strbuf, 0, 256);
+				for (auto j = 0U; j < value->size() && j < 255; j++) strbuf[j] = value->at(j);
+				if (ImGui::InputText(var_name.c_str(), strbuf, 256, ImGuiInputTextFlags_EnterReturnsTrue))
+					value->assign(strbuf);
+				break;
+			}
+		case AS_DATA_TYPE::VECTOR2:
+			{
+				auto* value = reinterpret_cast<irr::core::vector2df*>(script.global_values.at(i).second);
+				float f2v[2] = { value->X, value->Y };
+				if (ImGui::InputFloat2(var_name.c_str(), f2v, "%.2f"))
+				{
+					value->X = f2v[0];
+					value->Y = f2v[1];
+				}
+				break;
+			}
+		case AS_DATA_TYPE::VECTOR3:
+			{
+				auto* value = reinterpret_cast<irr::core::vector3df*>(script.global_values.at(i).second);
+				float f3v[3];
+				value->getAs3Values(f3v);
+				if (ImGui::InputFloat3(var_name.c_str(), f3v, "%.2f"))
+				{
+					value->X = f3v[0];
+					value->Y = f3v[1];
+					value->Z = f3v[2];
+				}
+				break;
+			}
+		default:
+			break;
+		}
+
+		ImGui::PopID();
+	}
+}
 
 static void s_loadAnimList(MeshComponent& mc)
 {
@@ -101,9 +189,10 @@ void EditorInterface::draw_window_add_component()
 			"Water\0"
 			"Particle\0"
 			"Behavior\0"
-			"Skybox\0\0"; // 30
+			"Skybox\0"
+			"Constraint\0\0"; // 31 - append only, index-aligned with ENTITY_COMPONENT
 
-		ImGui::Combo("Component", &current_selected_component, component_list, 30);
+		ImGui::Combo("Component", &current_selected_component, component_list, 31);
 		ImGui::SameLine();
 
 		{
@@ -235,6 +324,13 @@ void EditorInterface::draw_window_add_component()
 						if (entity.hasComponent<SkyboxComponent>()) break;
 						entity.addComponent<SkyboxComponent>();
 						break;
+					case ENTITY_COMPONENT::CONSTRAINT:
+						if (entity.hasComponent<ConstraintComponent>()) break;
+						entity.addComponent<ConstraintComponent>();
+						// anax does not re-filter on addComponent: without this the
+						// authoring system (gizmos, validation) never sees it.
+						entity.activate();
+						break;
 					}
 
 					WorldManager::Get()->world()->refresh();
@@ -348,6 +444,271 @@ void s_drawNameListChips(std::string& csv, const char* idLabel)
 
 	if (!removed.empty())
 		LogicLinks::removeName(csv, removed);
+
+	ImGui::PopID();
+}
+
+// ---- Constraint inspector (physx_constraints_editor_plan.md, 6.3) ----
+
+// Index-aligned with CONSTRAINT_SIGNAL_ACTION.
+static const char* const k_constraintSignalNames[CSA_COUNT] = {
+	"Nothing", "Toggle enabled", "Enable", "Disable", "Break",
+	"Toggle drive", "Reverse", "Forward", "Back", "Stop"
+};
+
+// One end's body field: name, [Link...] [Sel] [World], and a status chip.
+static void s_drawConstraintEnd(entityid hostId, ConstraintComponent& cc, int end)
+{
+	std::string&          name   = end ? cc.attachB : cc.attachA;
+	std::array<float, 3>& anchor = end ? cc.anchorB : cc.anchorA;
+
+	ImGui::PushID(end);
+
+	// Where this end is in the world right now — kept when it becomes the world.
+	irr::core::vector3df worldPoint;
+	const bool haveWorld = ConstraintAuthoringSystem::anchorToWorld(name, anchor, worldPoint);
+
+	char buf[256] = {};
+	for (size_t i = 0; i < name.size() && i < 255; ++i) buf[i] = name[i];
+
+	ImGui::TextUnformatted(end ? "Attach B" : "Attach A");
+	ImGui::SameLine(80.0f);
+	ImGui::SetNextItemWidth(150.0f);
+	if (ImGui::InputText("##attach", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue) && name != buf)
+	{
+		// A newly named body is tied at its origin; Re-pick moves it onto the surface.
+		name   = buf;
+		anchor = { { 0.0f, 0.0f, 0.0f } };
+		if (name.empty() && haveWorld)
+			anchor = { { worldPoint.X, worldPoint.Y, worldPoint.Z } };
+	}
+	ImGui::SetItemTooltip("Entity name of this end. Empty = the world.");
+
+	ImGui::SameLine();
+	s_drawLinkPickButton(hostId, end ? LinkPickField::CONSTRAINT_ATTACH_B : LinkPickField::CONSTRAINT_ATTACH_A,
+		"Pick the body for this end (Shift+Click in viewport or click in hierarchy)");
+
+	size_t count = 0;
+	anax::Entity* body = ConstraintAuthoringSystem::findNamed(name, &count);
+
+	ImGui::SameLine();
+	ImGui::BeginDisabled(body == nullptr);
+	if (ImGui::SmallButton("Sel") && body)
+	{
+		g_sceneInteractor.setSelectedEntity(body->getComponent<DescriptorComponent>().id);
+		g_currentSelectedObjectType = static_cast<unsigned int>(SELECTED_OBJECT_TYPE::ENTITY);
+	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("Select this body.");
+
+	ImGui::SameLine();
+	ImGui::BeginDisabled(name.empty());
+	if (ImGui::SmallButton("World"))
+	{
+		name.clear();
+		if (haveWorld)
+			anchor = { { worldPoint.X, worldPoint.Y, worldPoint.Z } };
+	}
+	ImGui::EndDisabled();
+	ImGui::SetItemTooltip("Make this end the world (keeps a two-point anchor where it is).");
+
+	// Status: grey world, red missing, yellow ambiguous, orange no physics, green ok.
+	ImGui::SameLine();
+	if (name.empty())
+		ImGui::TextDisabled("world");
+	else if (count == 0)
+		ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "not found");
+	else if (count > 1)
+		ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "%d share this name", static_cast<int>(count));
+	else if (!ConstraintAuthoringSystem::isPhysicsBody(*body))
+		ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "no physics: world");
+	else
+		ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.5f, 1.0f), "ok");
+
+	ImGui::PopID();
+}
+
+static void s_drawConstraintInspector(anax::Entity& entity)
+{
+	auto& cc = entity.getComponent<ConstraintComponent>();
+	const entityid hostId = entity.getComponent<DescriptorComponent>().id;
+
+	ImGui::PushID("constraint_inspector");
+
+	// --- Type. A change keeps what still applies, like the tool gun's modes.
+	int type = cc.params.type;
+	ImGui::SetNextItemWidth(180.0f);
+	if (drawConstraintTypeCombo("Type", type))
+	{
+		const ConstraintDesc old = cc.params;
+		ConstraintDesc next = constraintDefaults(type, false);
+
+		next.breakMult = old.breakMult;
+		if (constraintIsLengthType(old.type) && constraintIsLengthType(type))
+		{
+			next.width   = old.width;
+			next.collide = old.collide;
+		}
+		if ((old.type == CT_AXIS || old.type == CT_MOTOR) && (type == CT_AXIS || type == CT_MOTOR))
+		{
+			next.friction = old.friction;
+			next.limited  = old.limited;
+			next.limitLo  = old.limitLo;
+			next.limitHi  = old.limitHi;
+		}
+
+		// Becoming a two-point type: a world end with no anchor yet would tie
+		// to the world origin. Start it at the marker instead.
+		if (constraintIsLengthType(type) && !constraintIsLengthType(old.type))
+		{
+			const irr::core::vector3df m = entity.getComponent<TransformComponent>().getPosition();
+			for (int i = 0; i < 2; ++i)
+			{
+				std::string& n = i ? cc.attachB : cc.attachA;
+				std::array<float, 3>& a = i ? cc.anchorB : cc.anchorA;
+				if (n.empty())
+					a = { { m.X, m.Y, m.Z } };
+			}
+		}
+
+		cc.params = next;
+	}
+	ImGui::PushTextWrapPos(0.0f);
+	ImGui::TextDisabled("%s", constraintHelp(type));
+	ImGui::PopTextWrapPos();
+
+	ImGui::Separator();
+
+	// --- Ends
+	s_drawConstraintEnd(hostId, cc, 0);
+	if (type != CT_KEEPUPRIGHT)
+		s_drawConstraintEnd(hostId, cc, 1);
+	else
+		ImGui::TextDisabled("Keep Upright holds Attach A's spawn tilt against the world.");
+
+	// --- Frame
+	auto& tool = g_sceneInteractor.getConstraintTool();
+	if (constraintIsLengthType(type))
+	{
+		ImGui::Spacing();
+		ImGui::TextDisabled("Anchors - each end's tie point, in its body's scaled local space\n(world space for a world end). The marker is only an icon.");
+		for (int i = 0; i < 2; ++i)
+		{
+			ImGui::PushID(100 + i);
+			std::array<float, 3>& a = i ? cc.anchorB : cc.anchorA;
+			ImGui::SetNextItemWidth(220.0f);
+			ImGui::InputFloat3(i ? "B" : "A", a.data(), "%.3f");
+			ImGui::SameLine();
+			if (tool.isRepicking(hostId, i))
+			{
+				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.55f, 0.10f, 1.0f));
+				if (ImGui::SmallButton("Shift+Click a surface... (Esc)"))
+					tool.cancelRepick();
+				ImGui::PopStyleColor();
+			}
+			else if (ImGui::SmallButton("Re-pick on surface"))
+			{
+				tool.beginRepick(hostId, i);
+			}
+			ImGui::PopID();
+		}
+	}
+	else if (type == CT_SLIDER)
+	{
+		ImGui::TextDisabled("Pivot = this marker. Rotate it so the red (+X) arrow is the travel direction.");
+	}
+	else if (type == CT_BALLSOCKET)
+	{
+		ImGui::TextDisabled("Pivot = this marker. Its red (+X) arrow is the cone axis.");
+	}
+	else if (type != CT_KEEPUPRIGHT)
+	{
+		ImGui::TextDisabled("Pivot = this marker. Rotate it so the red (+X) arrow is the axle.");
+	}
+
+	// --- Settings (shared with the tool gun)
+	ImGui::Spacing();
+	ImGui::SeparatorText("Settings");
+	ImGui::PushItemWidth(-150.0f);
+	drawConstraintSettings(cc.params, CSF_KEYS_FOLD);
+	ImGui::PopItemWidth();
+
+	// --- Start
+	ImGui::SeparatorText("Start");
+	ImGui::Checkbox("Start enabled", &cc.startEnabled);
+	ImGui::SetItemTooltip("Off: the constraint exists but holds nothing until a signal or script enables it.\nEnabling snaps the bodies back to how they were at level start.");
+
+	if (type == CT_MOTOR || type == CT_WINCH)
+	{
+		ImGui::TextUnformatted("Initial drive");
+		ImGui::SameLine();
+		ImGui::RadioButton("off", &cc.initialDrive, 0);
+		ImGui::SameLine();
+		ImGui::RadioButton(type == CT_WINCH ? "reel in" : "forward", &cc.initialDrive, 1);
+		ImGui::SameLine();
+		ImGui::RadioButton(type == CT_WINCH ? "pay out" : "back", &cc.initialDrive, -1);
+	}
+	else if (type == CT_HYDRAULIC || type == CT_MUSCLE)
+	{
+		bool on = cc.initialDrive != 0;
+		if (ImGui::Checkbox(type == CT_HYDRAULIC ? "Extend at start" : "Running at start", &on))
+			cc.initialDrive = on ? 1 : 0;
+	}
+
+	// --- Logic
+	ImGui::SeparatorText("Logic");
+	{
+		int action = (cc.signalAction >= 0 && cc.signalAction < CSA_COUNT) ? cc.signalAction : CSA_NONE;
+		ImGui::SetNextItemWidth(180.0f);
+		if (ImGui::Combo("On signal", &action, k_constraintSignalNames, CSA_COUNT))
+			cc.signalAction = action;
+		ImGui::SetItemTooltip("What a logic pulse (trigger, button, relay) does to this constraint.\nA script on this entity takes the signal instead, as everywhere else.");
+
+		char recv[512] = {};
+		for (size_t i = 0; i < cc.receiver.size() && i < 511; ++i) recv[i] = cc.receiver[i];
+		ImGui::SetNextItemWidth(180.0f);
+		if (ImGui::InputText("On break", recv, sizeof(recv), ImGuiInputTextFlags_EnterReturnsTrue))
+			cc.receiver = recv;
+		ImGui::SetItemTooltip("Comma-separated names fired when this constraint BREAKS (overload or a Break signal).\nNot fired when it is removed.");
+		ImGui::SameLine();
+		s_drawLinkPickButton(hostId, LinkPickField::CONSTRAINT_RECEIVER,
+			"Pick an entity to fire when this breaks (Shift+Click in viewport or click in hierarchy)");
+		s_drawNameListChips(cc.receiver, "##constraint_recv_chips");
+	}
+
+	// --- Problems
+	std::vector<ConstraintAuthoringSystem::Issue> issues;
+	ConstraintAuthoringSystem::validateOne(entity, issues);
+	if (!issues.empty())
+	{
+		ImGui::Spacing();
+		ImGui::PushTextWrapPos(0.0f);
+		for (const auto& issue : issues)
+			ImGui::TextColored(issue.error ? ImVec4(1.0f, 0.35f, 0.3f, 1.0f) : ImVec4(1.0f, 0.8f, 0.25f, 1.0f),
+				"%s %s", issue.error ? "Error:" : "Warning:", issue.text.c_str());
+		ImGui::PopTextWrapPos();
+	}
+
+	// --- Live (only while playing, if the editor UI is ever shown over play)
+	if (Engine::Get()->isGameMode())
+	{
+		ImGui::SeparatorText("Live");
+		static const char* const states[] = { "PENDING", "LIVE", "DISABLED", "GONE" };
+		const ConstraintManager& cm = ConstraintManager::get();
+		ImGui::Text("handle #%u  %s", cc.handle, (cc.state >= 0 && cc.state < 4) ? states[cc.state] : "?");
+		if (cm.isValid(cc.handle))
+		{
+			const ConstraintDesc* live = cm.desc(cc.handle);
+			if (live && live->breakMult > 0.0f)
+				ImGui::Text("load %.0f%% of break", cm.load(cc.handle) * 100.0f);
+			else
+				ImGui::Text("force %.0f (unbreakable)", cm.load(cc.handle));
+			if (type == CT_AXIS || type == CT_MOTOR)  ImGui::Text("angle %.1f deg", cm.angle(cc.handle));
+			if (type == CT_SLIDER)                    ImGui::Text("slide %.2f", cm.slide(cc.handle));
+			if (constraintIsLengthType(type))         ImGui::Text("length %.2f", cm.length(cc.handle));
+			ImGui::Text("drive %d", cm.drive(cc.handle));
+		}
+	}
 
 	ImGui::PopID();
 }
@@ -538,6 +899,18 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				                      "Compared against a single hit's damage, so a weapon whose\n"
 				                      "per-shot damage is below this can never destroy this entity.\n"
 				                      "0 (default) lets everything through.");
+
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Gib Dmg");
+				ImGui::TableSetColumnIndex(1);
+				if (ImGui::InputInt("##gibdamage", &dam.minimumGibDamage) &&
+					dam.minimumGibDamage < 0)
+					dam.minimumGibDamage = 0;
+				ImGui::SetItemTooltip("Damage ONE hit must deal to gib this entity (flesh only).\n"
+				                      "A shotgun blast counts as one hit; separate rounds never add up,\n"
+				                      "so a low-damage weapon cannot gib no matter how long it fires.\n"
+				                      "0 (default) uses Health x gore_gib_ratio (0.8), or\n"
+				                      "x gore_gib_explosive_ratio (0.5) for a blast.");
 
 				{
 					static const char* impact_surface_names[IMPACT_SURFACE_COUNT] = {
@@ -736,8 +1109,14 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Name");
 				ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
 				ImGui::PushID("DescriptorNameInput");
-				if (ImGui::InputText("##desc_name", buf, 256, ImGuiInputTextFlags_EnterReturnsTrue))
+				if (ImGui::InputText("##desc_name", buf, 256, ImGuiInputTextFlags_EnterReturnsTrue)
+					&& descriptor.name != buf)
+				{
+					const std::string oldName = descriptor.name;
 					descriptor.name = buf;
+					// Constraint ends, receivers and trigger zones refer by name.
+					offerRenameReferences(oldName, descriptor.name);
+				}
 				ImGui::PopID();
 
 				ImGui::TableNextRow();
@@ -1553,8 +1932,57 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 					ImGui::TableNextRow();
 					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Density");
 					ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
-					ImGui::DragFloat("##phys_density", &physics.density, 0.5f, 0.0f, 10.0f, "%.0f");
-					ImGui::SetItemTooltip("Mass per unit of volume - determines how heavy the body is\nand how hard it is to push.");
+					// Fractional densities matter now that they decide float or sink,
+					// and 0 would build a massless actor.
+					ImGui::DragFloat("##phys_density", &physics.density, 0.05f, 0.01f, 100.0f, "%.2f");
+					ImGui::SetItemTooltip("Mass per unit of volume - determines how heavy the body is\nand how hard it is to push. Below the water density it floats.");
+
+					// Volume from the collider PhysX actually built, so the mass
+					// tracks the density field live. The collider is sized when the
+					// entity enters the world, not when the transform is edited.
+					const bool dynamicShape = physics.type == PCT_BOX || physics.type == PCT_SPHERE ||
+					                          physics.type == PCT_CAPSULE;
+					const float volume = (dynamicShape && physics.actor)
+						? Buoyancy::colliderVolume(*physics.actor) : 0.0f;
+
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Mass");
+					ImGui::TableSetColumnIndex(1);
+					if (volume > 0.0f)
+					{
+						ImGui::Text("%.2f", physics.density * volume);
+						ImGui::SameLine();
+						ImGui::TextDisabled("= %.2f x %.3f vol", physics.density, volume);
+					}
+					else
+					{
+						ImGui::TextDisabled("-- (no collider built)");
+					}
+					ImGui::SetItemTooltip("Density x collider volume. The volume is measured from the\ncollider built when the entity entered the world.");
+
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Water");
+					ImGui::TableSetColumnIndex(1);
+					const float waterDensity = Buoyancy::waterDensity();
+					if (physics.kinematic)
+						ImGui::TextDisabled("ignored (kinematic)");
+					else if (waterDensity <= 0.0f)
+						ImGui::TextDisabled("sinks (buoyancy off)");
+					else
+					{
+						// Archimedes: a floating body sits with density / water
+						// density of its volume under, whatever its shape.
+						const float ratio = physics.density / waterDensity;
+						if (ratio < 0.99f)
+							ImGui::Text("floats, %.0f%% under", ratio * 100.0f);
+						else if (ratio <= 1.01f)
+							ImGui::Text("neutral (hovers)");
+						else
+							ImGui::Text("sinks");
+						ImGui::SameLine();
+						ImGui::TextDisabled("(water %.2f)", waterDensity);
+					}
+					ImGui::SetItemTooltip("How this body sits in water at the current water density\n(console: phys_water_density).");
 				}
 
 				ImGui::EndTable();
@@ -1588,140 +2016,112 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 			if (!entity.hasComponent<ScriptComponent>())
 				return false;
 
-			auto& script = entity.getComponent<ScriptComponent>();
+			auto& sc = entity.getComponent<ScriptComponent>();
+			const int entid = entity.hasComponent<DescriptorComponent>()
+				? static_cast<int>(entity.getComponent<DescriptorComponent>().id) : 0xFFFF;
 
-			static bool invalid_script = false;
-			char buf[256];
-			memset(buf, 0, 256);
-			for (auto i = 0U; i < script.script.size() && i < 256; i++) buf[i] = script.script[i];
+			// Structural edits are recorded during the loop and applied after it, so
+			// add, remove and move never invalidate the instance reference in use.
+			enum class ScriptOp { None, Remove, MoveUp, MoveDown };
+			ScriptOp op      = ScriptOp::None;
+			size_t   opIndex = 0;
 
-			ImGui::Text("Script: ");
+			ImGui::TextUnformatted("Scripts");
 			ImGui::SameLine();
-			ImGui::PushID("ScriptFile");
-			if (ImGui::InputText("##script_path", buf, 256, ImGuiInputTextFlags_EnterReturnsTrue))
-			{
-				script.script = buf;
-				script.script_data.clear();
-				if (ScriptManager::Get()->compile(entity.getComponent<ScriptComponent>()) < 0)
-					invalid_script = true;
-				else
-					invalid_script = false;
-			}
-			ImGui::PopID();
-			ImGui::SameLine();
-			if (ImGui::Button("...##script_browse"))
+			if (ImGui::SmallButton("+ Add##script_add"))
 			{
 				std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(dialog_filter_script, "content\\script"));
 				if (!chosen.empty())
 				{
-					script.script = chosen;
-					script.script_data.clear();
-					if (ScriptManager::Get()->compile(entity.getComponent<ScriptComponent>()) < 0)
-						invalid_script = true;
-					else
-						invalid_script = false;
+					sc.scripts.emplace_back(chosen);
+					WorldManager::Get()->scriptSystem()->compileInstance(sc.scripts.back());
 				}
 			}
 
-			ImGui::SameLine();
-			ImGui::BeginDisabled(script.script.empty());
-			if (ImGui::Button("Edit##script_edit_open"))
-				EditorInterface::open_script_in_editor(script.script);
-			ImGui::EndDisabled();
+			if (sc.scripts.empty())
+				ImGui::TextDisabled("No scripts attached");
 
-			if (invalid_script)
-				ImGui::Text("Invalid script file!");
-
-			ImGui::Spacing();
-
-			unsigned int i = 0;
-			for (auto gbls : script.globals)
+			for (size_t idx = 0; idx < sc.scripts.size(); ++idx)
 			{
-				bool exposed = false;
-				for (auto gl_idx : script.exposed_global_indexes)
+				auto& inst = sc.scripts[idx];
+				ImGui::PushID(static_cast<int>(idx));
+
+				ImGui::Checkbox("##script_enabled", &inst.enabled);
+				ImGui::SetItemTooltip("Unchecked: update() and every other hook are skipped.\nRe-checking does not re-run init().");
+
+				ImGui::SameLine();
+				const std::string label = inst.file.empty() ? std::string("<no file>") : Utility::FilenameFromPath(inst.file) + ".asc";
+				ImGui::TextUnformatted(label.c_str());
+				if (!inst.file.empty())
+					ImGui::SetItemTooltip("%s\nmodule: %s", inst.file.c_str(), inst.module.c_str());
+
+				ImGui::SameLine();
+				ImGui::BeginDisabled(idx == 0);
+				if (ImGui::ArrowButton("##script_up", ImGuiDir_Up)) { op = ScriptOp::MoveUp; opIndex = idx; }
+				ImGui::EndDisabled();
+
+				ImGui::SameLine();
+				ImGui::BeginDisabled(idx + 1 >= sc.scripts.size());
+				if (ImGui::ArrowButton("##script_down", ImGuiDir_Down)) { op = ScriptOp::MoveDown; opIndex = idx; }
+				ImGui::EndDisabled();
+
+				ImGui::SameLine();
+				ImGui::BeginDisabled(inst.file.empty());
+				if (ImGui::SmallButton("Edit##script_edit_open"))
+					EditorInterface::open_script_in_editor(inst.file);
+				ImGui::EndDisabled();
+
+				ImGui::SameLine();
+				if (ImGui::SmallButton("...##script_browse"))
 				{
-					if (gbls.first == gl_idx)
+					std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(dialog_filter_script, "content\\script"));
+					if (!chosen.empty())
 					{
-						exposed = true;
+						// destroy (if it ran init) -> discard -> fresh file and values
+						ScriptSystem::teardownInstance(inst, entid);
+						inst.script_data.clear();
+						inst.file = chosen;
+						WorldManager::Get()->scriptSystem()->compileInstance(inst);
 					}
 				}
 
-				if (exposed)
-				{
-					std::string var_name = gbls.second.substr(gbls.second.find_first_of(' ') + 1);
+				ImGui::SameLine();
+				if (ImGui::SmallButton("x##script_remove")) { op = ScriptOp::Remove; opIndex = idx; }
+				ImGui::SetItemTooltip("Remove this script (runs its destroy() if it has started)");
 
-					if (var_name.size() > 2)
-					{
-						if (var_name.at(0) == 'g' && var_name.at(1) == '_')
-							var_name = var_name.substr(2);
-					}
+				if (inst.compileFailed)
+					ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Invalid script file!");
 
-					// Unique per-slot ID: exposed globals can share a display name
-					// with each other or with behavior properties in the same window
-					ImGui::PushID(("script_gbl_" + std::to_string(i)).c_str());
+				size_t sameFile = 0;
+				for (const auto& other : sc.scripts)
+					if (!inst.file.empty() && other.file == inst.file) ++sameFile;
+				if (sameFile > 1)
+					ImGui::TextDisabled("(attached %zu times)", sameFile);
 
-					switch (script.global_values.at(i).first)
-					{
-					case AS_DATA_TYPE::INT:
-						{
-							auto* value = reinterpret_cast<int*>(script.global_values.at(i).second);
-							ImGui::InputInt(var_name.c_str(), value, 1, 10);
-							break;
-						}
-					case AS_DATA_TYPE::BOOL:
-						{
-							auto* value = reinterpret_cast<bool*>(script.global_values.at(i).second);
-							ImGui::Checkbox(var_name.c_str(), value);
-							break;
-						}
-					case AS_DATA_TYPE::FLOAT:
-						{
-							auto* value = reinterpret_cast<float*>(script.global_values.at(i).second);
-							ImGui::InputFloat(var_name.c_str(), value, 0, 0, "%.2f");
-							break;
-						}
-					case AS_DATA_TYPE::STRING:
-						{
-							auto* value = reinterpret_cast<std::string*>(script.global_values.at(i).second);
-							char strbuf[256];
-							memset(strbuf, 0, 256);
-							for (auto j = 0U; j < value->size() && j < 256; j++) strbuf[j] = value->at(j);
-							if (ImGui::InputText(var_name.c_str(), strbuf, 256, ImGuiInputTextFlags_EnterReturnsTrue))
-								value->assign(strbuf);
-							break;
-						}
-					case AS_DATA_TYPE::VECTOR2:
-						{
-							auto* value = reinterpret_cast<irr::core::vector2df*>(script.global_values.at(i).second);
-							float f2v[2] = { value->X, value->Y };
-							if (ImGui::InputFloat2(var_name.c_str(), f2v, "%.2f"))
-							{
-								value->X = f2v[0];
-								value->Y = f2v[1];
-							}
-							break;
-						}
-					case AS_DATA_TYPE::VECTOR3:
-						{
-							auto* value = reinterpret_cast<irr::core::vector3df*>(script.global_values.at(i).second);
-							float f3v[3];
-							value->getAs3Values(f3v);
-							if (ImGui::InputFloat3(var_name.c_str(), f3v, "%.2f"))
-							{
-								value->X = f3v[0];
-								value->Y = f3v[1];
-								value->Z = f3v[2];
-							}
-							break;
-						}
-					default:
-						break;
-					}
+				ImGui::Indent();
+				drawExposedGlobals(inst);
+				ImGui::Unindent();
 
-					ImGui::PopID();
-				}
+				if (idx + 1 < sc.scripts.size())
+					ImGui::Separator();
 
-				i++;
+				ImGui::PopID();
+			}
+
+			switch (op)
+			{
+			case ScriptOp::Remove:
+				ScriptSystem::teardownInstance(sc.scripts[opIndex], entid);
+				sc.scripts.erase(sc.scripts.begin() + opIndex);
+				break;
+			case ScriptOp::MoveUp:
+				std::swap(sc.scripts[opIndex], sc.scripts[opIndex - 1]);
+				break;
+			case ScriptOp::MoveDown:
+				std::swap(sc.scripts[opIndex], sc.scripts[opIndex + 1]);
+				break;
+			default:
+				break;
 			}
 
 			break;
@@ -1891,6 +2291,12 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 						ImGui::TableSetColumnIndex(1);
 						ImGui::Checkbox("##snd_paused", &s.startPaused);
 						ImGui::SetItemTooltip("Load the sound silent; playback must be started later\nby a script or trigger.");
+
+						ImGui::TableNextRow();
+						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Dry");
+						ImGui::TableSetColumnIndex(1);
+						ImGui::Checkbox("##snd_dry", &s.interfaceBus);
+						ImGui::SetItemTooltip("Bypass reverb zones. Tick for music and for ambience\nloops that already have their room recorded in.");
 
 						ImGui::EndTable();
 					}
@@ -2508,6 +2914,14 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 
 			break;
 		}
+	case ENTITY_COMPONENT::CONSTRAINT:
+		{
+			if (!entity.hasComponent<ConstraintComponent>())
+				return false;
+
+			s_drawConstraintInspector(entity);
+			break;
+		}
 	default:
 		return false;
 	}
@@ -2549,6 +2963,7 @@ void EditorInterface::add_component(ENTITY_COMPONENT component, anax::Entity& en
 	case ENTITY_COMPONENT::PARTICLE:            entity.addComponent<ParticleComponent>();          break;
 	case ENTITY_COMPONENT::BEHAVIOR:            entity.addComponent<BehaviorComponent>();          break;
 	case ENTITY_COMPONENT::SKYBOX:              entity.addComponent<SkyboxComponent>();            break;
+	case ENTITY_COMPONENT::CONSTRAINT:          entity.addComponent<ConstraintComponent>();        break;
 	}
 }
 
@@ -2586,6 +3001,7 @@ bool EditorInterface::has_component(ENTITY_COMPONENT component, anax::Entity& en
 	case ENTITY_COMPONENT::PARTICLE:            return entity.hasComponent<ParticleComponent>();
 	case ENTITY_COMPONENT::BEHAVIOR:            return entity.hasComponent<BehaviorComponent>();
 	case ENTITY_COMPONENT::SKYBOX:              return entity.hasComponent<SkyboxComponent>();
+	case ENTITY_COMPONENT::CONSTRAINT:          return entity.hasComponent<ConstraintComponent>();
 	default:                                    return false;
 	}
 }

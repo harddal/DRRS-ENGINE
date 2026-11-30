@@ -39,6 +39,8 @@ enum PLAYER_WEAPON
 	WEAP_PITCHFORK,
 	WEAP_RIFLE,
 	WEAP_SMG,
+	WEAP_GRAVITYGUN,
+	WEAP_TOOLGUN,
 	WEAP_COUNT
 };
 
@@ -59,7 +61,7 @@ enum WEAPON_CATEGORY
 	WEAPCAT_AUTOMATIC, // 4  smg, rifle, heavy rifle, dual smgs
 	WEAPCAT_HEAVY,     // 5  lmg, sniper
 	WEAPCAT_EXPLOSIVE, // 6  grenade launcher
-	WEAPCAT_EXOTIC,    // 7  crossbow, skull staff
+	WEAPCAT_EXOTIC,    // 7  crossbow, skull staff, gravity gun, tool gun
 	WEAPCAT_COUNT
 };
 
@@ -365,6 +367,13 @@ public:
 	// WeaponController::update() — weapons never call this themselves.
 	static void drawHitFeedback();
 
+	// A precise crosshair: one-pixel arms with a gap and a one-pixel centre dot
+	// that IS the aim point, each on a dark one-pixel outline. Built from
+	// rectangles (as the sniper's reticle is) so it stays crisp at any
+	// resolution; sized off 1080p. Call from update() each tick it should show.
+	// Used by the tool gun and the gravity gun, which colour it by target.
+	static void drawPreciseCrosshair(irr::video::SColor ink);
+
 	// Shared draw/holster handling sounds. Every weapon transitions the same way,
 	// so the paths live here instead of being repeated (and drifting) per weapon.
 	// Call from equip() and startUnequip() respectively — NOT from unequip(),
@@ -479,6 +488,40 @@ public:
 	// fill the pool. Kept LAST among the virtuals so the slots ahead of it keep
 	// their vtable positions.
 	virtual float underwaterBubbleDensity() const { return 1.0f; }
+
+	// --- Input claims ----------------------------------------------------------
+	// A weapon that needs an input the controllers normally own. Appended after
+	// underwaterBubbleDensity() for the same vtable reason.
+	//
+	// capturesMouseWheel(): WeaponController skips the wheel-driven selection bar
+	// while this is true, so the weapon can read getMouseWheelDelta() itself.
+	//
+	// capturesMouseLook(): PlayerController still calls getMouseDelta() -- that
+	// call is what keeps mouse-look engaged and the cursor locked -- but hands the
+	// delta to feedMouseLook() instead of turning the camera. Evaluated LIVE, so
+	// base it on current input, not on last frame's state. feedMouseLook() runs
+	// before update() in the same tick.
+	virtual bool capturesMouseWheel() const { return false; }
+	virtual bool capturesMouseLook() const { return false; }
+	virtual void feedMouseLook(const irr::core::vector2df& /*delta*/) {}
+
+	// The player died. WeaponController stops ticking weapons from that moment,
+	// so anything the weapon keeps running on its own — a looping sound, a prop
+	// it holds — has to be let go of here. Called on the weapon in hand only.
+	virtual void ownerDied() {}
+
+	// --- Weapon-owned UI --------------------------------------------------------
+	// Appended after ownerDied() for the same vtable reason.
+	//
+	// drawUI(): ImGui for the weapon in hand, once per RENDERED frame from
+	// WeaponController::updateUI(). Never submit windows from update() — it runs
+	// zero times on some frames, and an unsubmitted window is not drawn.
+	//
+	// wantsCursor(): the weapon has a window up that needs the mouse. It does not
+	// take the cursor itself; InventoryController is the single writer of the
+	// cursor and input lock and folds this in. Evaluated LIVE.
+	virtual void drawUI() {}
+	virtual bool wantsCursor() const { return false; }
 
 	// Rounds left in the pool this weapon feeds from. Reported as INT_MAX for
 	// AMMO_NONE so "is there anything to reload with" reads the same everywhere.

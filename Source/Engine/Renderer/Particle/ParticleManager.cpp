@@ -144,6 +144,64 @@ bool ParticleManager::emitAlongLine(uint32_t handle, const irr::core::vector3df&
     return true;
 }
 
+size_t ParticleManager::killParticlesWhere(uint32_t handle,
+                                           const std::function<bool(const irr::core::vector3df&)>& shouldKill)
+{
+    if (handle == 0) return 0;
+    auto it = m_instances.find(handle);
+    if (it == m_instances.end() || !it->second.system) return 0;
+
+    size_t killed = 0;
+    for (auto* group : it->second.system->getGroups())
+    {
+        if (!group) continue;
+        for (size_t i = 0; i < group->getNbParticles(); ++i)
+        {
+            Particle& particle = group->getParticle(i);
+            if (shouldKill(spk2irr(particle.position())))
+            {
+                particle.kill();
+                ++killed;
+            }
+        }
+    }
+
+    return killed;
+}
+
+void ParticleManager::setDepthTest(uint32_t handle, bool enabled)
+{
+    if (handle == 0) return;
+    auto it = m_instances.find(handle);
+    if (it == m_instances.end() || !it->second.system) return;
+
+    for (auto* group : it->second.system->getGroups())
+    {
+        if (!group) continue;
+        if (auto* renderer = dynamic_cast<SPK::IRR::IRRRenderer*>(group->getRenderer()))
+            renderer->enableRenderingHint(SPK::DEPTH_TEST, enabled);
+    }
+}
+
+bool ParticleManager::usesSoftParticleShader(uint32_t handle) const
+{
+    const auto softType = ShaderMaterialManager::get("soft_particle");
+    if (softType == irr::video::EMT_SOLID || handle == 0)
+        return false;
+
+    auto it = m_instances.find(handle);
+    if (it == m_instances.end() || !it->second.system) return false;
+
+    for (auto* group : it->second.system->getGroups())
+    {
+        auto* renderer = group ? dynamic_cast<SPK::IRR::IRRRenderer*>(group->getRenderer()) : nullptr;
+        if (!renderer || renderer->getMaterial().MaterialType != softType)
+            return false;
+    }
+
+    return true;
+}
+
 void ParticleManager::destroy(uint32_t handle)
 {
     auto it = m_instances.find(handle);

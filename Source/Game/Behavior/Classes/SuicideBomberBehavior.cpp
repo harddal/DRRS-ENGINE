@@ -296,7 +296,7 @@ void SuicideBomberBehavior::detonate(anax::Entity& entity)
             true);
         if (ground.hit)
             RenderManager::Get()->decals()->spawn(ground.point, ground.normal, 2.8f,
-                "content/texture/decal/scorch/Burn Mark 4.png");
+                "content/texture/decal/scorch/Burn Mark 4.png", 60.0f, DECAL_GENERIC, ground.node);
     }
 
     // --- Splash: everything but itself ---------------------------------------
@@ -358,7 +358,8 @@ void SuicideBomberBehavior::detonate(anax::Entity& entity)
     }
 
     // --- Self-destruct, last --------------------------------------------------
-    // threshold * 2 + 1 guarantees overkillRatio() >= GoreManager::gibRatio (1.0),
+    // threshold * 2 + 1 in one blast-context hit is a burst of 2x health, well
+    // past GoreManager's explosive gib threshold (0.5x, or minimumGibDamage),
     // which routes the kill to TIER_GIB: the body is removed and there is no
     // corpse left to play a death animation on. persist() sees the 'gibbed' flag
     // and stays out of the way.

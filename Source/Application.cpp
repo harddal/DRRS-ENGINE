@@ -42,7 +42,13 @@ Application::Application(const std::string& name, const std::string& args) : m_r
 
     m_log = std::make_shared<spdlog::logger>(spdlog::logger("core", { m_log_console_sink, m_log_file_sink, ImGuiLogSink::instance() }));
     set_default_logger(m_log);
+#ifdef ENGINE_RELEASE
+    // Release drops trace/debug chatter; info and above still reach output.log.
+    // RelWithDebInfo (NDEBUG but no ENGINE_RELEASE) keeps full trace for debugging.
+    m_log->set_level(spdlog::level::info);
+#else
     m_log->set_level(spdlog::level::trace);
+#endif
     m_log->flush_on(spdlog::level::warn);
     spdlog::flush_every(std::chrono::seconds(1));
 

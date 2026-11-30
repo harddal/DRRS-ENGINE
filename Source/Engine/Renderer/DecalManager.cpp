@@ -5,7 +5,12 @@
 
 #include <spdlog/spdlog.h>
 
+#include "Engine/Brush/BrushManager.h"
+#include "Engine/Prop/PropManager.h"
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/World/Components/DescriptorComponent.h"
+#include "Engine/World/Components/MeshComponent.h"
+#include "Engine/World/WorldManager.h"
 
 using namespace irr;
 
@@ -22,6 +27,7 @@ void DecalShaderCallback::OnSetConstants(video::IMaterialRendererServices* servi
     float dir[3] = { dirView.X, dirView.Y, dirView.Z };
     services->setPixelShaderConstant("uDecalDirView", dir, 3);
     services->setPixelShaderConstant("uFade", &fade, 1);
+    services->setPixelShaderConstant("uReceiverId", &receiverId, 1);
 
     // Same projection extents SSAO uses for view-space reconstruction.
     float projTan[2] = { 1.0f, 1.0f };
@@ -37,6 +43,10 @@ void DecalShaderCallback::OnSetConstants(video::IMaterialRendererServices* servi
 DecalManager::DecalManager()
 {
     auto* rm = RenderManager::Get();
+
+    // Popped from the back, so ids hand out from 1 upward.
+    for (u32 id = RECEIVER_UNOWNED - 1; id > RECEIVER_WORLD; --id)
+        m_freeIds.push_back(id);
 
     m_callback = new DecalShaderCallback();
     m_material = rm->gpu()->addHighLevelShaderMaterialFromFiles(
@@ -79,9 +89,157 @@ DecalManager::DecalManager()
 
 DecalManager::~DecalManager()
 {
+    clear();   // drops the grab() held on every owner node
+
     if (m_boxMesh)
         m_boxMesh->drop();
     delete m_callback;
+}
+
+void DecalManager::clear()
+{
+    for (auto& d : m_decals)
+        releaseOwner(d);
+    m_decals.clear();
+
+    m_staticSurfaces.clear();
+    m_staticDirty = true;
+}
+
+// Static world: brush chunks, static props (and their play-mode vegetation
+// batches), and ET_STATIC entity meshes. These share receiver id 0, so a
+// decal spawned on one still wraps onto its neighbours - brush chunks are
+// spatial cells, and a blood pool straddling a cell boundary would otherwise
+// be cut in half. Everything not listed here counts as movable.
+void DecalManager::rebuildStaticSurfaces()
+{
+    m_staticSurfaces.clear();
+
+    if (auto* bm = BrushManager::Get())
+        bm->forEachChunkNode([this](scene::ISceneNode* n) { m_staticSurfaces.insert(n); });
+
+    if (auto* pm = PropManager::Get())
+    {
+        for (const auto& prop : pm->getAllProps())
+            if (prop.node)
+                m_staticSurfaces.insert(prop.node);
+        for (const auto& batch : pm->getVegetationBatches())
+            if (batch.node)
+                m_staticSurfaces.insert(batch.node);
+    }
+
+    if (auto* wm = WorldManager::Get())
+    {
+        for (const auto& e : wm->renderSystem()->getEntities())
+        {
+            if (!e.hasComponent<MeshComponent>() ||
+                e.getComponent<DescriptorComponent>().type != ET_STATIC)
+                continue;
+            if (auto* node = e.getComponent<MeshComponent>().node)
+                m_staticSurfaces.insert(node);
+        }
+    }
+
+    m_staticDirty = false;
+}
+
+bool DecalManager::canCarryDecals(scene::ISceneNode* node)
+{
+    // Skinned = some joint actually carries vertex weights. Joint count alone
+    // says nothing: the glTF/b3d loaders make a joint of every scene-graph
+    // node, so a static barrel can report several.
+    if (node->getType() == scene::ESNT_ANIMATED_MESH)
+    {
+        auto* mesh = static_cast<scene::IAnimatedMeshSceneNode*>(node)->getMesh();
+        if (mesh && mesh->getMeshType() == scene::EAMT_SKINNED)
+        {
+            const auto& joints = static_cast<scene::ISkinnedMesh*>(mesh)->getAllJoints();
+            for (u32 j = 0; j < joints.size(); ++j)
+                if (joints[j] && !joints[j]->Weights.empty())
+                    return false;
+        }
+    }
+
+    // drawPrePass() skips transparent materials, so a node made only of them
+    // never shows up there to be painted.
+    auto* driver = RenderManager::Get()->driver();
+    for (u32 i = 0; i < node->getMaterialCount(); ++i)
+    {
+        auto* rnd = driver->getMaterialRenderer(node->getMaterial(i).MaterialType);
+        if (!rnd || !rnd->isTransparent())
+            return true;
+    }
+    return false;
+}
+
+bool DecalManager::isStaticSurface(scene::ISceneNode* node)
+{
+    if (m_staticDirty)
+        rebuildStaticSurfaces();
+    return m_staticSurfaces.count(node) != 0;
+}
+
+u32 DecalManager::receiverId(scene::ISceneNode* node)
+{
+    if (!m_owners.empty())
+    {
+        auto it = m_owners.find(node);
+        if (it != m_owners.end())
+            return it->second.id;
+    }
+    return isStaticSurface(node) ? RECEIVER_WORLD : RECEIVER_UNOWNED;
+}
+
+u32 DecalManager::acquireOwner(scene::ISceneNode* node)
+{
+    auto it = m_owners.find(node);
+    if (it != m_owners.end())
+    {
+        ++it->second.refs;
+        return it->second.id;
+    }
+
+    // Out of ids (254 distinct movable things all carrying decals at once):
+    // share one. Two owners on one id paint each other only where they overlap
+    // a decal box, which is the old behaviour confined to that pair.
+    u32 id;
+    if (!m_freeIds.empty())
+    {
+        id = m_freeIds.back();
+        m_freeIds.pop_back();
+    }
+    else
+    {
+        id = 1 + (m_shareCursor++ % (RECEIVER_UNOWNED - 1));
+    }
+
+    ++m_idUsers[id];
+    m_owners.emplace(node, OwnerSlot{ id, 1 });
+    return id;
+}
+
+void DecalManager::releaseOwner(Decal& d)
+{
+    if (!d.owner)
+        return;
+
+    auto it = m_owners.find(d.owner);
+    if (it != m_owners.end() && --it->second.refs == 0)
+    {
+        const u32 id = it->second.id;
+        if (--m_idUsers[id] == 0)
+            m_freeIds.push_back(id);
+        m_owners.erase(it);
+    }
+
+    d.owner->drop();
+    d.owner = nullptr;
+}
+
+void DecalManager::eraseAt(size_t index)
+{
+    releaseOwner(m_decals[index]);
+    m_decals.erase(m_decals.begin() + index);
 }
 
 void DecalManager::spawn(const core::vector3df& pos,
@@ -89,7 +247,8 @@ void DecalManager::spawn(const core::vector3df& pos,
                          float size,
                          const std::string& texture,
                          float lifetime,
-                         DECAL_CLASS cls)
+                         DECAL_CLASS cls,
+                         scene::ISceneNode* surface)
 {
     auto* rm  = RenderManager::Get();
     auto* tex = rm->driver()->getTexture(texture.c_str());
@@ -134,19 +293,45 @@ void DecalManager::spawn(const core::vector3df& pos,
     d.maxLife = lifetime;
     d.cls     = cls;
 
+    // Which surface was hit. Most callers only have a point and a normal, so
+    // re-probe a short way either side of the surface along the normal.
+    if (!surface)
+    {
+        const float probe = core::max_(0.05f, size * 0.25f);
+        const RaycastResultData hit = rm->raycastWorldPosition(pos + n * probe, pos - n * probe, true);
+        if (hit.hit)
+            surface = hit.node;
+    }
+
+    // Movable surface: store the box in the node's space and ride it. The hit
+    // point came from the node's triangle selector, which is transformed by
+    // this same absolute transformation, so the box lands where it was shot.
+    // With no surface at all the decal stays world-static (receiver 0).
+    if (surface && !isStaticSurface(surface) && canCarryDecals(surface))
+    {
+        core::matrix4 ownerInv;
+        if (surface->getAbsoluteTransformation().getInverse(ownerInv))
+        {
+            d.local    = ownerInv * d.world;   // world = ownerAbs * local
+            d.receiver = acquireOwner(surface);
+            d.owner    = surface;
+            surface->grab();
+        }
+    }
+
     if (m_decals.size() >= MAX_DECALS)
     {
         // Evict the oldest decal of the same class, so a gore burst cannot wipe
         // out the player's bullet holes (or vice versa). Falls back to the
         // outright oldest when this class holds nothing yet.
-        auto victim = m_decals.end();
+        size_t victim = 0;
 
-        for (auto it = m_decals.begin(); it != m_decals.end(); ++it)
+        for (size_t i = 0; i < m_decals.size(); ++i)
         {
-            if (it->cls == cls) { victim = it; break; }
+            if (m_decals[i].cls == cls) { victim = i; break; }
         }
 
-        m_decals.erase(victim != m_decals.end() ? victim : m_decals.begin());
+        eraseAt(victim);
     }
 
     m_decals.push_back(d);
@@ -154,11 +339,18 @@ void DecalManager::spawn(const core::vector3df& pos,
 
 void DecalManager::update(float dt)
 {
+    // Once a frame: props, chunks and entities come and go.
+    m_staticDirty = true;
+
     for (size_t i = 0; i < m_decals.size();)
     {
-        m_decals[i].life -= dt;
-        if (m_decals[i].life <= 0.0f)
-            m_decals.erase(m_decals.begin() + i);
+        Decal& d = m_decals[i];
+        d.life -= dt;
+
+        // An owner with no parent has been removed from the scene (prop
+        // destroyed or fractured, gib retired); only our grab() keeps it alive.
+        if (d.life <= 0.0f || (d.owner && !d.owner->getParent()))
+            eraseAt(i);
         else
             ++i;
     }
@@ -172,11 +364,27 @@ void DecalManager::render()
     auto* driver = RenderManager::Get()->driver();
     const core::matrix4 view = driver->getTransform(video::ETS_VIEW);
 
-    for (const auto& d : m_decals)
+    for (auto& d : m_decals)
     {
-        m_callback->decalInv = d.invWorld;
-        m_callback->fade     = core::clamp(d.life / FADE_WINDOW, 0.0f, 1.0f);
-        m_callback->dirView  = d.dir;
+        if (d.owner)
+        {
+            // Hidden owner: not in the prepass, so there is nothing to paint.
+            if (!d.owner->isTrulyVisible())
+                continue;
+
+            d.world = d.owner->getAbsoluteTransformation() * d.local;
+            if (!d.world.getInverse(d.invWorld))
+                continue;
+
+            // Box +Z is the projection axis (row 2, see spawn()).
+            d.dir.set(d.world[8], d.world[9], d.world[10]);
+            d.dir.normalize();
+        }
+
+        m_callback->decalInv   = d.invWorld;
+        m_callback->fade       = core::clamp(d.life / FADE_WINDOW, 0.0f, 1.0f);
+        m_callback->receiverId = static_cast<float>(d.receiver);
+        m_callback->dirView    = d.dir;
         view.rotateVect(m_callback->dirView);
         m_callback->dirView.normalize();
 

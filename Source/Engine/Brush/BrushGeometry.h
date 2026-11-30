@@ -218,6 +218,19 @@ namespace BrushGeometry
 
     bool containsPoint(const Brush& b, const irr::core::vector3df& p);
 
+    // Signed distance to the brush surface: negative inside (exact depth to the
+    // nearest face), positive outside.  Outside it is the largest face-plane
+    // distance, a lower bound that reads box-like past edges and corners.
+    // Invalid geometry reports FLT_MAX (infinitely far outside).
+    float signedDistance(const Brush& b, const irr::core::vector3df& p);
+
+    // True when the brush is exactly an axis-aligned box: valid geometry, six
+    // faces whose normals are +X/-X/+Y/-Y/+Z/-Z (one each), and no displaced
+    // face.  Water volumes need this, because every water consumer treats a
+    // water body as its AABB.  On failure, `whyNot` (if given) gets a short
+    // human-readable reason for the editor to show.
+    bool isAxisAlignedBox(const Brush& b, std::string* whyNot = nullptr);
+
     // ---- diagnostics ----
     // Runs the geometry self-test suite, logging via spdlog.
     // Returns the number of failed checks (0 = all passed).

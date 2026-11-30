@@ -116,6 +116,14 @@ PhysicsManager::PhysicsManager() :
         Utility::Error("PhysX::PxCreatePhysics failed!");
     }
 
+	// Joints (ConstraintManager) live in PhysXExtensions, whose documented
+	// contract is this call before first use. It also registers the joints
+	// with PVD, without which they never appear there.
+	if (m_physics && !PxInitExtensions(*m_physics, m_pvd))
+	{
+		spdlog::error("PhysX::PxInitExtensions failed — constraints may misbehave");
+	}
+
 	PxCookingParams cookingParams(m_scale);
 	// IMPORTANT: GPU cooking disabled - causes crashes in nvgpucomp32.dll with convex meshes
 	cookingParams.buildGPUData = false;  // Was: m_configuration.gpu
@@ -214,6 +222,9 @@ PhysicsManager::~PhysicsManager()
 	// (PxCreateCooking) and was previously leaked, which triggered that error.
 	if (m_cooking)    { m_cooking->release();    m_cooking    = nullptr; }
 	if (m_dispatcher) { m_dispatcher->release(); m_dispatcher = nullptr; }
+
+	// Extensions hold a foundation reference too; close them before physics.
+	if (m_physics) { PxCloseExtensions(); }
 
 	// Releasing physics also releases everything it created (materials, meshes,
 	// shapes, etc.), so m_material must not be released separately.

@@ -36,6 +36,7 @@ uniform mat4      uDecalInv;    // world -> decal local (unit cube, +-0.5)
 uniform vec3      uDecalDirView;// projection direction in VIEW space
 uniform vec2      uProjTan;     // (tan(fovX/2), tan(fovY/2))
 uniform float     uFade;        // lifetime fade 0..1
+uniform float     uReceiverId;  // surface this decal belongs to (DecalManager.h)
 
 void main()
 {
@@ -47,6 +48,13 @@ void main()
     float d   = pn.a;
     if (d <= 0.001)
         discard;   // sky
+
+    // Only paint the surface the decal was spawned on. prepass.frag writes the
+    // normal with length 1 + receiver id: a crate pushed through a blood pool
+    // has its own id, and so does a prop carrying bullet holes.
+    float receiver = floor(length(pn.rgb) - 0.5);
+    if (abs(receiver - uReceiverId) > 0.5)
+        discard;
 
     // Reconstruct the surface position and test it against the decal volume.
     vec3 viewPos  = vec3((suv * 2.0 - 1.0) * uProjTan * d, d);

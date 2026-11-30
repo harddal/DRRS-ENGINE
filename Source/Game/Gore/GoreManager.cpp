@@ -1,5 +1,7 @@
 #include "GoreManager.h"
 
+#include <cmath>
+
 #include <spdlog/spdlog.h>
 
 #include "Engine/Engine.h"
@@ -15,6 +17,7 @@
 #include "Engine/World/Components/DescriptorComponent.h"
 
 #include "Game/Components/DamageReceiverComponent.h"
+#include "Game/Player/Weapon/WaterBallistics.h"
 
 GoreManager* GoreManager::s_Instance = nullptr;
 
@@ -77,6 +80,20 @@ namespace
 	constexpr float _gib_gravity       = 13.0f;
 	constexpr int   _gib_max_bounces   = 3;
 	constexpr float _gib_surface_clear = 0.04f;
+
+	// Underwater. Meat is close to neutrally buoyant (muscle ~1.06, fat floats),
+	// so a gib sinks SLOWER than a brass casing: 13 x 0.15 against drag 2.2 is a
+	// ~0.9 u/s terminal sink, ~13 s to the floor of a 12-unit pool -- inside
+	// _gib_lifetime with room to sit on the bottom. A gentler sink needs a longer
+	// lifetime to match, or gibs vanish mid-water.
+	constexpr float _gib_water_gravity_scale = 0.15f;
+	constexpr float _gib_water_drag          = 2.2f;   // 1/s
+	constexpr float _gib_water_angular_drag  = 1.2f;   // 1/s; keeps a slow tumble going down
+	constexpr float _gib_water_restitution   = 0.1f;
+
+	// Fraction of speed KEPT on dropping in from the air. Drag alone takes too
+	// long to bite — see the same note on shell_water_entry_damp in WeaponEffects.
+	constexpr float _gib_water_entry_damp    = 0.35f;
 
 	// Minimum ms between bounce decals from one gib, so a fast tumbler cannot
 	// eat the whole blood decal budget on its own.
@@ -442,6 +459,7 @@ void GoreManager::throwGibs(const irr::core::vector3df& pos,
 		gib->bounceCount    = 0;
 		gib->active         = true;
 		gib->physicsActive  = true;
+		gib->inWater        = WaterBallistics::isSubmerged(pos); // born underwater: no entry splash/damp
 
 		// Per-axis independent scale: uniform lumps read as dice when they
 		// tumble, irregular ones read as meat.
@@ -486,7 +504,16 @@ void GoreManager::updateGibs(float dt)
 		if (!gib.physicsActive)
 			continue;
 
-		gib.velocity.Y -= _gib_gravity * dt_s;
+		const bool submerged = gib.inWater;
+
+		gib.velocity.Y -= (submerged ? _gib_gravity * _gib_water_gravity_scale : _gib_gravity) * dt_s;
+
+		// exp() rather than (1 - k*dt) so a long step cannot reverse the gib.
+		if (submerged)
+		{
+			gib.velocity        *= std::exp(-_gib_water_drag * dt_s);
+			gib.angularVelocity *= std::exp(-_gib_water_angular_drag * dt_s);
+		}
 
 		const irr::core::vector3df pos = gib.node->getPosition();
 		irr::core::vector3df newPos    = pos + gib.velocity * dt_s;
@@ -496,17 +523,20 @@ void GoreManager::updateGibs(float dt)
 		if (speed > 0.001f && rm)
 		{
 			// Cast along travel, not straight down — catches walls, ramps and
-			// ceilings the same way the shell casings do.
+			// ceilings the same way the shell casings do. Through water faces:
+			// the water entity carries a triangle selector, and a plain raycast
+			// left gibs resting ON the surface.
 			const irr::core::vector3df travel = gib.velocity / speed;
 
-			RaycastResultData hit = rm->raycastWorldPosition(pos, newPos + travel * 0.1f, true);
+			RaycastResultData hit = WaterBallistics::castThroughWater(pos, newPos + travel * 0.1f, true);
 
 			if (hit.hit)
 			{
 				irr::core::vector3df n = hit.normal;
 
 				const float dot = gib.velocity.dotProduct(n);
-				gib.velocity = (gib.velocity - n * (2.0f * dot)) * _gib_restitution;
+				gib.velocity = (gib.velocity - n * (2.0f * dot))
+				             * (submerged ? _gib_water_restitution : _gib_restitution);
 				gib.angularVelocity *= _gib_spin_damp;
 
 				newPos = hit.point + n * _gib_surface_clear;
@@ -530,7 +560,7 @@ void GoreManager::updateGibs(float dt)
 				if (now - gib.lastTrailDecal >= _gib_decal_interval && rm->decals())
 				{
 					rm->decals()->spawn(hit.point, n, 0.5f, randomBloodTexture(),
-						_decal_lifetime, DECAL_BLOOD);
+						_decal_lifetime, DECAL_BLOOD, hit.node);
 
 					gib.lastTrailDecal = now;
 				}
@@ -545,6 +575,17 @@ void GoreManager::updateGibs(float dt)
 		}
 
 		gib.node->setPosition(newPos);
+
+		// Dropped in from the air this step: plop, and let the surface take most
+		// of the speed off at once. Fires again if a gib bounces back out.
+		const bool nowSubmerged = WaterBallistics::isSubmerged(newPos);
+		if (nowSubmerged && !gib.inWater)
+		{
+			WaterBallistics::splashAlong(pos, newPos);
+			gib.velocity        *= _gib_water_entry_damp;
+			gib.angularVelocity *= _gib_water_entry_damp;
+		}
+		gib.inWater = nowSubmerged;
 
 		gib.rotation += gib.angularVelocity * dt_s;
 		gib.node->setRotation(gib.rotation);
@@ -570,10 +611,65 @@ void GoreManager::update(float dt)
 	ensurePool();
 
 	updateGibs(dt);
+	updatePools(dt);
+}
+
+void GoreManager::updatePools(float dtMs)
+{
+	// Long enough for the behaviour's handleDeath to have run (it is a step or
+	// two behind the killing blow); short enough that an animated death still
+	// bleeds as it falls.
+	const float k_graceMs   = 300.0f;
+
+	// A body kept moving (shot repeatedly, bobbing in water) still gets its pool
+	// eventually - under wherever it is by then.
+	const float k_maxWaitMs = 12000.0f;
+
+	RagdollSystem* ragdolls = WorldManager::Get() ? WorldManager::Get()->ragdollSystem() : nullptr;
+
+	for (size_t i = 0; i < m_pendingPools.size(); )
+	{
+		PendingPool& p = m_pendingPools[i];
+		p.ageMs += dtMs;
+
+		// Gone (gibbed later - which pools for itself - or despawned).
+		if (!p.entity.isValid())
+		{
+			m_pendingPools.erase(m_pendingPools.begin() + i);
+			continue;
+		}
+
+		irr::core::vector3df at;
+		bool ready = false;
+
+		if (ragdolls && ragdolls->isRagdoll(p.id))
+		{
+			// Limp: wait for it to settle (freeze), then pool under the pelvis.
+			ready = !ragdolls->isActive(p.id) || p.ageMs >= k_maxWaitMs;
+			if (ready)
+				ragdolls->rootPosition(p.id, at);
+		}
+		else if (p.ageMs >= k_graceMs)
+		{
+			ready = true;
+			at = bodyCentre(p.entity);
+		}
+
+		if (ready)
+		{
+			poolUnder(at, p.size);
+			m_pendingPools.erase(m_pendingPools.begin() + i);
+			continue;
+		}
+
+		++i;
+	}
 }
 
 void GoreManager::clearScene()
 {
+	m_pendingPools.clear();
+
 	for (auto& gib : m_gibs)
 	{
 		gib.active        = false;
@@ -617,12 +713,24 @@ void GoreManager::clear()
 
 // ---------------------------------------------------------------------------
 
-GORE_TIER GoreManager::tierFor(float overkill) const
+float GoreManager::gibDamageFor(const DamageReceiverComponent& dcomp) const
 {
-	if (overkill >= gibRatio)
+	if (dcomp.minimumGibDamage > 0)
+		return static_cast<float>(dcomp.minimumGibDamage);
+
+	const float ratio = dcomp.burstExplosive ? gibExplosiveRatio : gibRatio;
+	return static_cast<float>(dcomp.threshold) * ratio;
+}
+
+GORE_TIER GoreManager::tierFor(const DamageReceiverComponent& dcomp) const
+{
+	// One burst, never the running total - see GoreManager.h.
+	if (dcomp.burstDamage >= gibDamageFor(dcomp))
 		return TIER_GIB;
 
-	if (overkill >= messyRatio)
+	const float messy = dcomp.burstExplosive ? messyExplosiveRatio : messyRatio;
+
+	if (dcomp.burstRatio() >= messy)
 		return TIER_MESSY;
 
 	return TIER_DEATH;
@@ -630,6 +738,21 @@ GORE_TIER GoreManager::tierFor(float overkill) const
 
 irr::core::vector3df GoreManager::bodyCentre(const anax::Entity& entity)
 {
+	// A ragdoll's pelvis, not its bounding box. The node is dragged along by the
+	// root body's displacement, so for a body lying flat its origin sits roughly
+	// a pelvis-height BELOW the floor; and a woken or still-simulating body draws
+	// the shared skinned mesh, whose box does not follow the ragdoll pose. The box
+	// centre lands at or under the floor - gibs spawned there fell out of the
+	// world, and a corpse hit by a blast just vanished.
+	if (entity.hasComponent<DescriptorComponent>())
+	{
+		RagdollSystem* ragdolls = WorldManager::Get() ? WorldManager::Get()->ragdollSystem() : nullptr;
+		irr::core::vector3df root;
+
+		if (ragdolls && ragdolls->rootPosition(entity.getComponent<DescriptorComponent>().id, root))
+			return root;
+	}
+
 	if (entity.hasComponent<MeshComponent>())
 	{
 		auto& mesh = entity.getComponent<MeshComponent>();
@@ -744,7 +867,7 @@ void GoreManager::splatterBehind(const irr::core::vector3df& origin,
 
 		const float s = size * rng->getFloat(0.7f, 1.35f);
 
-		rm->decals()->spawn(hit.point, hit.normal, s, randomBloodTexture(), _decal_lifetime, DECAL_BLOOD);
+		rm->decals()->spawn(hit.point, hit.normal, s, randomBloodTexture(), _decal_lifetime, DECAL_BLOOD, hit.node);
 	}
 }
 
@@ -781,7 +904,7 @@ void GoreManager::splatterAround(const irr::core::vector3df& centre,
 			continue;
 
 		rm->decals()->spawn(hit.point, hit.normal, size * rng->getFloat(0.65f, 1.4f),
-			randomBloodTexture(), _decal_lifetime, DECAL_BLOOD);
+			randomBloodTexture(), _decal_lifetime, DECAL_BLOOD, hit.node);
 	}
 }
 
@@ -812,7 +935,7 @@ void GoreManager::poolUnder(const irr::core::vector3df& pos, float size)
 			continue;
 
 		rm->decals()->spawn(hit.point, hit.normal, size * rng->getFloat(0.6f, 1.25f),
-			randomBloodTexture(), _decal_lifetime, DECAL_BLOOD);
+			randomBloodTexture(), _decal_lifetime, DECAL_BLOOD, hit.node);
 	}
 }
 
@@ -847,9 +970,13 @@ void GoreManager::wound(const anax::Entity& entity, const DamageContext& ctx, un
 	}
 }
 
-GORE_TIER GoreManager::kill(const anax::Entity& entity, const DamageContext& ctx, float overkill)
+GORE_TIER GoreManager::kill(const anax::Entity& entity, const DamageContext& ctx,
+                            GORE_TIER tier, float severity)
 {
-	const GORE_TIER tier = tierFor(overkill);
+	// A burst ratio, which unlike the old overkill figure runs well past 1 for
+	// a point-blank shotgun (2.4) or a launcher direct hit (2.0). Capped so the
+	// unclamped sizes below (splatter, pool) stay in the range they were tuned at.
+	severity = irr::core::clamp(severity, 0.0f, 2.0f);
 
 	if (goreLevel <= 0)
 		return tier;
@@ -864,7 +991,7 @@ GORE_TIER GoreManager::kill(const anax::Entity& entity, const DamageContext& ctx
 	out.normalize();
 
 	// Death spray is bigger than a wound and grows with how hard the kill was.
-	const float scale = irr::core::clamp(1.2f + overkill, 1.2f, 3.5f);
+	const float scale = irr::core::clamp(1.2f + severity, 1.2f, 3.5f);
 
 	spray("blood_spray", point, out, scale);
 
@@ -879,11 +1006,24 @@ GORE_TIER GoreManager::kill(const anax::Entity& entity, const DamageContext& ctx
 	// floor around the body and up the nearby walls. Kept floorward (upBias
 	// -0.1) for an ordinary death; TIER_GIB re-fans wider below.
 	splatterAround(bodyCentre(entity), (tier >= TIER_MESSY) ? 10 : 6,
-		0.7f + overkill * 0.25f, -0.1f);
+		0.7f + severity * 0.25f, -0.1f);
 
-	// Pool under the body. Cast from the entity centre rather than the wound so
-	// a headshot does not pool halfway up a wall.
-	poolUnder(bodyCentre(entity), 0.9f + overkill * 0.5f);
+	// Pool under the body. Cast from the body rather than the wound so a
+	// headshot does not pool halfway up a wall - and DEFERRED, so it goes where
+	// the body ends up rather than where it stood (see updatePools). A gibbed
+	// body has nowhere to end up, so it pools now.
+	if (tier == TIER_GIB || !entity.hasComponent<DescriptorComponent>())
+	{
+		poolUnder(bodyCentre(entity), 0.9f + severity * 0.5f);
+	}
+	else
+	{
+		PendingPool pool;
+		pool.entity = entity;
+		pool.id     = entity.getComponent<DescriptorComponent>().id;
+		pool.size   = 0.9f + severity * 0.5f;
+		m_pendingPools.push_back(pool);
+	}
 
 	const irr::core::vector3df downrange = ctx.valid
 		? ctx.direction : irr::core::vector3df(0.0f, 1.0f, 0.0f);
@@ -907,12 +1047,12 @@ GORE_TIER GoreManager::kill(const anax::Entity& entity, const DamageContext& ctx
 		}
 
 		spray("blood_mist", centre, irr::core::vector3df(0.0f, 1.0f, 0.0f),
-			irr::core::clamp(1.0f + overkill, 1.0f, 3.0f));
+			irr::core::clamp(1.0f + severity, 1.0f, 3.0f));
 
 		const int count = irr::core::clamp(
-			static_cast<int>(gibCount * (0.8f + overkill * 0.5f)), 6, 18);
+			static_cast<int>(gibCount * (0.8f + severity * 0.5f)), 6, 18);
 
-		throwGibs(centre, downrange, count, irr::core::clamp(0.9f + overkill * 0.4f, 0.9f, 2.2f));
+		throwGibs(centre, downrange, count, irr::core::clamp(0.9f + severity * 0.4f, 0.9f, 2.2f));
 
 		// Radial splatter — the body was standing here and now it is not. Full
 		// sphere (upBias 1.0) so a gib burst reaches the ceiling too.
@@ -921,28 +1061,29 @@ GORE_TIER GoreManager::kill(const anax::Entity& entity, const DamageContext& ctx
 	else if (tier == TIER_MESSY)
 	{
 		// The body survives and plays its death animation, but it visibly lost
-		// something — this is the band most shotgun and explosive kills land in.
+		// something — a heavy hit just short of the gib threshold, or a blast's
+		// outer ring.
 		throwGibs(point, downrange, Engine::Get()->rng()->getInt(2, 4), 1.0f);
 	}
 
 	return tier;
 }
 
-void GoreManager::gib(const anax::Entity& entity, const DamageContext& ctx, float overkill)
+void GoreManager::gib(const anax::Entity& entity, const DamageContext& ctx, float severity)
 {
 	if (goreLevel <= 0)
 		return;
 
 	precache();
 
-	// Centre, not the wound: a corpse gibbed by a final pistol round should come
-	// apart around the body, not out of the one hole that finished it.
+	// Centre, not the wound: a corpse burst by a rocket or the tail of a shotgun
+	// volley should come apart around the body, not out of one hole.
 	const irr::core::vector3df centre = bodyCentre(entity);
 	const irr::core::vector3df dir    = ctx.valid ? ctx.direction : irr::core::vector3df(0.0f, 1.0f, 0.0f);
 
 	removeBody(entity);
 
-	burst(centre, dir, irr::core::clamp(1.0f + overkill * 0.4f, 1.0f, 2.2f));
+	burst(centre, dir, irr::core::clamp(1.0f + severity * 0.4f, 1.0f, 2.2f));
 }
 
 void GoreManager::removeBody(const anax::Entity& entity)

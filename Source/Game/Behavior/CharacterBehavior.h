@@ -136,7 +136,10 @@ protected:
     // ---- Locomotion -------------------------------------------------------
 
     // Pin to the floor. Runs on corpses too, which is why it is separate from
-    // the movement helpers.
+    // the movement helpers - EXCEPT a ragdolled corpse, where it does nothing:
+    // RagdollSystem moves the node with the pelvis, and a snap here would fight
+    // it every frame. The guard is base state checked by a base helper, so no
+    // subclass needs to know.
     //
     // 'dt' (MILLISECONDS) rate-limits the CLIMB the same way followPath does,
     // so a stair tread lifts the body over a couple of frames instead of
@@ -156,6 +159,11 @@ protected:
     irr::core::vector3df calcSeparation(const irr::core::vector3df& pos, anax::Entity& self);
 
     // Walk toward 'goal'. Returns true if it moved.
+    //
+    // "Moved" means ACTUALLY moved: a body pinned against something it cannot
+    // get round (achieving under 10% of its intended displacement for 400ms)
+    // returns false even though it is still trying, so the subclass swaps off
+    // the walk clip exactly as it does for a crowd hold.
     //
     // Steering comes from dtCrowd when there is a navmesh and the crowd is
     // enabled -- RVO obstacle avoidance, neighbour separation and corridor
@@ -242,6 +250,39 @@ protected:
     // False if the step ahead has no floor under it -- a ledge check.
     bool hasGroundAhead(const irr::core::vector3df& pos, const irr::core::vector3df& dir, float dist);
 
+    // ---- Prop bypass ------------------------------------------------------
+    //
+    // PhysX props are NOT IN THE NAVMESH. Neither Detour nor dtCrowd knows a
+    // crate is there, so the corridor runs straight through it, and the only
+    // thing that stops the body is slideAlongWall -- which removes the
+    // into-the-face component and leaves the NPC pressed against the prop,
+    // legs crawling at the animation floor rate, for as long as the corridor
+    // keeps pointing through it. That is the "walking in slow motion behind a
+    // box" bug.
+    //
+    // followPath calls this between the steering source (crowd or walker) and
+    // the heading slew. It sweeps the body's sphere along 'steer' against
+    // DYNAMIC actors only; on a hit it takes the prop's world AABB, inflated by
+    // the agent radius plus clearance, and returns a direction at the tangent
+    // corner on one side. The corner is LATCHED until reached, then the sweep
+    // runs again from there -- which is how it walks round a box corner by
+    // corner, keeping it on the same hand (the side is remembered briefly so a
+    // re-probe never flips back the way it came).
+    //
+    // A corner is only taken if a ray to it is clear and it lies on the navmesh
+    // (or on any floor, unbaked). A prop wedged across a corridor has no valid
+    // corner and 'steer' comes back unchanged; followPath's pinned report is
+    // what gets the subclass off the walk clip in that case.
+    //
+    // Static geometry is deliberately not handled here: the navmesh already
+    // routes round it, and when it doesn't (stale bake) the fix is re-baking.
+    irr::core::vector3df avoidProps(const irr::core::vector3df& pos, const irr::core::vector3df& steer,
+                                    const irr::core::vector3df& goal, float dt);
+
+    // True if the body can walk straight from 'from' to 'corner' and there is
+    // somewhere to stand when it arrives.
+    bool bypassCornerClear(const irr::core::vector3df& from, const irr::core::vector3df& corner);
+
     // ---- Death ------------------------------------------------------------
 
     // Returns true if the caller should stop (the character is dead).
@@ -259,6 +300,12 @@ protected:
     // So hit reactions and fuse arming stay entirely in the subclass. If
     // centralising them is ever wanted, the flag has to be latched once per
     // frame into a non-consuming field first.
+    //
+    // With "Death Mode" 1 (the default) the body goes limp instead of playing
+    // 'dieClip': RagdollSystem takes the pose on screen, carries the body's
+    // momentum into it and throws it by DamageReceiverComponent::lastHit. A mesh
+    // with no .ragdoll profile, or ragdolls switched off ('ragdoll 0'), falls
+    // back to the clip exactly as before. The sound plays either way.
     bool handleDeath(anax::Entity& e, const std::string& dieClip, const char* dieSound = nullptr);
 
     // ---- Properties -------------------------------------------------------
@@ -386,6 +433,14 @@ protected:
     int   m_squadTokens      = 3;
     float m_squadRing        = 4.0f;
 
+    // How this character dies. Persisted as "Death Mode".
+    //   0  play the die clip (the pre-ragdoll behaviour)
+    //   1  ragdoll, falling back to the clip when the mesh has no profile
+    // Default 1: .ent files saved before this existed have no key and get the
+    // ragdoll. There is deliberately no "play the die clip, then go limp": the
+    // body drops from whatever pose it was in, which reads as more real.
+    int   m_deathMode        = 1;
+
     // ---- Shared state -----------------------------------------------------
     std::vector<irr::core::vector3df> m_path;
     int   m_pathIndex   = 0;
@@ -397,11 +452,24 @@ protected:
     float m_heading     = 0.0f;
     bool  m_headingInit = false;
     bool  m_isDead      = false;
+    bool  m_ragdolled   = false;   // handleDeath handed the body to RagdollSystem
 
     // Actual ground speed, units/sec, ramped toward the wanted speed by
     // m_accel / m_decel. Also drives the animation playback rate, so the feet
     // match the ground. Reset by resetMovement() and by handleDeath().
     float m_currentSpeed = 0.0f;
+
+    // avoidProps' latched corner. Positions only, never the PxRigidActor --
+    // props fracture and despawn, and a held actor pointer would dangle.
+    irr::core::vector3df m_bypassPoint;
+    bool  m_bypassActive    = false;
+    float m_bypassMs        = 0.0f;     // time spent on this corner
+    int   m_bypassSide      = -1;       // 0 / 1, the tangent last taken
+    float m_bypassSideAgeMs = 1.0e9f;   // since a bypass was last active
+
+    // How long followPath has achieved almost none of the displacement it
+    // intended. Past a threshold it reports "did not move" -- see followPath.
+    float m_pinnedMs        = 0.0f;
 
 private:
     anax::Entity m_target;

@@ -46,6 +46,7 @@ uniform float uFogEnd;
 uniform float uAbsorb;            // 0 = no colour loss
 uniform float uDistortion;        // wobble amplitude in UV units
 uniform float uRipple;            // waterline ripple, fraction of screen height
+uniform float uMinWaterDist;      // fog/absorb floor -- the viewmodel sits ~0.5 from the lens
 uniform float uTime;              // seconds
 
 varying vec2 vTexCoord;
@@ -53,6 +54,27 @@ varying vec2 vTexCoord;
 // Relative extinction per channel at distance == fogEnd, before uAbsorb.
 // e^-2.0 / e^-0.6 / e^-0.25: red is nearly gone by the fog wall, blue barely dims.
 const vec3 kAbsorbRGB = vec3(2.0, 0.6, 0.25);
+
+// World distance the view ray through screen point p travels inside the water
+// box before it hits opaque geometry or leaves the box. The ray starts inside
+// the box, so the exit is the nearest far slab.
+float waterDistance(vec2 p, vec3 camW)
+{
+    vec3 dirV = vec3((p * 2.0 - 1.0) * uProjTan, 1.0);   // view ray, z = 1
+    vec3 dirW = mat3(uInvView) * dirV;                    // t along this == view depth
+
+    // Keep near-zero components away from 0 so the divide cannot produce 0 * inf.
+    vec3 safeDir = mix(dirW, vec3(1e-6), lessThan(abs(dirW), vec3(1e-6)));
+    vec3 inv     = 1.0 / safeDir;
+    vec3 tFar    = max((uBoxMin - camW) * inv, (uBoxMax - camW) * inv);
+    float tExit  = min(min(tFar.x, tFar.y), tFar.z);
+
+    float sceneZ  = (uPrepassValid > 0.5) ? texture(tPrepass, p).a : 0.0;
+    float tOpaque = (sceneZ <= 0.001) ? 1e6 : sceneZ;
+
+    float tWater = max(min(tOpaque, tExit) - uNear, 0.0);
+    return tWater * length(dirV);
+}
 
 void main()
 {
@@ -97,21 +119,9 @@ void main()
         return;
     }
 
-    // ------------------------------------------------------- ray exit (slab)
-    // The ray starts inside the box, so the exit is the nearest far slab. Keep
-    // near-zero components away from 0 so the divide cannot produce 0 * inf.
-    vec3 safeDir = mix(dirW, vec3(1e-6), lessThan(abs(dirW), vec3(1e-6)));
-    vec3 inv     = 1.0 / safeDir;
-    vec3 tFar    = max((uBoxMin - camW) * inv, (uBoxMax - camW) * inv);
-    float tExit  = min(min(tFar.x, tFar.y), tFar.z);
-
-    // Opaque geometry along the ray. Depth is read at the UNDISTORTED position,
-    // for the same reason water.frag does: fog must not follow the wobble.
-    float sceneZ = (uPrepassValid > 0.5) ? texture(tPrepass, uv).a : 0.0;
-    float tOpaque = (sceneZ <= 0.001) ? 1e6 : sceneZ;
-
-    float tWater = max(min(tOpaque, tExit) - uNear, 0.0);
-    float dist   = tWater * length(dirV);
+    // Distance this pixel's ray travels through water before it hits geometry
+    // or leaves the box. Undistorted -- only used to fade the wobble near the lens.
+    float dist0 = waterDistance(uv, camW);
 
     // ------------------------------------------------------------ distortion
     // UV units, so it looks the same at any resolution. Scaled down with water
@@ -119,10 +129,24 @@ void main()
     vec2 wobble = vec2(
         sin(uv.y * 23.0 + uTime * 1.7) + 0.5 * sin(uv.y * 57.0 - uTime * 2.3),
         cos(uv.x * 19.0 + uTime * 1.3) + 0.5 * cos(uv.x * 43.0 + uTime * 2.9));
-    float wobbleFade = clamp(dist * 0.5, 0.0, 1.0);
+    float wobbleFade = clamp(dist0 * 0.5, 0.0, 1.0);
     vec2  texel      = 1.0 / vec2(textureSize(tScene, 0));
     vec2  suv        = clamp(uv + wobble * (uDistortion / 1.5) * wobbleFade, texel, 1.0 - texel);
     vec3  scene      = texture(tScene, suv).rgb;
+
+    // FOG MUST FOLLOW THE COLOUR TAP -- same bug water.frag had. With depth read
+    // at uv and colour at suv, a pixel whose own depth is a gib suspended in the
+    // water (short ray, little fog) can wobble onto the floor behind it, showing
+    // that floor nearly unfogged: a pale halo round anything floating in open
+    // water. Objects resting ON the floor hide it, since their depth barely
+    // differs from what is around them. Measure the ray the colour came from.
+    float dist = waterDistance(suv, camW);
+
+    // Floor the fogged distance. A held weapon is ~0.5 units from the lens, so
+    // by true distance it gets almost no fog and no colour loss and reads as
+    // dry. Everything nearer than the floor is murked as if it were that far
+    // away -- which also catches a wall the camera is pressed against.
+    dist = max(dist, uMinWaterDist);
 
     // ----------------------------------------------------------------- fog
     vec3 shallowTint = pow(uShallowColor, vec3(2.2));

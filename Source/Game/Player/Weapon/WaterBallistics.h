@@ -101,9 +101,10 @@ namespace WaterBallistics
 	// Leave a stream of bubbles along every part of [start,end] that is
 	// underwater. 'density' multiplies the bubble count (1.0 = the base
 	// spacing, 0 = none). Trims the stretch nearest the muzzle when the shooter
-	// is submerged, keeps clear of the surface so bubbles never rise out of it,
-	// caps the count per trail, and drops a trail that repeats one emitted a
-	// moment ago (the mining laser casts the same ray twice per tick).
+	// is submerged, starts a hair below the surface, caps the count per trail,
+	// and drops a trail that repeats one emitted a moment ago (the mining laser
+	// casts the same ray twice per tick). Works the same whether the shooter is
+	// in the water or firing into it from above.
 	//
 	// pierce() calls this itself with the current BubbleScope density, so
 	// hitscan weapons get trails without doing anything. Call it directly only
@@ -131,6 +132,17 @@ namespace WaterBallistics
 
 	// The density a BubbleScope has currently set (1.0 outside any scope).
 	float currentBubbleDensity();
+
+	// Once per game frame, AFTER the water zones are registered (end of
+	// GameplaySystem::update). Two jobs:
+	//  - pops every bubble that has left the water, so none ever rises into
+	//    the air -- the surface is where a bubble ends;
+	//  - drops the bubble renderer's hardware depth test while the soft-particle
+	//    shader is live. Water depth-writes and is NOT in the prepass, so with
+	//    the depth test on, the surface hid every bubble from anyone above it.
+	//    The soft fade against the prepass still occludes the bubbles behind
+	//    walls, the pool floor and the viewmodel.
+	void updateBubbles();
 
 	// --- Hitscan ------------------------------------------------------------
 

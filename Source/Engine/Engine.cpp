@@ -5,6 +5,8 @@
 
 #include "Debug/DebugState.h"
 #include "Engine/Renderer/DecalManager.h"
+#include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Game/ConstraintTests.h"
 #include "Game/Gore/GoreManager.h"
 #include "Game/Gore/FractureManager.h"
 #include "Editor/EditorState.h"
@@ -180,6 +182,22 @@ void Engine::update()
 			}
 		}
 
+		// -runtests: run the in-engine self-tests once the editor has loaded its
+		// scene, for automated build-and-test runs; -exitaftertests then quits.
+		// Function-local state on purpose: no Engine layout change for a test hook.
+		{
+			static bool testsDone  = false;
+			static int  testFrames = 0;
+			if (!testsDone && isEditorMode() && m_stateManager.current() == ESID_EDITOR
+				&& Utility::GetCmdlOptionExists(m_cmdLineArgs, "runtests") && ++testFrames > 30)
+			{
+				testsDone = true;
+				ConstraintTests::run();
+				if (Utility::GetCmdlOptionExists(m_cmdLineArgs, "exitaftertests"))
+					exit();
+			}
+		}
+
 		WorldManager::Get()->scriptSystem()->updateHotReloadWatch();
 
         m_renderManager.beginImGui();
@@ -206,6 +224,10 @@ void Engine::update()
 				// animation can finish after the console is toggled closed
 				m_gameConsole.setOpen(m_drawConsole);
 				m_gameConsole.draw(m_deltaTime);
+
+				// 'ragdoll_panel'. After the console so it sits on top; usable
+				// while the console is open, which is when there is a cursor.
+				m_worldManager.ragdollSystem()->drawPanel();
 
 				if (!m_drawConsole)
 				{
@@ -548,6 +570,14 @@ void Engine::clearScene()
 	// level's worth of them across a mode switch.
 	AICoordinator::Get()->clear();
 
+	// Ragdoll articulations live in the PhysX scene destroyed at the bottom of
+	// this function, and hold handles to the entities killed just below.
+	WorldManager::Get()->ragdollSystem()->clear();
+
+	// Joints, rope nodes and the player-frozen list. Before the entities die,
+	// while every joint's actors are still alive to release it against.
+	ConstraintManager::get().clear();
+
 	WorldManager::Get()->killAllEntities();
 
 	// Safety net: any viewmodel/LDR-effect registration still alive here points
@@ -561,7 +591,9 @@ void Engine::clearScene()
 
 	WorldManager::Get()->clearCVars();
 
-	SoundManager::Get()->sound()->soloud().stopAll();
+	// stopAllVoices, never soloud().stopAll(): the raw call also kills the world
+	// reverb bus and nothing would restart it. This also resets underwater/reverb.
+	SoundManager::Get()->sound()->stopAllVoices();
 
 	PhysicsManager::Get()->destroyScene();
 }

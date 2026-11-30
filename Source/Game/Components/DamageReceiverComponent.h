@@ -176,18 +176,51 @@ struct DamageReceiverComponent : anax::Component
 
 	bool didReceiveExplosive() { bool temp = receivedExplosive; receivedExplosive = false; return temp; }
 
-	// How far past dead this entity has been taken, as a fraction of its own
-	// health pool. 0.0 = died exactly on zero; 1.0 = absorbed a second full
-	// health bar's worth of damage. Dimensionless on purpose, so a 400 HP
-	// miniboss needs proportionally more punishment than a 100 HP zombie with
-	// no per-NPC tuning. Keeps climbing after death — that is what lets a
-	// corpse gib late.
-	float overkillRatio() const
+	// --- Last hit (runtime only, never serialized) ----------------------------
+	// Where the most recent hit landed and how hard, written by
+	// GameplaySystem::damageEntity(). PLAIN STATE, NOT A CONSUMING READ - any
+	// number of readers may look (the didReceive* trap above does not apply).
+	//
+	// It is what the death ragdoll is thrown by: CharacterBehavior::handleDeath
+	// runs a step or two after the killing blow, by which time the DamageContext
+	// itself is long gone. Hits that land on a body that has died but not yet
+	// gone limp ADD to lastHitAmount, so a point-blank shotgun blast counts
+	// every pellet and not just the last one.
+	DamageContext lastHit;
+	float         lastHitAmount = 0.0f;
+
+	// --- Gib gate --------------------------------------------------------------
+	// Gibbing is decided by how hard ONE hit was, never by the running total:
+	// summing every hit let a pistol emptied into a corpse gib it, so any low-DPS
+	// weapon could gib everything given time.
+	//
+	// "One hit" is one damageEntity() call, EXCEPT inside a DamageVolley (see
+	// GameplaySystem.h), where every call shares one burst - that is how a
+	// shotgun's pellets count as a single blast. Explosions need no volley: a
+	// blast reaches each entity with exactly one call.
+	//
+	// The gib threshold, when minimumGibDamage is 0, is threshold x
+	// GoreManager::gibRatio (or gibExplosiveRatio when the burst included a
+	// blast). minimumGibDamage > 0 overrides it with an absolute figure for this
+	// entity - a brute that only a launcher should burst.
+	int minimumGibDamage = 0;
+
+	// Runtime only, never serialized. burstId identifies the hit (or volley) the
+	// damage in burstDamage belongs to; a hit with a different id starts over.
+	float        burstDamage    = 0.0f;
+	unsigned int burstId        = 0;
+	bool         burstExplosive = false;
+
+	// The current burst as a fraction of this entity's health pool. 1.0 = this
+	// hit alone was worth a full health bar. Dimensionless on purpose, so a 400
+	// HP miniboss needs proportionally bigger hits than a 100 HP zombie with no
+	// per-NPC tuning.
+	float burstRatio() const
 	{
 		if (threshold <= 0)
 			return 0.0f;
 
-		return (damageReceived - threshold) / static_cast<float>(threshold);
+		return burstDamage / static_cast<float>(threshold);
 	}
 
     template <class Archive>
@@ -205,6 +238,7 @@ struct DamageReceiverComponent : anax::Component
         try { archive(CEREAL_NVP(fractureHollow));  } catch (cereal::Exception&) {}
         try { archive(CEREAL_NVP(impactSurface));   } catch (cereal::Exception&) {}
         try { archive(CEREAL_NVP(minimumDamageRequired)); } catch (cereal::Exception&) {}
+        try { archive(CEREAL_NVP(minimumGibDamage));      } catch (cereal::Exception&) {}
     }
 
 	DamageReceiverComponent() : 

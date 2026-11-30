@@ -61,6 +61,13 @@ enum RAYCAST_HIT_GROUP
 	// treats the player's capsule as ground and stands the NPC on the player's
 	// head. See PhysicsManager::raycast's excludeGroups parameter.
 	RHG_CHARACTER    = 512,
+
+	// A ragdoll limb (RagdollInstance). Carried ALONE, never with RHG_STATIC or
+	// RHG_DYNAMIC, so every query masked to the structural groups -- NPC ground
+	// probes, foot IK, wall slides, the player's CCT sweep, and raycast(), which
+	// hardcodes STATIC|DYNAMIC -- passes straight through corpses. The CCT
+	// still pushes limbs through the simulation, as a kinematic body.
+	RHG_RAGDOLL      = 1024,
 };
 
 struct RaycastData

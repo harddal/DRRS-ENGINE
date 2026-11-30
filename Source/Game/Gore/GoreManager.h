@@ -5,14 +5,19 @@
 //
 // Hangs off GameplaySystem::damageEntity(), which is the single chokepoint every
 // weapon, script binding, console 'hurt' and fall-damage path already routes
-// through. Severity comes from one number, DamageReceiverComponent::overkillRatio():
-// how far past dead the killing blow took the entity, as a fraction of its own
-// health pool.
+// through. Severity comes from DamageReceiverComponent::burstRatio(): how hard
+// the ONE hit that did it was (a shotgun volley counts as one hit), as a
+// fraction of the entity's own health pool. Never the running total - that let
+// any weapon gib anything given enough rounds into the corpse.
 //
-//   TIER_HIT     still alive          spray + splatter behind the wound
-//   TIER_DEATH   overkill < 0.25      death anim, bigger spray, pool under the body
-//   TIER_MESSY   0.25 .. 1.0          death anim, heavy gush, partial gibs   [phase 2]
-//   TIER_GIB     overkill >= 1.0      body deleted, full gib burst           [phase 2]
+//   TIER_HIT     still alive              spray + splatter behind the wound
+//   TIER_DEATH   burst < messy ratio      death anim, bigger spray, pool under the body
+//   TIER_MESSY   messy .. gib ratio       death anim, heavy gush, partial gibs
+//   TIER_GIB     burst >= gib threshold   body deleted, full gib burst
+//
+// Ratios: 0.5 / 0.8 for a normal hit, 0.3 / 0.5 when the burst included a blast,
+// so explosives gib more readily. DamageReceiverComponent::minimumGibDamage
+// overrides the gib threshold per entity.
 //
 // Lives in Game rather than Engine because the tier rules are gameplay policy,
 // and ticks from GameplaySystem::update() — which is game-mode only, so nothing
@@ -26,7 +31,10 @@
 
 #include "anax/anax.hpp"
 
+#include "Engine/Types.h"   // entityid
+
 struct DamageContext;
+struct DamageReceiverComponent;
 
 enum GORE_TIER
 {
@@ -65,13 +73,15 @@ public:
 	// A hit that did not kill. 'damage' scales the spray.
 	void wound(const anax::Entity& entity, const DamageContext& ctx, unsigned int damage);
 
-	// The killing blow. Resolves the tier from 'overkill' and stages the theatre.
-	// Returns the tier it chose, so damageEntity() can tell the behavior layer
-	// whether to suppress the death animation.
-	GORE_TIER kill(const anax::Entity& entity, const DamageContext& ctx, float overkill);
+	// The killing blow. 'tier' comes from tierFor() (the caller has the
+	// component); 'severity' is the burst ratio and scales the theatre. Returns
+	// the tier, so damageEntity() can tell the behavior layer whether to
+	// suppress the death animation.
+	GORE_TIER kill(const anax::Entity& entity, const DamageContext& ctx,
+	               GORE_TIER tier, float severity);
 
-	// A corpse that has absorbed enough further punishment to come apart.
-	void gib(const anax::Entity& entity, const DamageContext& ctx, float overkill);
+	// A corpse hit hard enough, in one burst, to come apart.
+	void gib(const anax::Entity& entity, const DamageContext& ctx, float severity);
 
 	// Standalone blood burst with no entity behind it — gore props, the console
 	// 'gib' command, anything that wants the effect without a damage receiver.
@@ -100,14 +110,31 @@ public:
 	               const irr::core::vector3df& dir,
 	               int count, float power);
 
-	// --- Tuning (console-visible from phase 3) --------------------------------
+	// --- Tuning (console: gore_gib_ratio, gore_gib_explosive_ratio, ...) -------
 	// 0 off | 1 blood only | 2 blood + gibs | 3 everything
 	int   goreLevel   = 3;
-	float messyRatio  = 0.25f;
-	float gibRatio    = 1.0f;
-	int   gibCount    = 20;    // base count at TIER_GIB, before the overkill scale
 
-	GORE_TIER tierFor(float overkill) const;
+	// Fractions of the target's health pool that ONE burst must reach. At 100
+	// HP: 80 to gib (sniper, crossbow, shotgun at close range, launcher direct),
+	// 50 from a blast (the inner part of a launcher/rocket radius). Pistol, SMG,
+	// LMG, minigun, rifles and melee all sit below and never gib.
+	float messyRatio          = 0.5f;
+	float gibRatio            = 0.8f;
+	float messyExplosiveRatio = 0.3f;
+	float gibExplosiveRatio   = 0.5f;
+
+	int   gibCount    = 20;    // base count at TIER_GIB, before the severity scale
+
+	// gore_debug: log each flesh hit's burst, gib threshold and tier.
+	bool  debugLog    = false;
+
+	// Damage the current burst needs to gib this entity: minimumGibDamage when
+	// set, otherwise threshold x the (explosive) gib ratio.
+	float gibDamageFor(const DamageReceiverComponent& dcomp) const;
+
+	// Tier for the entity's CURRENT burst, assuming it is dead (TIER_HIT is the
+	// caller's call). Never returns TIER_GIB below gibDamageFor().
+	GORE_TIER tierFor(const DamageReceiverComponent& dcomp) const;
 
 private:
 	GoreManager() = default;
@@ -133,6 +160,7 @@ private:
 		int   bounceCount    = 0;
 		bool  active         = false;
 		bool  physicsActive  = false;
+		bool  inWater        = false;   // inside a water volume at the start of this step
 	};
 
 	// Build the node pool and the tinted meshes. Driven from update() rather
@@ -224,6 +252,26 @@ private:
 
 	bool m_bloodWarmed = false;
 	bool m_poolReady   = false;
+
+	// --- Deferred death pools ---------------------------------------------------
+	// A death pool is no longer laid at the moment of death: a ragdoll falls,
+	// slides and comes to rest somewhere else, and a pool left at the standing
+	// position reads as blood under nothing. kill() queues it instead, and
+	// updatePools() lays it
+	//   - under the PELVIS once the ragdoll has frozen (settled), or
+	//   - under the body after a short grace if it never went limp (death clip,
+	//     ragdolls off) - the grace being what lets handleDeath, a step or two
+	//     later, start the ragdoll first.
+	struct PendingPool
+	{
+		anax::Entity entity;
+		entityid     id     = 0;
+		float        size   = 1.0f;
+		float        ageMs  = 0.0f;
+	};
+	std::vector<PendingPool> m_pendingPools;
+
+	void updatePools(float dtMs);
 
 	std::vector<Gib> m_gibs;
 

@@ -230,6 +230,15 @@ namespace scene
 		//! ENGINE FORK #6 - true while an external pose is installed.
 		virtual bool hasExternalPose() const = 0;
 
+		//! ENGINE FORK #7 - pose the mesh for THIS node and return it.
+		/** Runs the same path render() does (external pose / EJUOR_CONTROL /
+		frame-driven animateMesh, then skinMesh) without advancing time and
+		without drawing. A skinned mesh loaded from one file is SHARED by every
+		node that loaded it, so after drawAll() it holds whichever node skinned
+		LAST - any pass that draws mesh buffers by hand must call this per node
+		rather than read the mesh as it was left. */
+		virtual IMesh* getPosedMesh() = 0;
+
 		//! render mesh ignoring its transformation.
 		/** Culling is unaffected. */
 		virtual void setRenderFromIdentity( bool On )=0;

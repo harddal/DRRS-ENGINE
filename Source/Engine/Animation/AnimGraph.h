@@ -145,6 +145,13 @@ public:
 
     bool bound() const { return m_bound; }
 
+    // The pose last handed to the node - blended, layered and IK-corrected.
+    // Only meaningful while playing(). A ragdoll starts from this: it is the
+    // one pose that is actually on screen, which SJoint::Animated* is not (the
+    // mesh is shared by every node that loaded it).
+    bool            playing()   const { return m_bound && m_playing; }
+    const AnimPose& finalPose() const { return m_pose; }
+
     // --- Single-clip state ---------------------------------------------------
     // 'localBegin'/'localEnd' are offsets INSIDE the clip, not absolute mesh
     // frames - the jump clips are played as measured sub-ranges. Pass 0 and -1

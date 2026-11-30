@@ -252,3 +252,33 @@ that `IAnimatedMeshSceneNode.h` can name it without pulling in
 * `Source/Engine/Renderer/Extensions/CUnrealMeshFileLoader.h` holds an
   engine-side `ISkinnedMesh` forwarder (`SSkinnedMesh`); the new pure virtual
   needed a one-line forward there too.
+
+---
+
+## 7. Pose a shared skinned mesh for one node (2026-09)
+
+**Files:** `include/IAnimatedMeshSceneNode.h`, `source/Irrlicht/CAnimatedMeshSceneNode.h`
+(header-only — the body is a one-line inline forward to the private
+`getMeshForCurrentFrame()`, but the new pure virtual changes the vtable, so the
+`.lib` **must** still be rebuilt).
+
+```cpp
+irr::scene::IMesh* m = node->getPosedMesh();   // skinned for THIS node, time not advanced
+```
+
+Every hand-rolled pass in `RenderManager` (prepass, shadow depth, sky, debug,
+transparent, viewmodel stamps) draws mesh buffers itself instead of calling
+`render()`. They used to fetch the mesh with `getMesh(-1)` — "as the node left
+it". But a `CSkinnedMesh` is shared by every node that loaded the same file
+(see #6), so after `drawAll()` it holds the pose of whichever node skinned
+**last**, and every other node sharing it was stamped in that pose at its own
+transform. Found when a ragdolled cultist left a standing, still-animating
+silhouette in the prepass (holes in decals/SSAO/soft particles) and the shadow
+atlas — the live cultists were animating it.
+
+`getPosedMesh()` runs exactly what `render()` runs before drawing: external pose
+→ `EJUOR_CONTROL` → frame-driven `animateMesh`, then `skinMesh()`, then the
+`EJUOR_READ` joint recover. Cost is one software skin per skinned node per
+manual pass (up to 4 shadow casters + prepass + the rest). If that ever shows in
+a profile, the fix is per-node vertex storage or GPU skinning, not skipping the
+re-skin.

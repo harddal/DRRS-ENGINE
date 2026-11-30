@@ -712,6 +712,7 @@ public:
     float absorb     = 1.0f;     // per-channel colour loss, relative to fogEnd (0 = off)
     float distortion = 0.0025f;  // wobble amplitude, fraction of the screen
     float ripple     = 0.02f;    // waterline ripple, fraction of screen height (peak is 1.6x)
+    float minDist    = 3.0f;     // fog/absorb distance floor, world units (fogs the viewmodel)
 
     void OnSetMaterial(const irr::video::SMaterial&) override {}
     void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32) override;
@@ -726,27 +727,31 @@ public:
     void OnSetConstants(irr::video::IMaterialRendererServices*, irr::s32) override {}
 };
 
-// Geometry prepass — pushes the diffuse sampler and the alpha cut-out reference.
-// Everything else the prepass shader needs comes from GL built-in matrices.
-// uAlphaRef travels in MaterialTypeParam, which the EMT_SOLID base this material
-// is built over never reads, so the slot is free.
+// Geometry prepass — pushes the diffuse sampler, the alpha cut-out reference and
+// the decal receiver id. Everything else the prepass shader needs comes from GL
+// built-in matrices. uAlphaRef travels in MaterialTypeParam and uReceiverId in
+// MaterialTypeParam2; the EMT_SOLID base this material is built over reads
+// neither, so both slots are free.
 class PrepassCallback : public irr::video::IShaderConstantSetCallBack
 {
 public:
     void OnSetMaterial(const irr::video::SMaterial& material) override
     {
-        m_alphaRef = material.MaterialTypeParam;
+        m_alphaRef   = material.MaterialTypeParam;
+        m_receiverId = material.MaterialTypeParam2;
     }
 
     void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32) override
     {
         int texSlot = 0;
-        services->setPixelShaderConstant("tDiffuse",  &texSlot,   1);
-        services->setPixelShaderConstant("uAlphaRef", &m_alphaRef, 1);
+        services->setPixelShaderConstant("tDiffuse",    &texSlot,     1);
+        services->setPixelShaderConstant("uAlphaRef",   &m_alphaRef,   1);
+        services->setPixelShaderConstant("uReceiverId", &m_receiverId, 1);
     }
 
 private:
-    float m_alphaRef = 0.0f;
+    float m_alphaRef   = 0.0f;
+    float m_receiverId = 0.0f;
 };
 
 // Soft particles — fades SPARK quads near scene geometry using prepass depth.
@@ -940,6 +945,8 @@ public:
     // panel. Editor callers build the ray via EditorViewport and pass it here.
     irr::scene::ISceneNode *getNodeFromRay(const irr::core::line3df& ray);
     irr::scene::ISceneNode *getNodeFromRay(const irr::core::line3df& ray, irr::core::vector3df& outHit);
+    // Same, keeping the triangle that was hit (its normal is what a surface-click tool wants).
+    irr::scene::ISceneNode *getNodeFromRay(const irr::core::line3df& ray, irr::core::vector3df& outHit, irr::core::triangle3df& outTriangle);
     irr::core::vector3df getPoint3DFromRay(const irr::core::line3df& ray);
 
     irr::scene::ISceneNode* getNodeFromRaycast(irr::core::vector3df start, irr::core::vector3df end);

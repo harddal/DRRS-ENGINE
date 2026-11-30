@@ -9,14 +9,17 @@
     it exists only to hand each bubble its starting velocity — a slow upward
     puff spread out to a cone, so the line breaks up instead of rising as a rod.
 
-    RISE BUDGET. One system serves every pool, so there is no per-pool surface
-    to kill bubbles at. Instead they are sized never to reach it: positive
-    gravity (buoyancy) against heavy friction gives a terminal rise of about
-    gravityY / friction = 0.4 u/s, and with lifetime <= 1.2 s plus the initial
-    puff that is ~0.55 units at most. WaterBallistics keeps every trail
-    kBubbleSurfaceClearance (0.6) below the surface to match. Raise gravity,
-    lifetime or force here and that constant has to grow with them, or bubbles
-    will float up out of the water.
+    STAYING UNDERWATER. One system serves every pool, so nothing here knows
+    where a surface is. WaterBallistics::updateBubbles() pops every bubble
+    that has left all water volumes, once per game frame, so the surface is
+    where a bubble ends. The slow rise (terminal ~gravityY / friction = 0.4
+    u/s) is now purely a look, no longer a safety budget.
+
+    SEEN FROM ABOVE. Water depth-writes, so with the depth test on the
+    surface hid every bubble from a shooter standing above the pool.
+    updateBubbles() turns this renderer's depth test off while the soft
+    particle shader is live; its fade against the prepass (which has no
+    water in it) still hides bubbles behind walls, the floor and the gun.
 
     Capacity 2000 covers a minigun burst (~20 shots/s x up to 48 bubbles x ~1 s);
     past that SPARK drops the extras, which is fine under load.
@@ -85,8 +88,8 @@
                     </interpolators>
                 </model>
                 <renderer>
-                    <!-- placeholder until a dedicated bubble sprite (ring + highlight) exists -->
-                    <texturePath>content/texture/particle/circle_02.png</texturePath>
+                    <!-- dedicated bubble sprite -->
+                    <texturePath>content/texture/particle/bubble.png</texturePath>
                     <blending>alpha</blending>
                     <orientation>camera_plane</orientation>
                     <atlasW>1</atlasW>

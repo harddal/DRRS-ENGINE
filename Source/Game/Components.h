@@ -13,6 +13,7 @@
 #include "Game/Components/TriggerZoneComponent.h"
 #include "Game/Components/WaterComponent.h"
 #include "Game/Components/BehaviorComponent.h"
+#include "Game/Components/ConstraintComponent.h"
 
 enum class ENTITY_COMPONENT
 {
@@ -45,5 +46,6 @@ enum class ENTITY_COMPONENT
 	WATER,
 	PARTICLE,
 	BEHAVIOR,
-	SKYBOX
+	SKYBOX,
+	CONSTRAINT // append only: lines up by index with the Add Component combo
 };

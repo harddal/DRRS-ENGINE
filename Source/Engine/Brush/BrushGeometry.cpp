@@ -1,6 +1,7 @@
 #include "Engine/Brush/BrushGeometry.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <functional>
 
@@ -1551,6 +1552,65 @@ bool containsPoint(const Brush& b, const vector3df& p)
     return true;
 }
 
+float signedDistance(const Brush& b, const vector3df& p)
+{
+    if (!b.geometryValid || b.faces.empty())
+        return FLT_MAX;
+    float d = -FLT_MAX;
+    for (const auto& f : b.faces)
+    {
+        const float fd = f.plane.getDistanceTo(p);
+        if (fd > d)
+            d = fd;
+    }
+    return d;
+}
+
+bool isAxisAlignedBox(const Brush& b, std::string* whyNot)
+{
+    auto fail = [&](const char* reason)
+    {
+        if (whyNot)
+            *whyNot = reason;
+        return false;
+    };
+
+    if (!b.geometryValid)
+        return fail("its geometry is invalid");
+    if (b.faces.size() != 6)
+        return fail("it is not a box (a box has exactly 6 faces)");
+
+    // Planes are grid-quantized, so an axis-aligned face normal is exact to
+    // well within this; a genuinely rotated face is off by far more.
+    const float AXIS_EPSILON = 1e-3f;
+    const vector3df axes[6] = {
+        { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }
+    };
+    bool seen[6] = { false, false, false, false, false, false };
+
+    for (const auto& f : b.faces)
+    {
+        if (f.disp.active())
+            return fail("it has a displaced face");
+
+        int match = -1;
+        for (int a = 0; a < 6; a++)
+        {
+            if (f.plane.Normal.equals(axes[a], AXIS_EPSILON))
+            {
+                match = a;
+                break;
+            }
+        }
+        if (match < 0)
+            return fail("it is rotated or sloped (every face must point along X, Y or Z)");
+        if (seen[match])
+            return fail("two of its faces point the same way");
+        seen[match] = true;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Self tests
 // ---------------------------------------------------------------------------
@@ -2341,6 +2401,37 @@ int runSelfTests()
         bool thickOk = makeGothicArch(gBox, gp).size() == 8;
         check(thinOk,  "hair-thin gothic wall floors to valid voussoirs");
         check(thickOk, "over-thick gothic wall clamps to valid voussoirs");
+    }
+
+    // Axis-aligned box test (water volumes)
+    {
+        Brush box = makeBox(unitBox);
+        check(isAxisAlignedBox(box), "plain box is an axis-aligned box");
+
+        std::string why;
+        check(!isAxisAlignedBox(makeWedge(unitBox), &why) && !why.empty(),
+              "wedge is not an axis-aligned box");
+
+        Brush rotated = makeBox(unitBox);
+        const vector3df centre = unitBox.getCenter();
+        for (auto& f : rotated.faces)
+            for (auto& p : f.planePoints)
+            {
+                vector3df local = p - centre;
+                local.rotateXZBy(30.0);
+                p = centre + local;
+            }
+        check(rebuild(rotated) && !isAxisAlignedBox(rotated),
+              "rotated box is not an axis-aligned box");
+
+        Brush displaced = makeBox(unitBox);
+        displaced.faces[0].disp.power = 2;
+        displaced.faces[0].disp.offsets.assign(3 * displaced.faces[0].disp.vertCount(), 0.0f);
+        check(!isAxisAlignedBox(displaced), "displaced box is not an axis-aligned box");
+
+        Brush broken = makeBox(unitBox);
+        broken.geometryValid = false;
+        check(!isAxisAlignedBox(broken), "invalid brush is not an axis-aligned box");
     }
 
     if (failures == 0)

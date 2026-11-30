@@ -7,10 +7,49 @@
 #include <soloud.h>
 #include <soloud_wav.h>
 #include <soloud_biquadresonantfilter.h>
+#include <soloud_bus.h>
+#include <soloud_freeverbfilter.h>
+
+#include "Engine/Sound/RoomEchoFilter.h"
 
 #include "irrlicht.h"
 
 class SoundEngine;
+
+// Which mix a voice plays into.
+//   World     -- everything that exists in the level: all 3D sound, the player's
+//                own weapons and footsteps. Runs through the reverb chain, so it
+//                takes on the room the listener is standing in.
+//   Interface -- menu music, narration, UI. Plays straight into the master mix
+//                and stays dry in every room. (Still muffled underwater: that
+//                filter is global, by design.)
+enum class SoundBus { World, Interface };
+
+// One reverb environment. Freeverb carries the room itself; the echo adds the
+// discrete slapback of a cave or a pipe, and is silent whenever echoWet is 0.
+struct ReverbParams
+{
+	float roomSize   = 0.5f;    // 0..1    tail length
+	float damp       = 0.5f;    // 0..1    high = dull, absorbent surfaces
+	float width      = 1.0f;    // 0..1    stereo spread of the tail
+	float wet        = 0.0f;    // 0..0.9  reverb level ON TOP of an untouched dry signal
+	float echoWet    = 0.0f;    // 0..1
+	float echoDelay  = 0.25f;   // seconds, 0.002..RoomEchoFilter::k_maxDelaySeconds.
+	                            // Below ~15 ms the repeats fuse into a pitched metallic ring.
+	float echoDecay  = 0.5f;    // 0..0.95 feedback per repeat
+	float echoFilter = 0.0f;    // 0..0.95 lowpass on the repeats
+	// Lowpass on EVERYTHING in the room -- direct sound, echo and tail -- for
+	// absorbent spaces. Freeverb's damp only darkens the tail; this muffles
+	// the sound itself. 20000 = off (the filter is bypassed above ~19 kHz).
+	float lowpassHz  = 20000.0f; // 200..20000
+	// Highpass on everything, for hard, glassy spaces: strips the low warmth so
+	// the bright tail and the echo ring dominate. 20 = off (bypassed below ~25 Hz).
+	float highpassHz = 20.0f;    // 20..2000
+
+	ReverbParams clamped() const;
+	bool operator==(const ReverbParams& o) const;
+	bool operator!=(const ReverbParams& o) const { return !(*this == o); }
+};
 
 // Wraps a SoLoud::Wav — drop-in for irrklang::ISoundSource*
 class SoundSource
@@ -66,12 +105,21 @@ public:
 	//   group count against one concurrent limit (e.g. fire1/2/3.wav treated as a single pool).
 	// playbackSpeed: relative play speed (1.0 = normal). Doubles as a pitch shift — 1.05 is ~a
 	//   semitone up. Use small scatter (±0.03–0.08) to de-machine-gun repeated samples.
-	SoundHandle play2D(const char*   file,   bool loop = false, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, bool startPaused = false, float playbackSpeed = 1.0f);
-	SoundHandle play2D(SoundSource* source,  bool loop = false, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, bool startPaused = false, float playbackSpeed = 1.0f);
+	// bus: World by default -- see SoundBus. Only music/UI/narration pass Interface.
+	SoundHandle play2D(const char*   file,   bool loop = false, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, bool startPaused = false, float playbackSpeed = 1.0f, SoundBus bus = SoundBus::World);
+	SoundHandle play2D(SoundSource* source,  bool loop = false, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, bool startPaused = false, float playbackSpeed = 1.0f, SoundBus bus = SoundBus::World);
+
+	// Dry, non-positional playback for music, narration and UI. Shorthand for
+	// play2D(..., SoundBus::Interface) without spelling out every default.
+	SoundHandle playInterface2D(const char* file, bool loop = false, float volume = -1.0f);
 
 	// 3D (positional) playback — 'track' parameter accepted but ignored (always returns handle)
-	SoundHandle play3D(const char*   file,   irr::core::vector3df pos, bool loop = false, bool startPaused = false, bool track = true, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, float playbackSpeed = 1.0f);
-	SoundHandle play3D(SoundSource* source,  irr::core::vector3df pos, bool loop = false, bool startPaused = false, bool track = true, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, float playbackSpeed = 1.0f);
+	SoundHandle play3D(const char*   file,   irr::core::vector3df pos, bool loop = false, bool startPaused = false, bool track = true, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, float playbackSpeed = 1.0f, SoundBus bus = SoundBus::World);
+	SoundHandle play3D(SoundSource* source,  irr::core::vector3df pos, bool loop = false, bool startPaused = false, bool track = true, int maxConcurrent = 0, float volume = -1.0f, const char* poolGroup = nullptr, float playbackSpeed = 1.0f, SoundBus bus = SoundBus::World);
+
+	// For audio sources that are not a SoundSource (GeigerEffect's synth).
+	// Plays 2D into the given bus and returns the raw voice handle.
+	SoLoud::handle playRaw(SoLoud::AudioSource& source, SoundBus bus = SoundBus::World);
 
 	// Randomized variant playback. 'basePath' has NO extension: "…/pistol/fire" plays a random
 	// one of fire1.wav..fireN.wav (contiguous scan from 1, discovered once and cached), falling
@@ -122,6 +170,33 @@ public:
 	float underwaterCutoff()    const { return m_underwaterCutoff; }
 	float underwaterResonance() const { return m_underwaterResonance; }
 
+	// --- Environmental reverb ------------------------------------------------
+	// Echo -> Freeverb on the world bus, installed once at startup and never
+	// attached or detached (same rule as the underwater filter). Changing
+	// environment MORPHS the parameters from wherever they are now to the new
+	// preset -- one reverb, not two crossfaded ones: SoLoud filter slots run in
+	// series, so two reverbs mid-crossfade would be reverb OF reverb.
+	//
+	// The morph is driven from updateReverb() on the main thread, NOT with
+	// fadeFilterParameter(): FreeverbFilterInstance::filter() never calls
+	// updateParams(), so a SoLoud fade on it never advances.
+	//
+	// Edge-guarded on (name, params): pushing the same preset every frame is
+	// free. A changed name OR changed params retargets from the current value,
+	// so live tuning takes effect without forcing anything.
+	// fadeSeconds <= 0 applies the preset instantly.
+	void setReverb(const std::string& name, const ReverbParams& params, float fadeSeconds);
+	void clearReverb(float fadeSeconds = 0.0f);   // -> "dry"
+
+	// Advances an in-progress morph. Call once per frame; measures real time
+	// itself (audio should not slow down with the game's time scale).
+	void updateReverb();
+
+	const std::string&  reverbName()       const { return m_reverbName; }
+	const ReverbParams& reverbTarget()     const { return m_reverbTarget; }
+	const ReverbParams& reverbCurrent()    const { return m_reverbNow; }
+	bool                isReverbMorphing() const { return m_reverbMorphing; }
+
 	void stopHandle(SoLoud::handle h) { if (h) m_soloud.stop(h); }
 	void stopAllVoices();   // stop all playing voices without unloading sources
 	void removeAllSoundSources();
@@ -131,6 +206,15 @@ public:
 
 private:
 	SoundSource* loadOrGetSource(const char* file);
+	bool ensureWorldBus();   // restarts a bus killed by a raw stopAll(); false if it cannot start
+	SoLoud::handle playOnBus(SoLoud::AudioSource& source, SoundBus bus, float volume, bool paused);
+	SoLoud::handle play3dOnBus(SoLoud::AudioSource& source, const irr::core::vector3df& pos, SoundBus bus, float volume, bool paused);
+
+	// (Re)starts the world bus. SoLoud's stopAll() stops the bus voice along with
+	// everything else, so every stopAll() in this class is followed by this.
+	void startBuses();
+	void applyReverb(const ReverbParams& p);   // pushes every param to the live filters
+
 	void enforceVoiceLimit(SoundSource* source, int maxConcurrent);
 	void enforceGroupVoiceLimit(const char* group, int maxConcurrent);
 
@@ -158,6 +242,36 @@ private:
 	bool  m_underwater          = false;
 	float m_underwaterCutoff    = 800.0f;   // Hz
 	float m_underwaterResonance = 2.0f;
+
+	// World bus and its reverb chain. Declared after m_soloud, like m_sources:
+	// ~Bus calls back into m_soloud, so these must be destroyed first. The
+	// filter INSTANCES live inside the bus voice and hold pointers back to these
+	// parents, so ~SoundEngine stops every voice before deinit().
+	static constexpr unsigned int k_echoSlot    = 0;   // world-bus filter slots:
+	static constexpr unsigned int k_reverbSlot  = 1;   // the echo feeds the reverb,
+	static constexpr unsigned int k_lowpassSlot  = 2;   // the lowpass muffles both,
+	static constexpr unsigned int k_highpassSlot = 3;   // the highpass thins both
+	SoLoud::Bus            m_worldBus;
+	SoLoud::handle         m_worldBusHandle = 0;
+	RoomEchoFilter         m_echoFilter;
+	SoLoud::FreeverbFilter m_reverbFilter;
+	SoLoud::BiquadResonantFilter m_lowpassFilter;
+	SoLoud::BiquadResonantFilter m_highpassFilter;
+
+	// Morph state. The echo cannot slide its DELAY (RoomEchoFilter clears its
+	// history on a length change), so a delay change runs DIP -> swap -> RISE
+	// while the reverb params morph linearly underneath.
+	enum class EchoPhase { Morph, Dip, Rise, Done };
+	std::string  m_reverbName       = "dry";
+	ReverbParams m_reverbFrom, m_reverbTarget, m_reverbNow;
+	float        m_reverbFade       = 0.0f;   // seconds
+	float        m_reverbElapsed    = 0.0f;
+	bool         m_reverbMorphing   = false;
+	EchoPhase    m_echoPhase        = EchoPhase::Done;
+	float        m_echoPhaseLen     = 0.0f;
+	float        m_echoPhaseElapsed = 0.0f;
+	float        m_echoWetFrom      = 0.0f;
+	double       m_reverbLastTick   = -1.0;   // steady_clock seconds; < 0 = not ticking yet
 
 	std::unordered_map<std::string, std::unique_ptr<SoundSource>> m_sources;
 	std::unordered_map<SoundSource*, std::vector<SoLoud::handle>>  m_voicePool;

@@ -230,6 +230,7 @@ public:
     // -----------------------------------------------------------------------
     StaticProp*                       getProp(uint32_t id);
     const std::vector<StaticProp>&    getAllProps() const { return m_props; }
+    const std::vector<VegetationBatch>& getVegetationBatches() const { return m_vegetationBatches; }
 
     // Sync scene node position/rotation/scale from the prop's stored data.
     // Call after editing transform in the editor.

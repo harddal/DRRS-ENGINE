@@ -84,8 +84,39 @@ void CameraSystem::update()
         target->updateAbsolutePosition();
         nearTarget->updateAbsolutePosition();
 
-        camera->setTarget(target->getAbsolutePosition());
-		
+        // Rotation Z means ROLL ABOUT THE VIEW AXIS (death tilt, shake, swim
+        // sway), but Irrlicht's Euler matrix applies Z last, as a turn about the
+        // WORLD Z axis. Resolved through the target node, that swings the look
+        // direction instead of rolling the screen, and near straight up/down it
+        // drags the look vector across the pole, so the fixed world-up lookAt
+        // spins the view back and forth. With roll, aim off pitch/yaw alone and
+        // apply the roll as the up vector.
+        const vector3df rot = camera->getRotation();
+
+        if (fabsf(rot.Z) < 0.0001f)
+        {
+            camera->setTarget(target->getAbsolutePosition());
+            camera->setUpVector(vector3df(0.0f, 1.0f, 0.0f));
+        }
+        else
+        {
+            matrix4 aim;
+            aim.setRotationDegrees(vector3df(rot.X, rot.Y, 0.0f));
+
+            vector3df toTarget = cameraComponent.target;
+            aim.rotateVect(toTarget);
+            camera->setTarget(camera->getAbsolutePosition() + toTarget);
+
+            // Roll in camera-local space first, then pitch/yaw: same sign as
+            // Irrlicht's Z when looking down +Z, but about the view axis.
+            matrix4 roll;
+            roll.setRotationDegrees(vector3df(0.0f, 0.0f, rot.Z));
+            vector3df up(0.0f, 1.0f, 0.0f);
+            roll.rotateVect(up);
+            aim.rotateVect(up);
+            camera->setUpVector(up);
+        }
+
         cameraComponent.lookat = Math::GetDirectionVector(camera->getRotation());
     }
 

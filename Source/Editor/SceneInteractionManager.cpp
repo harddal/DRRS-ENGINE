@@ -97,6 +97,7 @@ void SceneInteractionManager::init()
 	m_currentSelectedObject = static_cast<unsigned int>(SELECTED_OBJECT_TYPE::NONE);
 
 	m_brushTool.init(this);
+	m_constraintTool.init(this);
 
 	cancelLinkPick();
 }
@@ -154,6 +155,29 @@ void SceneInteractionManager::completeLinkPick(entityid pickedId)
 		}
 		break;
 
+	case LinkPickField::CONSTRAINT_ATTACH_A:
+	case LinkPickField::CONSTRAINT_ATTACH_B:
+		if (host.hasComponent<ConstraintComponent>() && pickedId != hostId)
+		{
+			auto& cc = host.getComponent<ConstraintComponent>();
+			const bool isA = field == LinkPickField::CONSTRAINT_ATTACH_A;
+			std::string& target = isA ? cc.attachA : cc.attachB;
+			std::array<float, 3>& anchor = isA ? cc.anchorA : cc.anchorB;
+
+			// A two-point end picked as a whole entity is tied at its origin;
+			// "Re-pick on surface" moves it onto the surface. An end that was
+			// the world kept a WORLD point, which is meaningless on a body.
+			if (target.empty() || target != name)
+				anchor = { { 0.0f, 0.0f, 0.0f } };
+			target = name;
+		}
+		break;
+
+	case LinkPickField::CONSTRAINT_RECEIVER:
+		if (host.hasComponent<ConstraintComponent>())
+			LogicLinks::appendUniqueName(host.getComponent<ConstraintComponent>().receiver, name);
+		break;
+
 	default:
 		break;
 	}
@@ -165,6 +189,10 @@ void SceneInteractionManager::update(float dt)
     m_texturePainter.update(dt);
     if (!m_painter.isActive() && !m_texturePainter.active)
         m_brushTool.update(dt);
+
+	// Runs every tick (it finishes queued spawns even when inactive); it owns
+	// Shift+Click only while active or re-picking an anchor.
+	m_constraintTool.update(dt);
 
 	if (m_selectNewSpawnedEntity)
 	{
@@ -193,6 +221,11 @@ void SceneInteractionManager::update(float dt)
 			// Esc only cancels the pick; the host entity stays selected
 			cancelLinkPick();
 		}
+		else if (m_constraintTool.handleEscape())
+		{
+			// Esc consumed by the constraint tool (pending click, re-pick, or
+			// leaving the tool); selection survives
+		}
 		else if (m_brushTool.handleEscape())
 		{
 			// Esc consumed by the brush tool (cleared clip points or exited
@@ -210,7 +243,7 @@ void SceneInteractionManager::update(float dt)
 	}
 
 	static bool mouseClick = false;
-	if (!m_painter.isActive() && !m_brushTool.isActive() &&
+	if (!m_painter.isActive() && !m_brushTool.isActive() && (!m_constraintTool.wantsClicks() || isLinkPicking()) &&
 		InputManager::Get()->getMousePressOnce(0, &mouseClick) && InputManager::Get()->isKeyPressed(
 		KEYBOARD_KEY::KEY_LSHIFT))
 	{
@@ -780,6 +813,13 @@ void SceneInteractionManager::draw()
 	m_gizmoWasUsing = ImTransformControl::IsUsing();
 
 	m_brushTool.draw();
+	m_constraintTool.draw();
+
+	// Constraint gizmos (edit mode): the selected constraints and every one on
+	// a selected body, or all of them under F8 / View > Show constraints.
+	if (auto* wm = WorldManager::Get())
+		wm->constraintAuthoringSystem()->drawEditorGizmos(m_selectedEntities,
+			m_constraintTool.showAll || wm->gameplaySystem()->isShowEntityLinks());
 
 	if (m_painter.isActive())
 		m_painter.drawBrush();
@@ -897,11 +937,16 @@ void SceneInteractionManager::copyEntity()
 
 void SceneInteractionManager::pasteEntity()
 {
+	std::vector<entityid> pasted;
 	for (int i = 0; i < m_clipboardSize; i++)
 	{
 		std::string file = std::string(CLIPBOARD_ENTITY_FILENAME) + std::to_string(i);
-		WorldManager::Get()->spawnEntity(file, std::string(), true);
+		pasted.push_back(WorldManager::Get()->spawnEntity(file, std::string(), true));
 	}
+
+	// A plank pasted with its rope gets its own name, and the pasted rope
+	// follows it (applied once the spawn queue has run).
+	m_constraintTool.remapPasted(pasted);
 }
 
 void SceneInteractionManager::setTransformWidgetMode(TRANSFORM_WIDGET_MODE mode)

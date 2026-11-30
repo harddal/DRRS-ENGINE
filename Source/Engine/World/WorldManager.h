@@ -14,6 +14,7 @@
 #include "Engine/Types.h"
 #include "Game/GameplaySystem.h"
 #include "Game/Behavior/BehaviorSystem.h"
+#include "Game/ConstraintAuthoringSystem.h"
 
 #include "Engine/Renderer/RenderManager.h"
 
@@ -320,6 +321,8 @@ public:
 	ParticleSystem*   particleSystem()   { return &m_particleSystem; }
 	BehaviorSystem*   behaviorSystem()   { return &m_behaviorSystem; }
 	AnimationSystem*  animationSystem()  { return &m_animationSystem; }
+	RagdollSystem*    ragdollSystem()    { return &m_ragdollSystem; }
+	ConstraintAuthoringSystem* constraintAuthoringSystem() { return &m_constraintAuthoring; }
 	irr::f32 getParticleTime() { return m_particleTime; }
 
     static WorldManager* Get() { return s_Instance; }
@@ -359,6 +362,13 @@ private:
     PlayerSaveState m_pendingPlayerState;
     bool            m_hasPendingPlayerState = false;
 
+    // While importScene() reads scene.scn, deserializeEntity() records the id
+    // it gave each <entity> node, in file order (_entity_null_value for one
+    // that failed). constraints.sav names its props by that ordinal, because
+    // entity ids are not saved. See ConstraintManager::stage().
+    bool                  m_recordImportOrder = false;
+    std::vector<entityid> m_importOrder;
+
     std::array<bool, _entity_null_value> m_entityIDArray;
 
     CameraSystem m_cameraSystem;
@@ -375,6 +385,8 @@ private:
 	ParticleSystem m_particleSystem;
 	BehaviorSystem m_behaviorSystem;
 	AnimationSystem m_animationSystem;
+	RagdollSystem   m_ragdollSystem;   // not an anax system - see RagdollSystem.h
+	ConstraintAuthoringSystem m_constraintAuthoring; // editor-authored constraints (ConstraintComponent)
 
 	irr::f32 m_worldCurrent, m_worldLast, m_worldTime;
 	irr::f32 m_cameraCurrent, m_cameraLast, m_cameraTime;

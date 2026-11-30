@@ -117,6 +117,16 @@ void GameState::serializeComponent(anax::Entity& entity, cereal::XMLOutputArchiv
 		archive.finishNode();
 	}
 
+	// The recipe only — never the live handle or state (a game save carries
+	// those in constraints.sav).
+	if (entity.hasComponent<ConstraintComponent>())
+	{
+		archive.setNextName("constraint");
+		archive.startNode();
+		archive(entity.getComponent<ConstraintComponent>());
+		archive.finishNode();
+	}
+
 }
 
 void GameState::deserializeComponent(anax::Entity& entity, cereal::XMLInputArchive& archive,
@@ -193,6 +203,11 @@ void GameState::deserializeComponent(anax::Entity& entity, cereal::XMLInputArchi
 	load("behavior", [&]() {
 		entity.addComponent<BehaviorComponent>();
 		archive(entity.getComponent<BehaviorComponent>());
+	});
+
+	load("constraint", [&]() {
+		entity.addComponent<ConstraintComponent>();
+		archive(entity.getComponent<ConstraintComponent>());
 	});
 
 }

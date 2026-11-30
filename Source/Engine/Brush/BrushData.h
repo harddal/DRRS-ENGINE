@@ -51,6 +51,8 @@ enum BrushContentFlags : irr::u32
     CONTENT_FOG          = 1 << 7,  // overrides scene fog while the player is inside the volume
     CONTENT_HURT         = 1 << 8,  // damages the player continuously while inside the volume
     CONTENT_NOAIR        = 1 << 9,  // no breathable air: the player's air drains while their EYE is inside
+    CONTENT_REVERB       = 1 << 10, // reverb environment while the sound LISTENER (camera) is inside
+    CONTENT_RADIATION    = 1 << 11, // radiation exposure (screen effect, Geiger, damage) while the player is inside
 
     CONTENT_CLIP_MASK = CONTENT_CLIP_PLAYER | CONTENT_CLIP_MONSTER | CONTENT_CLIP_WEAPON,
 };
@@ -64,7 +66,8 @@ constexpr const char* TOOL_TEXTURE_PLAYER_CLIP = "content/texture/tool/playercli
 // BrushManager::serialize.  Files without the element load as version 0.
 // v1: contentFlags + receiver.  v2: owner (mover brushes).  v3: fog-zone params.
 // v4: per-face displacement (DispInfo).  v5: hurt-volume damage rate.
-constexpr uint32_t BRUSHES_XML_VERSION = 5;
+// v6: reverb-zone params.  v7: radiation-zone params.
+constexpr uint32_t BRUSHES_XML_VERSION = 7;
 
 // ---------------------------------------------------------------------------
 // Per-face displacement surface (Source/Hammer style).  Attached to a QUAD
@@ -187,6 +190,26 @@ struct Brush
     // runtime data — editing it never recompiles the brush geometry.
     float               hurtDamagePerSecond = 10.0f;
 
+    // CONTENT_REVERB: the reverb environment (content/sound/reverb/<preset>.rvb)
+    // the world bus takes on while the listener is inside.  Overlaps resolve by
+    // highest priority, then the smallest volume, so a room nested in a cave
+    // needs no priority.  Runtime data only -- never recompiles the geometry.
+    std::string         reverbPreset   = "small_wood_room";
+    float               reverbFade     = 0.75f;    // seconds to morph in (and out, on leaving)
+    int                 reverbPriority = 0;
+
+    // CONTENT_RADIATION: the brush-volume twin of radiation_source.asc.
+    // Intensity ramps from 0 at the brush surface to radiationIntensity at
+    // radiationFalloff units deep (0 = hard edge), shaped by radiationFalloffPower,
+    // and drives the radiation post pass, film grain and Geiger through the same
+    // max-accumulators the script uses.  Damage is dealt only above half
+    // intensity (the script's rule), at radiationDamagePerSecond * intensity.
+    // Overlapping zones take the max, they do not stack.  Runtime data only.
+    float               radiationIntensity       = 1.0f;
+    float               radiationFalloff         = 2.0f;   // world units
+    float               radiationFalloffPower    = 1.0f;   // 1 linear, 2+ sharper toward the core
+    float               radiationDamagePerSecond = 10.0f;  // at intensity 1
+
     // ---- derived (never serialized) ----
     std::vector<irr::core::vector3df> verts;    // welded shared vertex pool
     irr::core::aabbox3df bounds;
@@ -222,7 +245,14 @@ struct Brush
            cereal::make_nvp("fogColorR", fogColor.r),
            cereal::make_nvp("fogColorG", fogColor.g),
            cereal::make_nvp("fogColorB", fogColor.b),
-           CEREAL_NVP(hurtDamagePerSecond));
+           CEREAL_NVP(hurtDamagePerSecond),
+           CEREAL_NVP(reverbPreset),
+           CEREAL_NVP(reverbFade),
+           CEREAL_NVP(reverbPriority),
+           CEREAL_NVP(radiationIntensity),
+           CEREAL_NVP(radiationFalloff),
+           CEREAL_NVP(radiationFalloffPower),
+           CEREAL_NVP(radiationDamagePerSecond));
 
         // v4: displacement is authored per-face but serialized here (Brush has
         // the version).  Write one block per face: a flag, then power+offsets
@@ -266,6 +296,15 @@ struct Brush
                cereal::make_nvp("fogColorB", fogColor.b));
         if (version >= 5)
             ar(CEREAL_NVP(hurtDamagePerSecond));
+        if (version >= 6)
+            ar(CEREAL_NVP(reverbPreset),
+               CEREAL_NVP(reverbFade),
+               CEREAL_NVP(reverbPriority));
+        if (version >= 7)
+            ar(CEREAL_NVP(radiationIntensity),
+               CEREAL_NVP(radiationFalloff),
+               CEREAL_NVP(radiationFalloffPower),
+               CEREAL_NVP(radiationDamagePerSecond));
 
         // v4: one displacement block per face, mirroring save().  Pre-v4 files
         // have none, so every face stays flat (disp.power == 0).

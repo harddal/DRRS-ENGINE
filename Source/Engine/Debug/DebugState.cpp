@@ -35,6 +35,9 @@ void DebugState::updateUI(float dt)
 
 void DebugState::destroy()
 {
+	// Articulations must leave before destroyScene() below takes the scene.
+	WorldManager::Get()->ragdollSystem()->clear();
+
 	WorldManager::Get()->killAllEntities();
 	WorldManager::Get()->clearCVars();
 

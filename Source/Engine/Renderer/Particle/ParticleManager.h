@@ -3,6 +3,7 @@
 #include <string>
 #include <unordered_map>
 #include <cstdint>
+#include <functional>
 
 #include <irrlicht.h>
 
@@ -68,6 +69,23 @@ public:
     bool emitAlongLine(uint32_t handle, const irr::core::vector3df& start,
                        const irr::core::vector3df& end, float step,
                        float offset = 0.0f, size_t groupIndex = 0);
+
+    // Kill every live particle of 'handle', in every group, whose position
+    // 'shouldKill' accepts. Positions are handed over as WORLD coordinates,
+    // which only holds for a system spawned at the origin and never moved --
+    // spawnPersistent()'s contract. Killed particles leave on the next update().
+    // Returns how many were killed.
+    size_t killParticlesWhere(uint32_t handle,
+                              const std::function<bool(const irr::core::vector3df&)>& shouldKill);
+
+    // Hardware depth test on/off for every group's renderer in an instance.
+    // EFFECT-WIDE, like setScale(): the renderer is shared with the template
+    // and every clone. Off is only safe while usesSoftParticleShader() holds,
+    // because the soft fade against the prepass is then what occludes.
+    void setDepthTest(uint32_t handle, bool enabled);
+
+    // True when every group of 'handle' renders with the soft-particle shader.
+    bool usesSoftParticleShader(uint32_t handle) const;
 
     // Force-destroy a specific active instance before it naturally finishes.
     void destroy(uint32_t handle);

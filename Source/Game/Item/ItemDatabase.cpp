@@ -115,10 +115,10 @@ void ItemDatabase::Reload()
 
 		if (!def.script.empty())
 		{
-			def.scriptComponent.script = def.script;
+			def.scriptInstance.file = def.script;
 
 			if (WorldManager::Get() && WorldManager::Get()->scriptSystem())
-				WorldManager::Get()->scriptSystem()->compile(def.scriptComponent);
+				WorldManager::Get()->scriptSystem()->compile(def.scriptInstance);
 			else
 				spdlog::warn("ItemDatabase: script system not ready — '{}' has no usable onUse", def.id);
 		}

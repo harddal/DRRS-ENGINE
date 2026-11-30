@@ -64,6 +64,7 @@ static const BuilderComponentEntry k_builderComponents[] = {
     { "Nav Agent",             ENTITY_COMPONENT::NAVAGENT,            false },
     { "Water",                 ENTITY_COMPONENT::WATER,               false },
     { "Skybox",                ENTITY_COMPONENT::SKYBOX,              false },
+    { "Constraint",            ENTITY_COMPONENT::CONSTRAINT,          false },
 };
 static constexpr int k_builderComponentCount =
     static_cast<int>(sizeof(k_builderComponents) / sizeof(k_builderComponents[0]));

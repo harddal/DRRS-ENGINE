@@ -66,11 +66,11 @@ bool InventoryController::canUseItem(const std::string& id) const
 	// No definition, or no script: nothing can refuse the use. An item with no
 	// onUse at all is still "usable" — that is the right default for a key that
 	// a door script only ever tests with has().
-	if (!def.valid() || !def.scriptComponent.hasCanUseEventFunc)
+	if (!def.valid() || !def.scriptInstance.hook(ScriptHook::CanUse))
 		return true;
 
 	return ScriptManager::Get()->executeBool(
-		def.scriptComponent, def.scriptComponent.canUseEventFunc, 0, /*fallback=*/true);
+		def.scriptInstance, ScriptHook::CanUse, 0, /*fallback=*/true);
 }
 
 bool InventoryController::isUsable(const std::string& id) const
@@ -79,7 +79,7 @@ bool InventoryController::isUsable(const std::string& id) const
 
 	// No hook, no use. Consuming a keycard because someone clicked a button
 	// would be a way to destroy the key to the next door.
-	return def.valid() && def.scriptComponent.hasOnUseEventFunc;
+	return def.valid() && def.scriptInstance.hook(ScriptHook::Use) != nullptr;
 }
 
 bool InventoryController::useItem(const std::string& id)
@@ -93,7 +93,7 @@ bool InventoryController::useItem(const std::string& id)
 	const ItemDef& def = ItemDatabase::Get(id);
 
 	ScriptManager::Get()->execute(
-		def.scriptComponent, def.scriptComponent.onUseEventFunc, 0);
+		def.scriptInstance, ScriptHook::Use, 0);
 
 	m_inventory.remove(id, 1);
 
@@ -128,7 +128,7 @@ bool InventoryController::giveItem(const std::string& id, int count, const std::
 		while (consumed < count && canUseItem(id))
 		{
 			ScriptManager::Get()->execute(
-				def.scriptComponent, def.scriptComponent.onUseEventFunc, 0);
+				def.scriptInstance, ScriptHook::Use, 0);
 
 			++consumed;
 		}
@@ -142,10 +142,14 @@ bool InventoryController::giveItem(const std::string& id, int count, const std::
 	return m_inventory.add(id, count, data) > 0;
 }
 
-void InventoryController::update(bool otherUiWantsInput)
+void InventoryController::update(bool otherUiWantsInput, bool consoleOpen)
 {
+	// The keys are still POLLED while the console is up, only the result is
+	// dropped: getKeyPressOnce keeps its edge state in the static, and skipping
+	// the call would let a Tab still held when the console closes read as a
+	// fresh press.
 	static bool tabPressed = false;
-	if (InputManager::Get()->getKeyPressOnce(KEY_TAB, &tabPressed, true))
+	if (InputManager::Get()->getKeyPressOnce(KEY_TAB, &tabPressed, true) && !consoleOpen)
 	{
 		m_displayInventory = !m_displayInventory;
 
@@ -159,7 +163,7 @@ void InventoryController::update(bool otherUiWantsInput)
 	}
 
 	static bool skillPressed = false;
-	if (InputManager::Get()->getKeyPressOnce(KEY_K, &skillPressed, true))
+	if (InputManager::Get()->getKeyPressOnce(KEY_K, &skillPressed, true) && !consoleOpen)
 	{
 		m_skillPanel.toggle();
 
@@ -182,8 +186,15 @@ void InventoryController::update(bool otherUiWantsInput)
 	// These stay in the fixed-step update rather than moving to updateUI() with
 	// the drawing: InputManager::update() is called from inside the same fixed
 	// loop, so canProcessInput() has to be set before it, not after.
+	//
+	// The console is folded in here for the same reason. Engine sets the cursor
+	// flag on the frame it opens, but this line ran every tick after it and put
+	// the flag straight back to false, so the console never got a pointer. It
+	// also handed canProcessInput() back as true partway through each tick,
+	// re-arming game input (and mouse-look, on multi-substep frames) under the
+	// console's own consoleBlocking.
 	const bool anyPanelOpen =
-		m_displayInventory || m_skillPanel.isOpen() || otherUiWantsInput;
+		m_displayInventory || m_skillPanel.isOpen() || otherUiWantsInput || consoleOpen;
 
 	ImGui::GetIO().MouseDrawCursor = anyPanelOpen;
 	InputManager::Get()->canProcessInput(!anyPanelOpen);

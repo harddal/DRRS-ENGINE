@@ -670,6 +670,7 @@ void UnderwaterCallback::OnSetConstants(IMaterialRendererServices* services, s32
     services->setPixelShaderConstant("uAbsorb",        &absorb,      1);
     services->setPixelShaderConstant("uDistortion",    &distortion,  1);
     services->setPixelShaderConstant("uRipple",        &ripple,      1);
+    services->setPixelShaderConstant("uMinWaterDist",  &minDist,     1);
     services->setPixelShaderConstant("uTime",          &t,           1);
 }
 
@@ -959,31 +960,79 @@ void RenderManager::bindPerFrameTextures()
 //
 // `animMesh` is the node's IAnimatedMesh (null for non-animated nodes); the cast is
 // only valid when it reports EAMT_SKINNED.
-// The mesh a node is CURRENTLY rendering, WITHOUT re-posing it.
+// The mesh posed for THIS node.
 //
 // IAnimatedMesh::getMesh(frame) is not an accessor for a skinned mesh: it runs
-// animateMesh(frame) + skinMesh() (CSkinnedMesh.cpp:75), throwing away the pose
-// the node just rendered and replacing it with the raw clip pose at that frame.
-// A character driven by AnimationSystem is posed by the APPLICATION — blend
-// spaces, bone masks, additive layers, the supplied-pose hook of Irrlicht patch
-// #6 — and not by a single frame number, so re-animating it produces a visibly
-// DIFFERENT pose. Every manual pass that fetched its mesh this way drew the
-// character in a pose the body was never in, and left the mesh in that pose for
-// whatever ran next.
+// animateMesh(frame) + skinMesh() (CSkinnedMesh.cpp:75), i.e. the raw clip pose
+// at that frame. A character driven by AnimationSystem or RagdollSystem is posed
+// by the APPLICATION (Irrlicht patch #6, setExternalPose) and not by a frame
+// number, so re-animating it produces a pose the body was never in.
 //
-// Frame -1 returns the mesh untouched, which is what these passes want: the
-// node posed and skinned it during drawAll() already. Keyframe meshes (MD2,
-// B3D morph) are not application-posed and still need their frame number.
+// Frame -1 (return the mesh untouched) is not right either. getMesh(path)
+// caches, so every node that loaded the same file shares ONE CSkinnedMesh, and
+// after drawAll() its vertices hold whichever node skinned LAST. Every other
+// node drawn from it here was stamped in that pose at its own transform: a
+// ragdolled corpse put a standing, still-animating cultist into the prepass
+// (cutting a hole in decals, SSAO and soft particles) and into the shadow atlas.
+//
+// getPosedMesh() (Irrlicht patch #7) runs the node's own pose + skin path,
+// without advancing time — the same thing render() does before drawing. It
+// costs one software skin per skinned node per pass.
 static irr::scene::IMesh* posedMeshForNode(irr::scene::IAnimatedMeshSceneNode* node)
 {
-    if (!node)
+    if (!node || !node->getMesh())
         return nullptr;
-    irr::scene::IAnimatedMesh* animMesh = node->getMesh();
-    if (!animMesh)
-        return nullptr;
-    if (animMesh->getMeshType() == irr::scene::EAMT_SKINNED)
-        return animMesh->getMesh(-1);
-    return animMesh->getMesh(static_cast<irr::s32>(node->getFrameNr()));
+    return node->getPosedMesh();
+}
+
+// True when the node's world-space box lies entirely outside one plane of the
+// ACTIVE camera's frustum, so the manual passes below can skip it — and, for a
+// skinned node, skip the software skin posedMeshForNode() would otherwise pay.
+//
+// Not ISceneManager::isCulled(): the default EAC_BOX tests against the
+// frustum's own AABB, which for a long perspective frustum spans most of the
+// level and culls almost nothing. This is the EAC_FRUSTUM_BOX plane test on
+// the world box instead. EAC_OFF is still honoured.
+//
+// A skinned node's box is trustworthy here even though the mesh is shared:
+// OnAnimate() and render() both copy it from the mesh right after the node's
+// OWN skinMesh(), which ends with updateBoundingBox().
+//
+// Mesh nodes ONLY - the only kind these passes draw. Not every node has a box
+// to read: the traversal starts at the root, which is the CSceneManager itself,
+// and its getBoundingBox() returns a reference through a null pointer.
+static bool outsideActiveFrustum(irr::scene::ISceneManager* smgr, const irr::scene::ISceneNode* node)
+{
+    const irr::scene::ESCENE_NODE_TYPE type = node->getType();
+    if (type != irr::scene::ESNT_MESH && type != irr::scene::ESNT_OCTREE &&
+        type != irr::scene::ESNT_ANIMATED_MESH)
+        return false;
+
+    if (node->getAutomaticCulling() == irr::scene::EAC_OFF)
+        return false;
+
+    const irr::scene::ICameraSceneNode* cam = smgr->getActiveCamera();
+    if (!cam)
+        return false;
+
+    irr::core::aabbox3df box = node->getBoundingBox();
+    node->getAbsoluteTransformation().transformBoxEx(box);
+
+    irr::core::vector3df corners[8];
+    box.getEdges(corners);
+
+    // Irrlicht's frustum planes face OUTWARD: in front of any one plane with
+    // all eight corners means wholly outside.
+    const irr::scene::SViewFrustum* frustum = cam->getViewFrustum();
+    for (int p = 0; p < irr::scene::SViewFrustum::VF_PLANE_COUNT; ++p)
+    {
+        bool allOutside = true;
+        for (int c = 0; c < 8 && allOutside; ++c)
+            allOutside = frustum->planes[p].classifyPointRelation(corners[c]) == irr::core::ISREL3D_FRONT;
+        if (allOutside)
+            return true;
+    }
+    return false;
 }
 
 static irr::core::matrix4 bufferWorldTransform(const irr::core::matrix4& absolute,
@@ -1031,6 +1080,12 @@ void RenderManager::drawSceneDepth()
             nodeStack.push_back(child);
 
         if (node->isDebugObject())
+            continue;
+
+        // The shadow camera is the active one here (drawShadowPass sets it and
+        // calls render(), which rebuilds its frustum), so this is a cull
+        // against the light's cone.
+        if (outsideActiveFrustum(m_sceneManager, node))
             continue;
 
         irr::scene::IMesh*         mesh     = nullptr;
@@ -1374,7 +1429,8 @@ void RenderManager::drawPrePass()
     // Walk the scene graph and draw every opaque mesh buffer with the prepass
     // material — same traversal as drawTransparentPass with the opposite
     // filter. Runs after drawAll(), so camera transforms and animation poses
-    // are current, and hidden node lists (viewmodel/debug/LDR) are skipped via
+    // are current (each skinned node is re-skinned by posedMeshForNode — the
+    // mesh itself is shared), and hidden node lists (viewmodel/debug/LDR) are skipped via
     // isVisible(). Sky, billboards, and particles never enter this pass.
     std::vector<irr::scene::ISceneNode*> nodeStack;
     nodeStack.push_back(m_sceneManager->getRootSceneNode());
@@ -1393,6 +1449,12 @@ void RenderManager::drawPrePass()
         if (node->isDebugObject())
             continue;
 
+        // Everything the prepass feeds (decals, SSAO, soft particles) is
+        // screen-space, so off-screen geometry contributes nothing - and a
+        // skinned node skipped here is a software skin not paid.
+        if (outsideActiveFrustum(m_sceneManager, node))
+            continue;
+
         irr::scene::IMesh*         mesh     = nullptr;
         irr::scene::IAnimatedMesh* animMesh = nullptr;
         irr::scene::ESCENE_NODE_TYPE ntype = node->getType();
@@ -1407,6 +1469,10 @@ void RenderManager::drawPrePass()
         }
         if (!mesh)
             continue;
+
+        // Which decals may paint this node (DecalManager.h, SURFACE OWNERSHIP).
+        const float receiver = m_decalManager
+            ? static_cast<float>(m_decalManager->receiverId(node)) : 0.0f;
 
         const irr::core::matrix4& absolute = node->getAbsoluteTransformation();
         for (irr::u32 b = 0; b < mesh->getMeshBufferCount(); ++b)
@@ -1437,6 +1503,7 @@ void RenderManager::drawPrePass()
             // layer, not just the pointer, so the cut-out samples with the source
             // material's own wrap and filter state.
             pm.MaterialTypeParam = alphaRef;
+            pm.MaterialTypeParam2 = receiver;
             if (alphaRef > 0.0f)
                 pm.TextureLayer[0] = src.TextureLayer[0];
             m_driver->setMaterial(pm);
@@ -1496,6 +1563,9 @@ void RenderManager::drawPrePassViewmodels()
             // layer, not just the pointer, so the cut-out samples with the source
             // material's own wrap and filter state.
             pm.MaterialTypeParam = alphaRef;
+            // No decal ever belongs to a viewmodel; a world decal behind the
+            // gun must not paint it.
+            pm.MaterialTypeParam2 = static_cast<float>(DecalManager::RECEIVER_UNOWNED);
             if (alphaRef > 0.0f)
                 pm.TextureLayer[0] = src.TextureLayer[0];
             m_driver->setMaterial(pm);
@@ -3008,14 +3078,17 @@ void RenderManager::draw(f32 dt)
             m_decalManager->render();
     }
 
-    // Sorted transparent pass — water, particles, crystal props (now phong_perpixel_transparent).
-    if (m_transparentEnabled)
-        drawTransparentPass();
-
     // Blit world geometry depth from the scene RTT into the backbuffer NOW,
     // before clearZBuffer() wipes it for the viewmodel pass.  The post-process
     // chain runs with depth-test and depth-write disabled, so this depth survives
-    // untouched until the LDR effect nodes render after post-processing.
+    // untouched until the debug and LDR effect nodes render after post-processing.
+    //
+    // It MUST run before drawTransparentPass(): water is the one member of that
+    // pass that depth-writes (to resolve its own box faces), and blitting after
+    // it made the water surface an opaque occluder for everything composited
+    // later — tool/zone brush overlays and SPARK particles on the far side of
+    // the surface from the camera vanished. Nothing else in the transparent
+    // pass writes depth, so this snapshot is the opaque world only.
     if (GLExt::BindFramebuffer && GLExt::BlitFramebuffer && m_sceneFBOId > 0)
     {
         auto sz = m_sceneRTT->getSize();
@@ -3024,9 +3097,14 @@ void RenderManager::draw(f32 dt)
         GLExt::BlitFramebuffer(0, 0, (GLint)sz.Width, (GLint)sz.Height,
                                0, 0, (GLint)sz.Width, (GLint)sz.Height,
                                GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-        // Restore scene RTT as the active FBO — clearZBuffer() and viewmodel pass still write to it.
+        // Restore scene RTT as the active FBO — the transparent pass (including
+        // captureRefraction()'s read), clearZBuffer() and the viewmodel pass all use it.
         GLExt::BindFramebuffer(GL_FRAMEBUFFER, (GLuint)m_sceneFBOId);
     }
+
+    // Sorted transparent pass — water, particles, crystal props (now phong_perpixel_transparent).
+    if (m_transparentEnabled)
+        drawTransparentPass();
 
     // Clear depth so viewmodels render on top of all world geometry,
     // then draw each visible viewmodel with normal depth test + write
@@ -3981,6 +4059,12 @@ ISceneNode *RenderManager::getNodeFromRay(const line3d<f32>& ray, vector3df& out
     triangle3df triangle;
     return m_sceneManager->getSceneCollisionManager()->getSceneNodeAndCollisionPointFromRay(
         ray, outHit, triangle, 0, nullptr, true);
+}
+
+ISceneNode *RenderManager::getNodeFromRay(const line3d<f32>& ray, vector3df& outHit, triangle3df& outTriangle)
+{
+    return m_sceneManager->getSceneCollisionManager()->getSceneNodeAndCollisionPointFromRay(
+        ray, outHit, outTriangle, 0, nullptr, true);
 }
 
 vector3df RenderManager::getPoint3DFromRay(const line3d<f32>& ray)

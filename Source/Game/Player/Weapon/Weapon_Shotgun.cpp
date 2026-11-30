@@ -667,6 +667,10 @@ void Weapon_Shotgun::fire()
 	// Aggregate pellet results so a blast produces ONE feedback event, not eight
 	HIT_RESULT bestResult = HIT_RESULT::NONE;
 
+	// ...and ONE hit as far as gibbing goes: the pellets' combined damage is the
+	// burst GoreManager judges, so a point-blank blast gibs. See DamageVolley.
+	DamageVolley volley;
+
 	for (int i = 0; i < m_pelletCount; i++)
 	{
 		float rx = ((rand() / (float)RAND_MAX) * 2.0f - 1.0f) * spreadRad;

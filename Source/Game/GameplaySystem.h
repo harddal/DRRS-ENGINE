@@ -3,6 +3,8 @@
 #include <unordered_set>
 
 #include <SColor.h>
+#include <aabbox3d.h>
+#include <string>
 #include <vector>
 
 namespace irr { namespace scene { class ISceneNode; } }
@@ -29,6 +31,13 @@ public:
 	// entity's bounding-box centre, which reads as a canned effect.
 	HIT_RESULT damageEntity(entityid id, unsigned int damage, DAMAGE_TYPE type = DAMAGE_TYPE::DEFAULT,
 	                        const DamageContext& ctx = DamageContext());
+
+	// Volley scope: every damageEntity() call between beginVolley() and
+	// endVolley() counts as ONE hit for gibbing (DamageReceiverComponent's
+	// burst). Use the DamageVolley RAII helper below rather than calling these
+	// directly. Nests; only the outermost scope opens a new burst.
+	static void beginVolley();
+	static void endVolley();
 	void healEntity(entityid id, unsigned int heal);
 	void setInvulnerable(entityid id, bool set = true);
 	void setBuddha(entityid id, bool set = true);
@@ -49,6 +58,11 @@ public:
 
 	void interact(entityid receiver);
 
+	// Fire a CSV entity-name list (LogicComponent::receiver convention) as if
+	// 'source' had been activated: every match gets a logic signal, and
+	// 'source' itself is never re-entered. Used for a constraint's OnBreak.
+	void fireReceivers(entityid source, const std::string& csv);
+
 	void setShowEntityLinks(bool show) { m_showEntityLinks = show; }
 	bool isShowEntityLinks() const { return m_showEntityLinks; }
 
@@ -65,6 +79,24 @@ private:
 
 	std::vector<std::pair<irr::core::vector3df, irr::core::vector3df>> m_waterZones;
 	std::vector<const irr::scene::ISceneNode*> m_waterNodes;
+
+	// Reverb: CONTENT_REVERB brushes, resolved at the listener each game tick.
+	float m_reverbExitFade = 0.75f;    // fade of the reverb volume last stood in
+
+	void updateReverbZones(const irr::core::vector3df& listener, bool haveListener);
+
+	// Radiation: CONTENT_RADIATION brushes, resolved in updateBrushVolumes().
+	// The Geiger voice is refcounted and shared with radiation_source.asc, so
+	// this system holds exactly one reference, only while the player is
+	// exposed, tagged with the Geiger session it was taken in.
+	bool         m_radiationGeigerHeld    = false;
+	unsigned int m_radiationGeigerSession = 0;
+	float        m_radiationDamageAccum   = 0.0f;  // sub-point damage carried between frames
+
+	// Feeds this frame's brush exposure (max over zones, 0 = none) to the
+	// radiation post pass, film grain and Geiger, taking or dropping the Geiger
+	// reference on the edges.
+	void applyRadiationExposure(float intensity);
 
 	void propagateLogicSignal(anax::Entity& entity, std::unordered_set<entityid>& visited);
 
@@ -102,4 +134,24 @@ private:
 	// RenderManager::updatePerFrameUBO, not resolved here.)
 	void updateBrushVolumes();
 
+};
+
+// Groups the hits of one trigger pull - a shotgun's pellets - into a single
+// burst, so their combined damage decides whether the target gibs. Without it
+// each pellet is its own small hit and a point-blank blast could never gib.
+//
+//   {
+//       DamageVolley volley;
+//       for (each pellet) damageEntity(...);
+//   }
+//
+// Leave single-hit weapons alone: outside a volley, every call is its own hit,
+// which is exactly what stops a high-rate weapon from stacking into a gib.
+struct DamageVolley
+{
+	DamageVolley()  { GameplaySystem::beginVolley(); }
+	~DamageVolley() { GameplaySystem::endVolley(); }
+
+	DamageVolley(const DamageVolley&) = delete;
+	DamageVolley& operator=(const DamageVolley&) = delete;
 };

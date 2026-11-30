@@ -679,7 +679,8 @@ void WeaponEffects::explosionAt(const irr::core::vector3df& pos,
 				pos - irr::core::vector3df(0.0f, 2.5f, 0.0f),
 				true);
 			if (ground.hit)
-				RenderManager::Get()->decals()->spawn(ground.point, ground.normal, scorchSize, scorchTexture);
+				RenderManager::Get()->decals()->spawn(ground.point, ground.normal, scorchSize, scorchTexture,
+					60.0f, DECAL_GENERIC, ground.node);
 		}
 	}
 

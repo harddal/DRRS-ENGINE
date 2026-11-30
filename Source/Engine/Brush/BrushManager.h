@@ -167,6 +167,17 @@ public:
     // PropManager::getPropFromNode, before entity-ID resolution).
     BrushChunk* getChunkFromNode(irr::scene::ISceneNode* node);
 
+    // Visit every live chunk render node. DecalManager rebuilds its static-world
+    // receiver set from this once per frame (getChunkFromNode is a linear scan,
+    // far too slow to call per node per frame).
+    template <typename Fn>
+    void forEachChunkNode(Fn&& fn) const
+    {
+        for (const auto& pair : m_chunks)
+            if (pair.second.node)
+                fn(pair.second.node);
+    }
+
     BrushChunk* getChunkByKey(irr::s64 key);
 
     // -----------------------------------------------------------------------

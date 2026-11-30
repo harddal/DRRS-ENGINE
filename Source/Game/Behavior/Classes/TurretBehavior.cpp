@@ -300,7 +300,7 @@ void TurretBehavior::fire(const vector3df& muzzlePos, const vector3df& dir)
                     // Bullet hole — screen-space decal along the surface normal
                     RenderManager::Get()->decals()->spawn(
                         result.point, result.normal, 0.2f,
-                        "content/texture/fx/bullet_hole.png");
+                        "content/texture/fx/bullet_hole.png", 60.0f, DECAL_GENERIC, result.node);
                 }
             }
         }
@@ -312,7 +312,7 @@ void TurretBehavior::fire(const vector3df& muzzlePos, const vector3df& dir)
                 m_entityScale);
             RenderManager::Get()->decals()->spawn(
                 result.point, result.normal, 0.2f,
-                "content/texture/fx/bullet_hole.png");
+                "content/texture/fx/bullet_hole.png", 60.0f, DECAL_GENERIC, result.node);
         }
     }
 

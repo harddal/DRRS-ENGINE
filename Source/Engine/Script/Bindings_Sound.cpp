@@ -40,6 +40,12 @@ static int AS_Play2D(std::string file, float volume, bool loop)
 	return (int)SoundManager::Get()->sound()->play2D(file.c_str(), loop, 0, volume).handle();
 }
 
+// Dry: bypasses the world reverb. For scripted music, stingers and UI cues.
+static int AS_PlayInterface2D(std::string file, float volume, bool loop)
+{
+	return (int)SoundManager::Get()->sound()->playInterface2D(file.c_str(), loop, volume).handle();
+}
+
 static int AS_Play3D(irr::core::vector3df pos, std::string file, float volume, bool loop)
 {
 	return (int)SoundManager::Get()->sound()->play3D(file.c_str(), pos, loop, false, true, 0, volume).handle();
@@ -65,6 +71,12 @@ static void AS_ContributeGeigerStrength(float s)
     GeigerEffect::Get()->setStrength(s_geigerAccum);
 }
 
+void ScriptBindings::ContributeGeigerStrength(float s)
+{
+#undef max
+    AS_ContributeGeigerStrength(std::max(s, GeigerEffect::Get()->strength));
+}
+
 void ScriptBindings::ResetSoundAccumulators()
 {
     s_geigerAccum = 0.0f;
@@ -85,6 +97,7 @@ void ScriptBindings::RegisterSound(asIScriptEngine* engine)
 		engine->RegisterGlobalFunction("void playIndex(int entityId, int index)", asFUNCTION(AS_PlayEntitySoundByIndex), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void playAt(vector3d position, string sound)", asFUNCTION(AS_PlaySoundAtPosition), asCALL_CDECL);
 		engine->RegisterGlobalFunction("int play2d(string file, float volume = 1.0f, bool loop = false)", asFUNCTION(AS_Play2D), asCALL_CDECL);
+		engine->RegisterGlobalFunction("int play2dInterface(string file, float volume = 1.0f, bool loop = false)", asFUNCTION(AS_PlayInterface2D), asCALL_CDECL);
 		engine->RegisterGlobalFunction("int play3d(vector3d position, string file, float volume = 1.0f, bool loop = false)", asFUNCTION(AS_Play3D), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void stop(int handle)", asFUNCTION(AS_StopSound), asCALL_CDECL);
 

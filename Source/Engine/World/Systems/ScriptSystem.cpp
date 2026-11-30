@@ -1,7 +1,9 @@
 #include "ScriptSystem.h"
 
 #include <cassert>
+#include <chrono>
 #include <string>
+#include <unordered_set>
 
 #include "Engine/Script/Bindings.h"
 
@@ -23,33 +25,95 @@ using namespace anax;
 
 ScriptSystem::ScriptSystem()
 {
-	m_id_generator = 0L;
 }
 ScriptSystem::~ScriptSystem()
 {
 
 }
 
+void ScriptSystem::watchFile(const std::string& path)
+{
+	if (!SCRIPT_EDIT_CONTINUE_SUPPORT || path.empty())
+		return;
+
+	// emplace, not assign: if the file changed since the last poll, overwriting the
+	// stored time here would hide that change from every other instance using it.
+	boost::system::error_code ec;
+	if (boost::filesystem::exists(path, ec))
+	{
+		const std::time_t t = boost::filesystem::last_write_time(path, ec);
+		if (!ec)
+			m_scriptModTimes.emplace(path, t);
+	}
+}
+
+int ScriptSystem::compileInstance(ScriptInstance& script)
+{
+	if (!ScriptManager::Get() || script.file.empty())
+		return -1;
+
+	const auto t0 = std::chrono::steady_clock::now();
+	const int r = ScriptManager::Get()->compile(script);
+	m_compileMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	++m_compileCount;
+
+	watchFile(script.file);
+	return r;
+}
+
+void ScriptSystem::logCompileStats(const std::string& context)
+{
+	if (m_compileCount > 0)
+		spdlog::info("Scripts: compiled {} instance(s) in {:.1f} ms ({})", m_compileCount, m_compileMs, context);
+
+	m_compileMs    = 0.0;
+	m_compileCount = 0;
+}
+
+void ScriptSystem::teardownInstance(ScriptInstance& script, int entid)
+{
+	if (!ScriptManager::Get())
+		return;
+
+	if (script.initialized && script.hook(ScriptHook::Destroy))
+		ScriptManager::Get()->execute(script, ScriptHook::Destroy, entid);
+
+	// Keep the tweaked values in case the instance is ever recompiled (re-added
+	// entity); the editor clears them itself when the file changes.
+	script.captureExposed();
+	ScriptManager::Get()->discard(script);
+	script.initialized = false;
+}
+
 void ScriptSystem::onEntityAdded(Entity& entity)
 {
+	if (!ScriptManager::Get())
+		return;
+
 	auto& scriptComponent = entity.getComponent<ScriptComponent>();
-	if (scriptComponent.script.empty()) return;
 
-	// TODO: *** CRITICAL: Need proper unique module implementation, non-unique modules WILL cause a crash
-	scriptComponent.module = "mod" + std::to_string(m_id_generator++); // <- This is unacceptable, but it works for now
-
-	ScriptManager::Get()->compile(scriptComponent);
-
-	if (SCRIPT_EDIT_CONTINUE_SUPPORT)
+	for (auto& s : scriptComponent.scripts)
 	{
-		if (boost::filesystem::exists(scriptComponent.script))
-			m_scriptModTimes[scriptComponent.script] = boost::filesystem::last_write_time(scriptComponent.script);
+		// An instance the editor already compiled keeps its module.
+		if (s.file.empty() || !s.module.empty()) continue;
+
+		compileInstance(s);
 	}
 }
 
 void ScriptSystem::onEntityRemoved(Entity& entity)
 {
-	ScriptManager::Get()->removeModule(entity.getComponent<ScriptComponent>().module);
+	// ScriptManager is declared before WorldManager in Engine, so it outlives the
+	// world -- but do not rely on member order for a teardown path.
+	if (!ScriptManager::Get())
+		return;
+
+	auto& scriptComponent = entity.getComponent<ScriptComponent>();
+	const int id = static_cast<int>(entity.getComponent<DescriptorComponent>().id);
+
+	// Teardown mirrors setup: reverse list order.
+	for (size_t i = scriptComponent.scripts.size(); i-- > 0; )
+		teardownInstance(scriptComponent.scripts[i], id);
 }
 
 void ScriptSystem::update()
@@ -57,119 +121,106 @@ void ScriptSystem::update()
 	ScriptBindings::ResetRenderAccumulators();
 	ScriptBindings::ResetSoundAccumulators();
 
+	auto* sm = ScriptManager::Get();
+	if (!sm)
+		return;
+
 	auto& entities = getEntities();
 
 	for (auto& entity : entities)
 	{
-
 		auto& descriptorComponent = entity.getComponent<DescriptorComponent>();
 		auto& scriptComponent = entity.getComponent<ScriptComponent>();
+		const int id = static_cast<int>(descriptorComponent.id);
 
-		if (scriptComponent.active && scriptComponent.initialized) {
+		// By index: a hook cannot add or remove instances, but the reference into
+		// the vector is re-taken after every call anyway.
+		for (size_t i = 0; i < scriptComponent.scripts.size(); ++i)
+		{
+			// Not built (no file, or a compile error) -> nothing to run. It stays
+			// uninitialised so a hot reload that fixes it gets its init().
+			if (!scriptComponent.scripts[i].enabled || !scriptComponent.scripts[i].built)
+				continue;
 
-			if (scriptComponent.hasUpdate) {
-				ScriptManager::Get()->execute(
-					scriptComponent, scriptComponent.updateFunc, descriptorComponent.id);
+			if (!scriptComponent.scripts[i].initialized)
+			{
+				// Init this frame, update from the next -- per instance.
+				sm->execute(scriptComponent.scripts[i], ScriptHook::Init, id);
+				if (i < scriptComponent.scripts.size())
+					scriptComponent.scripts[i].initialized = true;
+				continue;
 			}
 
-			continue;
-		}
-
-		if (!scriptComponent.initialized) {
-			if (scriptComponent.hasInit) {
-				ScriptManager::Get()->execute(
-					scriptComponent, scriptComponent.initFunc, descriptorComponent.id);
-			}
-
-			scriptComponent.initialized = true;
-			scriptComponent.active = true;
+			sm->execute(scriptComponent.scripts[i], ScriptHook::Update, id);
 		}
 	}
 }
 
 void ScriptSystem::updateHotReloadWatch()
 {
-	auto& entities = getEntities();
+	if (!SCRIPT_EDIT_CONTINUE_SUPPORT || !ScriptManager::Get())
+		return;
 
 	// Poll for script file changes every 500ms
-	bool shouldPoll = false;
-	if (SCRIPT_EDIT_CONTINUE_SUPPORT)
+	double now = static_cast<double>(Engine::Get()->getCurrentTime());
+	if (now < m_nextPollTime)
+		return;
+	m_nextPollTime = now + 500.0;
+
+	// Stat each distinct path once. The change is then applied to EVERY instance
+	// using that file -- the old per-entity check updated the stored time on the
+	// first entity and so never reloaded the rest.
+	std::unordered_set<std::string> changed;
+	for (auto& entry : m_scriptModTimes)
 	{
-		double now = static_cast<double>(Engine::Get()->getCurrentTime());
-		if (now >= m_nextPollTime)
-		{
-			m_nextPollTime = now + 500.0;
-			shouldPoll = true;
-		}
+		boost::system::error_code ec;
+		if (!boost::filesystem::exists(entry.first, ec))
+			continue;
+
+		const std::time_t modTime = boost::filesystem::last_write_time(entry.first, ec);
+		if (ec || modTime == entry.second)
+			continue;
+
+		entry.second = modTime;
+		changed.insert(entry.first);
 	}
 
-	for (auto& entity : entities) {
+	if (changed.empty())
+		return;
 
-		auto& descriptorComponent = entity.getComponent<DescriptorComponent>();
+	int reloaded = 0;
+	for (auto& entity : getEntities())
+	{
 		auto& scriptComponent = entity.getComponent<ScriptComponent>();
 
-		if (SCRIPT_EDIT_CONTINUE_SUPPORT && shouldPoll && !scriptComponent.script.empty())
+		for (auto& s : scriptComponent.scripts)
 		{
-			const std::string& scriptPath = scriptComponent.script;
-			auto it = m_scriptModTimes.find(scriptPath);
-			bool fileExists = boost::filesystem::exists(scriptPath);
+			if (!changed.count(s.file)) continue;
 
-			if (it != m_scriptModTimes.end() && fileExists)
-			{
-				std::time_t modTime = boost::filesystem::last_write_time(scriptPath);
-				if (it->second != modTime)
-				{
-					it->second = modTime;
+			// Exposed values come back by name, so editor tweaks survive the reload.
+			s.captureExposed();
+			ScriptManager::Get()->discard(s);
+			ScriptManager::Get()->compile(s);
 
-					// Null out cached function pointers — do NOT Release(), the module owns them
-					// and removeModule below will free them.
-					auto clear = [](asIScriptFunction*& f) { f = nullptr; };
-					clear(scriptComponent.initFunc);
-					clear(scriptComponent.updateFunc);
-					clear(scriptComponent.destroyFunc);
-					clear(scriptComponent.onPlayerInteractionFunc);
-					clear(scriptComponent.onKillEventFunc);
-					clear(scriptComponent.onUseEventFunc);
-					clear(scriptComponent.canUseEventFunc);
-					clear(scriptComponent.onLogicEventActivate);
-					clear(scriptComponent.onPlayerCollideFunc);
-					clear(scriptComponent.npcUpdateFunc);
+			if (SCRIPT_EDIT_CONTINUE_REINIT)
+				s.initialized = false;
 
-					// Reset has* flags so removed functions don't leave stale true values
-					scriptComponent.hasInit = scriptComponent.hasUpdate = scriptComponent.hasDestroy = false;
-					scriptComponent.hasOnInteraction = scriptComponent.hasOnKillEventFunc = false;
-					scriptComponent.hasOnUseEventFunc = scriptComponent.hasOnLogicEventActivate = false;
-					scriptComponent.hasCanUseEventFunc = false;
-					scriptComponent.hasOnPlayerCollide = scriptComponent.hasNpcUpdate = false;
-
-					ScriptManager::Get()->removeModule(scriptComponent.module);
-					ScriptManager::Get()->compile(scriptComponent);
-
-					if (SCRIPT_EDIT_CONTINUE_REINIT && scriptComponent.hasInit)
-					{
-						ScriptManager::Get()->execute(
-							scriptComponent, scriptComponent.initFunc, descriptorComponent.id);
-					}
-
-					spdlog::info("Hot-reloaded script: {}", scriptComponent.script);
-				}
-			}
+			++reloaded;
 		}
 	}
+
+	for (const auto& file : changed)
+		spdlog::info("Hot-reloaded script: {}", file);
+	spdlog::info("Hot reload: {} script instance(s) recompiled", reloaded);
 }
 
-void ScriptSystem::compile(ScriptComponent &script)
+void ScriptSystem::compile(ScriptInstance &script)
 {
-	// TODO: Need proper unique module implementation and checking if a module already exists
-	script.module = Utility::FilenameFromPath(_asset_asc(script.script));
+	// Items: one module per item file, named after it. Never collides with the
+	// "ent_mod_<n>" entity modules unless someone names a script ent_mod_3.asc.
+	script.module = Utility::FilenameFromPath(_asset_asc(script.file));
 
 	ScriptManager::Get()->compile(script);
-}
-
-void ScriptSystem::execute(ScriptComponent &script, unsigned int id)
-{
-	ScriptManager::Get()->execute(
-		script, script.onUseEventFunc, id);
 }
 
 //void ScriptSystem::exportScript(const std::string& path, const std::string& module)

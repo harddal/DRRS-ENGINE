@@ -1206,6 +1206,7 @@ void PlayerControllerTPS::update(float dt)
 	physx::PxFilterData filterData;
 	filterData.word0 = RHG_STATIC | RHG_DYNAMIC | RHG_CLIP_PLAYER;
 	physx::PxControllerFilters filters(&filterData);
+	filters.mFilterCallback = CharacterInteraction::moveFilter(); // walk through small debris
 
 	if (m_noclip)
 	{
@@ -1245,6 +1246,7 @@ void PlayerControllerTPS::update(float dt)
 		m_velocity.set(0.0f, 0.0f, 0.0f);
 		m_grounded  = false;
 		m_smoothedY = groundedFootY(cct.controller);
+		CharacterInteraction::reset(m_physicsBody);
 	}
 	else
 	{
@@ -1253,8 +1255,13 @@ void PlayerControllerTPS::update(float dt)
 			m_velocity.Y * seconds,
 			m_velocity.Z * seconds);
 
+		// Own motion in, ride delta (a floating prop underfoot) added on top.
+		cct.displacement += CharacterInteraction::beforeMove(m_physicsBody, *cct.controller, cct.displacement, seconds);
+
 		const physx::PxControllerCollisionFlags flags =
 			cct.controller->move(cct.displacement, 0.001f, seconds, filters);
+
+		CharacterInteraction::afterMove(m_physicsBody, *cct.controller, m_swimming);
 
 		// Same three-frame debounce the first-person controller uses: a single
 		// flickering collision flag would otherwise strobe the ground state, and

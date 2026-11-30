@@ -385,6 +385,9 @@ void EditorInterface::draw_menubar_main()
 
 			ImGui::MenuItem("Viewport", nullptr, &m_windowData.draw_window_viewport);
 
+			ImGui::MenuItem("Show constraints", nullptr, &g_sceneInteractor.getConstraintTool().showAll);
+			ImGui::SetItemTooltip("Draw every constraint's gizmo, not only the selected ones\n(F8 link view also shows them all).");
+
 			ImGui::Separator();
 
 			// Escape hatch for a mangled config/imgui.ini, and the only way back if the
@@ -493,6 +496,26 @@ void EditorInterface::draw_menubar_main()
 			ImGui::Separator();
 
 			if (ImGui::MenuItem("Brush Editor", "")) { m_windowData.draw_window_brush_editor = true; }
+
+			{
+				auto& tool = g_sceneInteractor.getConstraintTool();
+				bool on = tool.isActive();
+				if (ImGui::MenuItem("Constraint Tool", "SHIFT+C", &on))
+					tool.setActive(on);
+				ImGui::SetItemTooltip("Place physics constraints the way the tool gun does:\nShift+Click two surfaces.");
+			}
+			if (ImGui::MenuItem("Check Constraints", ""))
+				runConstraintCheck(true);
+			ImGui::SetItemTooltip("List every constraint problem in the scene: missing or ambiguous names,\nboth ends world, overlapping colliding bodies, ...");
+			if (ImGui::BeginMenu("Chain Bodies"))
+			{
+				ImGui::TextDisabled("Select the bodies in order first");
+				for (int type : { CT_ROPE, CT_BALLSOCKET, CT_WELD, CT_AXIS, CT_ELASTIC })
+					if (ImGui::MenuItem(constraintTypeName(type)))
+						chainSelectedBodies(type);
+				ImGui::EndMenu();
+			}
+			ImGui::SetItemTooltip("N selected bodies -> N-1 constraints between neighbours (a rope bridge, a chain).");
 
 			if (ImGui::MenuItem("Script Editor", ""))
 			{

@@ -54,3 +54,31 @@ void drawScriptEditorPopups();
 // comma-separated entity-name list (red = unresolved, yellow = duplicate).
 // Shared by the component panels and the brush editor's trigger section.
 void s_drawNameListChips(std::string& csv, const char* idLabel);
+
+// Defined in EditorInterface_Constraints.cpp (physx_constraints_editor_plan.md).
+namespace anax { class Entity; }
+
+// "Constraints" section under a physics body's components: every constraint
+// entity naming it, with its type, the other end and [Sel].
+void drawConstraintsOnBody(anax::Entity& body);
+
+// Top-level constraint windows: the Constraint Tool panel, Tools > Check
+// Constraints, the rename-references prompt. Called once per frame.
+void drawConstraintWindows();
+
+// Tools > Check Constraints. 'openWindow' false = the on-save pass: log and a
+// status line only, never blocking.
+void runConstraintCheck(bool openWindow);
+
+// The Descriptor inspector renamed an entity: offer to update every
+// constraint end, logic receiver, trigger zone and brush receiver that used
+// the old name (plan 6.8).
+void offerRenameReferences(const std::string& oldName, const std::string& newName);
+
+// The status-bar line left by the last on-save check, or null once it has
+// been up for a while.
+const char* constraintCheckNotice();
+
+// Tools > Chain bodies: N selected bodies (in selection order) -> N-1
+// constraints of this type between neighbours (plan 6.9).
+void chainSelectedBodies(int type);

@@ -15,6 +15,7 @@
 #include "Editor/VegetationPainter.h"
 #include "Editor/TexturePainter.h"
 #include "Editor/BrushTool.h"
+#include "Editor/ConstraintTool.h"
 
 #define CLIPBOARD_ENTITY_FILENAME "temp/-cent"
 
@@ -51,7 +52,10 @@ enum class LinkPickField
     LOGIC_RECEIVER,        // LogicComponent::receiver (comma list, append)
     ZONE_DETECT_ENTITY,    // TriggerZoneComponent::entity (single, replace)
     ZONE_TRIGGERED_ENTITY, // TriggerZoneComponent::triggered_entity (comma list, append)
-    BRUSH_RECEIVER         // Brush::receiver (comma list, append; host is a brush id)
+    BRUSH_RECEIVER,        // Brush::receiver (comma list, append; host is a brush id)
+    CONSTRAINT_ATTACH_A,   // ConstraintComponent::attachA (single, replace)
+    CONSTRAINT_ATTACH_B,   // ConstraintComponent::attachB (single, replace)
+    CONSTRAINT_RECEIVER    // ConstraintComponent::receiver, OnBreak (comma list, append)
 };
 
 enum class TRANSFORM_WIDGET_MODE
@@ -136,6 +140,7 @@ public:
 	VegetationPainter& getPainter()       { return m_painter; }
     TexturePainter&    getTexturePainter() { return m_texturePainter; }
     BrushTool&         getBrushTool()      { return m_brushTool; }
+    ConstraintTool&    getConstraintTool() { return m_constraintTool; }
 
 	void setSelectedEntity(unsigned int ent)
 	{
@@ -360,6 +365,7 @@ private:
     VegetationPainter m_painter;
     TexturePainter    m_texturePainter;
     BrushTool         m_brushTool;
+    ConstraintTool    m_constraintTool;
     std::vector<entityid> m_selectedEntities;
     uint32_t              m_selectedPropId = UINT32_MAX;
     std::vector<uint32_t> m_selectedBrushIds;

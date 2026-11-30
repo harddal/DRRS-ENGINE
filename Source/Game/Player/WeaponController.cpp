@@ -64,6 +64,8 @@ void WeaponController::init()
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Pitchfork>(m_weapon_pitchfork));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Rifle>(m_weapon_rifle));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_SMG>(m_weapon_smg));
+	m_player_weapon.emplace_back(std::make_unique<Weapon_GravityGun>(m_weapon_gravitygun));
+	m_player_weapon.emplace_back(std::make_unique<Weapon_ToolGun>(m_weapon_toolgun));
 
 	// The player starts with nothing but empty hands. Every weapon above is still
 	// constructed and init()ed — they need their scene nodes and effect pools —
@@ -186,11 +188,17 @@ void WeaponController::update()
 	// switching outright — the HL2 behaviour, and the reason the bar exists: you
 	// can spin past four weapons without equipping the three you did not want.
 	// It commits the same way a bucket key does.
-	float wheel = InputManager::Get()->getMouseWheelDelta();
-	if (wheel < 0.f)
-		selectionStep(+1);
-	else if (wheel > 0.f)
-		selectionStep(-1);
+	//
+	// Unless the weapon in hand has claimed the wheel for itself (the gravity
+	// gun pushes and pulls a held prop with it).
+	if (!current_weapon->capturesMouseWheel())
+	{
+		float wheel = InputManager::Get()->getMouseWheelDelta();
+		if (wheel < 0.f)
+			selectionStep(+1);
+		else if (wheel > 0.f)
+			selectionStep(-1);
+	}
 
 	// [ ] keys
 	static bool lb = false, rb = false;
@@ -312,6 +320,17 @@ void WeaponController::update()
 void WeaponController::updateUI()
 {
 	drawViewmodelDebugUI();
+
+	// The weapon in hand only. Guarded the same way update() bounds its loops:
+	// by what was registered, not by the enum.
+	if (m_firstUpdate && m_current_weapon < m_player_weapon.size())
+		m_player_weapon.at(m_current_weapon)->drawUI();
+}
+
+bool WeaponController::weaponWantsCursor() const
+{
+	return m_firstUpdate && m_current_weapon < m_player_weapon.size()
+		&& m_player_weapon.at(m_current_weapon)->wantsCursor();
 }
 
 void WeaponController::destroy()
@@ -432,6 +451,30 @@ void WeaponController::loadWeaponMagState(PLAYER_WEAPON type, const WeaponMagSta
 			return;
 		}
 	}
+}
+
+bool WeaponController::capturesMouseLook() const
+{
+	if (m_current_weapon >= m_player_weapon.size() || !m_player_weapon.at(m_current_weapon))
+		return false;
+
+	return m_player_weapon.at(m_current_weapon)->capturesMouseLook();
+}
+
+void WeaponController::feedMouseLook(const irr::core::vector2df& delta)
+{
+	if (m_current_weapon >= m_player_weapon.size() || !m_player_weapon.at(m_current_weapon))
+		return;
+
+	m_player_weapon.at(m_current_weapon)->feedMouseLook(delta);
+}
+
+void WeaponController::onPlayerDeath()
+{
+	if (m_current_weapon >= m_player_weapon.size() || !m_player_weapon.at(m_current_weapon))
+		return;
+
+	m_player_weapon.at(m_current_weapon)->ownerDied();
 }
 
 // Highest valid index into m_player_weapon. Cycling must wrap on this, not on
