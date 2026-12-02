@@ -282,3 +282,34 @@ atlas — the live cultists were animating it.
 manual pass (up to 4 shadow casters + prepass + the rest). If that ever shows in
 a profile, the fix is per-node vertex storage or GPU skinning, not skipping the
 re-skin.
+
+## 8. Application-owned presentation: window FBO redirect + endScene hook (2026-11)
+
+**Files:** `include/IOpenGLPresentHook.h` (new), `source/Irrlicht/COpenGLExtensionHandler.h`,
+`source/Irrlicht/COpenGLDriver.h`, `source/Irrlicht/COpenGLDriver.cpp`.
+
+```cpp
+#include "IOpenGLPresentHook.h"
+irr::video::setOpenGLWindowFramebuffer(driver, vbbFbo);       // "the window" is now this FBO
+irr::video::setOpenGLPresentHook(driver, &presentFn, user);   // endScene() calls it instead of SwapBuffers
+```
+
+- `COpenGLExtensionHandler::DefaultFramebuffer` (default 0). `extGlBindFramebuffer(x, 0)`
+  binds it instead, which covers `setRenderTarget(0)`, every RTT `unbindRTT()` and the MRT
+  reset — every place Irrlicht returns to the window.
+- `windowColorBuffer(GL_BACK_LEFT)` → `GL_COLOR_ATTACHMENT0` while redirected, used for the
+  `glDrawBuffer` calls in both `setRenderTarget` overloads, for the MRT `ERT_FRAME_BUFFER`
+  slot and for the screenshot read buffer. `GL_BACK*` on a bound FBO is `GL_INVALID_OPERATION`.
+- `createScreenShot(ERT_FRAME_BUFFER)` reads the redirect FBO, which holds this frame as
+  rendered so far, because there is no GL front buffer to read.
+- `endScene()`: after `glFlush()`, `return PresentHook(user)` when one is installed.
+
+**Free functions, not `IVideoDriver` virtuals**, so the interface vtable is unchanged and a
+stale engine object cannot mis-dispatch (see #3). Both return false for non-OpenGL drivers.
+
+**Why:** under NVIDIA's "OpenGL present method = Prefer layered on DXGI", a GL `SwapBuffers`
+can be composited while the frame is still being drawn when the GPU hits a periodic stall,
+so the window flashes the engine's start-of-frame clear (black). The engine's
+`DxgiPresenter` (Source/Engine/Renderer) presents through a D3D11 flip swap chain instead,
+via `WGL_NV_DX_interop2`. Its unlock guarantees GL has finished the frame. Measured in
+`Tools/present_probe` on 2026-11-30.

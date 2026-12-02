@@ -3,6 +3,7 @@
 // For conditions of distribution and use, see copyright notice in irrlicht.h
 
 #include "COpenGLDriver.h"
+#include "IOpenGLPresentHook.h"   // PATCH #8
 // needed here also because of the create methods' parameters
 #include "CNullDriver.h"
 
@@ -830,6 +831,10 @@ bool COpenGLDriver::endScene()
 	CNullDriver::endScene();
 
 	glFlush();
+
+	// PATCH #8: the application presents (e.g. DXGI interop); never SwapBuffers.
+	if (PresentHook)
+		return PresentHook(PresentHookUser);
 
 #ifdef _IRR_COMPILE_WITH_WINDOWS_DEVICE_
 	if (DeviceType == EIDT_WIN32)
@@ -4097,10 +4102,7 @@ bool COpenGLDriver::setRenderTarget(video::E_RENDER_TARGET target, bool clearTar
 	}
 	else
 	{
-		if (Params.Doublebuffer)
-			glDrawBuffer(GL_BACK_LEFT);
-		else
-			glDrawBuffer(GL_FRONT_LEFT);
+		glDrawBuffer(windowColorBuffer(Params.Doublebuffer ? GL_BACK_LEFT : GL_FRONT_LEFT));   // PATCH #8
 		// exit with false, but also with working color buffer
 		if (target != ERT_FRAME_BUFFER)
 			return false;
@@ -4166,7 +4168,7 @@ bool COpenGLDriver::setRenderTarget(video::ITexture* texture, bool clearBackBuff
 			RenderTargetTexture = 0;
 			CurrentRendertargetSize = core::dimension2d<u32>(0,0);
 			CurrentTarget=ERT_FRAME_BUFFER;
-			glDrawBuffer(Params.Doublebuffer?GL_BACK_LEFT:GL_FRONT_LEFT);
+			glDrawBuffer(windowColorBuffer(Params.Doublebuffer?GL_BACK_LEFT:GL_FRONT_LEFT));   // PATCH #8
 		}
 		// we need to update the matrices due to the rendersize change.
 		Transformation3DChanged=true;
@@ -4346,7 +4348,7 @@ bool COpenGLDriver::setRenderTarget(const core::array<video::IRenderTarget>& tar
 				switch(targets[i].TargetType)
 				{
 					case ERT_FRAME_BUFFER:
-						MRTs[i]=GL_BACK_LEFT;
+						MRTs[i]=windowColorBuffer(GL_BACK_LEFT);   // PATCH #8
 						break;
 					case ERT_STEREO_BOTH_BUFFERS:
 						MRTs[i]=GL_BACK;
@@ -4517,10 +4519,26 @@ IImage* COpenGLDriver::createScreenShot(video::ECOLOR_FORMAT format, video::E_RE
 			tgt=GL_AUX0+(target-video::ERT_AUX_BUFFER0);
 			break;
 		}
+		if (DefaultFramebuffer && target == video::ERT_FRAME_BUFFER)
+		{
+			// PATCH #8: the window image lives in the virtual back buffer (this
+			// frame, as rendered so far — there is no GL front buffer to read).
+			GLint prevRead = 0;
+			glGetIntegerv(0x8CAA /*GL_READ_FRAMEBUFFER_BINDING*/, &prevRead);
+			extGlBindFramebuffer(0x8CA8 /*GL_READ_FRAMEBUFFER*/, DefaultFramebuffer);
+			glReadBuffer(0x8CE0 /*GL_COLOR_ATTACHMENT0*/);
+			glReadPixels(0, 0, ScreenSize.Width, ScreenSize.Height, fmt, type, pixels);
+			testGLError();
+			if (prevRead != 0)
+				extGlBindFramebuffer(0x8CA8 /*GL_READ_FRAMEBUFFER*/, (GLuint)prevRead);
+		}
+		else
+		{
 		glReadBuffer(tgt);
 		glReadPixels(0, 0, ScreenSize.Width, ScreenSize.Height, fmt, type, pixels);
 		testGLError();
-		glReadBuffer(GL_BACK);
+		glReadBuffer(windowColorBuffer(GL_BACK));
+		}
 	}
 
 #ifdef GL_MESA_pack_invert
@@ -4741,6 +4759,21 @@ const CGcontext& COpenGLDriver::getCgContext()
 #endif
 
 
+//! PATCH #8: redirect "the window" to an application FBO (0 = the real window).
+void COpenGLDriver::setWindowFramebuffer(GLuint fbo)
+{
+	DefaultFramebuffer = fbo;
+	// If the window is the current target, rebind now so the very next draw lands
+	// in the right place. A bound RTT re-targets the window on its own unbindRTT().
+	if (RenderTargetTexture == 0 && CurrentTarget == ERT_FRAME_BUFFER)
+	{
+		extGlBindFramebuffer(GL_FRAMEBUFFER_EXT, 0);
+		glDrawBuffer(windowColorBuffer(Params.Doublebuffer ? GL_BACK_LEFT : GL_FRONT_LEFT));
+		glReadBuffer(windowColorBuffer(Params.Doublebuffer ? GL_BACK_LEFT : GL_FRONT_LEFT));
+	}
+}
+
+
 } // end namespace
 } // end namespace
 
@@ -4750,6 +4783,32 @@ namespace irr
 {
 namespace video
 {
+
+// PATCH #8: free functions so the engine reaches COpenGLDriver without a new
+// IVideoDriver virtual (no vtable change, no stale-object ABI hazard).
+bool setOpenGLWindowFramebuffer(IVideoDriver* driver, u32 fbo)
+{
+#ifdef _IRR_COMPILE_WITH_OPENGL_
+	if (!driver || driver->getDriverType() != EDT_OPENGL)
+		return false;
+	static_cast<COpenGLDriver*>(driver)->setWindowFramebuffer((GLuint)fbo);
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool setOpenGLPresentHook(IVideoDriver* driver, OpenGLPresentFn fn, void* user)
+{
+#ifdef _IRR_COMPILE_WITH_OPENGL_
+	if (!driver || driver->getDriverType() != EDT_OPENGL)
+		return false;
+	static_cast<COpenGLDriver*>(driver)->setPresentHook(fn, user);
+	return true;
+#else
+	return false;
+#endif
+}
 
 
 // -----------------------------------

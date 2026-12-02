@@ -852,6 +852,9 @@
     <ClCompile Include="Source\Engine\Renderer\GLExt.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\DxgiPresenter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Game\Player\Weapon\WaterBallistics.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1827,6 +1830,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Engine\Renderer\GLExt.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Engine\Renderer\DxgiPresenter.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Engine\World\Components\SkyboxComponent.h">

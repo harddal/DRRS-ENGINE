@@ -965,6 +965,13 @@ class COpenGLExtensionHandler
 	u32 MaxGeometryVerticesOut;
 	//! Maximal LOD Bias
 	f32 MaxTextureLODBias;
+	//! PATCH #8: the FBO that stands in for the window ("framebuffer 0"). Non-zero
+	//! when the application presents through its own path (DXGI interop) and renders
+	//! the window image into a "virtual back buffer". extGlBindFramebuffer(x, 0)
+	//! binds this instead, and GL_BACK draw/read buffers become GL_COLOR_ATTACHMENT0.
+	GLuint DefaultFramebuffer = 0;
+	//! Draw/read buffer enum for "the window" under the current DefaultFramebuffer.
+	GLenum windowColorBuffer(GLenum windowEnum) const { return DefaultFramebuffer ? 0x8CE0 /*GL_COLOR_ATTACHMENT0*/ : windowEnum; }
 	//! Minimal and maximal supported thickness for lines without smoothing
 	GLfloat DimAliasedLine[2];
 	//! Minimal and maximal supported thickness for points without smoothing
@@ -1936,6 +1943,8 @@ inline void COpenGLExtensionHandler::extGlCompressedTexImage2D (GLenum target, G
 
 inline void COpenGLExtensionHandler::extGlBindFramebuffer(GLenum target, GLuint framebuffer)
 {
+	if (framebuffer == 0)
+		framebuffer = DefaultFramebuffer;   // PATCH #8: "the window" may be an FBO
 #ifdef _IRR_OPENGL_USE_EXTPOINTER_
 	if (pGlBindFramebuffer)
 		pGlBindFramebuffer(target, framebuffer);

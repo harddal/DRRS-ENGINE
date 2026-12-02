@@ -16,6 +16,7 @@
 #include "Extensions/CUnrealMeshFileLoader.h"
 #include "Extensions/CBloodShader.h"
 #include "Engine/Renderer/GLExt.h"
+#include "Engine/Renderer/DxgiPresenter.h"
 #include "Engine/Renderer/ClusteredLightManager.h"
 #include "Engine/Renderer/DecalManager.h"
 #include "Engine/Brush/BrushManager.h"
@@ -36,6 +37,10 @@
 #endif
 
 #define QUAD_COLOR_MODE irr::video::ECF_A16B16G16R16F
+
+// Main-window DXGI present (see DxgiPresenter.h). File scope rather than a member
+// so RenderManager's class layout is unchanged. Inactive = plain GL SwapBuffers.
+static DxgiPresenter s_presenter;
 
 using namespace std;
 using namespace irr;
@@ -2242,6 +2247,32 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
 	m_mainHDC   = vd.OpenGLWin32.HDc;
 	m_mainHGLRC = vd.OpenGLWin32.HRc;
 
+    // Present the main window through a DXGI flip swap chain (GL renders into a
+    // virtual back buffer, WGL_NV_DX_interop2 hands the finished frame to D3D11).
+    // Fixes the black flicker of NVIDIA's "layered on DXGI" GL present, which can
+    // show a frame mid-render. Falls back to GL SwapBuffers on any failure.
+    // Exclusive fullscreen keeps GL: a windowed flip chain on a mode-switched
+    // display is untested territory. -glpresent forces the legacy path.
+    if (m_configuration.fullscreen)
+        spdlog::info("RenderManager: present path = GL SwapBuffers (exclusive fullscreen)");
+    else if (Utility::GetCmdlOptionExists(args, "glpresent"))
+        spdlog::info("RenderManager: present path = GL SwapBuffers (-glpresent)");
+    else if (s_presenter.init(m_driver, m_mainHwnd, m_driver->getScreenSize().Width,
+                              m_driver->getScreenSize().Height, m_configuration.vSync))
+    {
+        spdlog::info("RenderManager: present path = DXGI interop");
+        // -presentdump[=N]: save presented frame N (default 600) to log/present_dump.bmp
+        // (checks interop, Y orientation and content without needing to see the screen).
+        if (Utility::GetCmdlOptionExists(args, "presentdump"))
+        {
+            const auto at = args.find("presentdump=");
+            const int n = at != std::string::npos ? std::atoi(args.c_str() + at + 12) : 600;
+            s_presenter.requestDump("log/present_dump.bmp", n > 0 ? unsigned(n) : 600u);
+        }
+    }
+    else
+        spdlog::info("RenderManager: present path = GL SwapBuffers (DXGI interop unavailable)");
+
 	BOOL dark = TRUE;
 	DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
@@ -2516,6 +2547,9 @@ RenderManager::~RenderManager()
                          reinterpret_cast<LONG_PTR>(s_prevWndProc));
         s_prevWndProc = nullptr;
     }
+
+    // Needs the GL context and Irrlicht alive (deletes FBOs, unhooks endScene).
+    s_presenter.shutdown();
 
     m_device->closeDevice();
 	m_device->drop();
@@ -2831,6 +2865,11 @@ void RenderManager::renderPlatformWindows()
     // Irrlicht's endScene() is about to SwapBuffers on the main DC and assumes its
     // own context is current for the whole frame.
     ::wglMakeCurrent(s_mainHDC, s_mainHGLRC);
+
+    // The guard above bound framebuffer 0, which on the main DC is the real window,
+    // not the DXGI presenter's virtual back buffer. Put "the window" back.
+    if (GLExt::BindFramebuffer && s_presenter.active())
+        GLExt::BindFramebuffer(GL_FRAMEBUFFER, s_presenter.windowFbo());
 }
 
 void RenderManager::shutdownMultiViewport()
@@ -2887,6 +2926,147 @@ void RenderManager::beginImGui()
     ImGui::NewFrame();
 }
 
+// ---------------------------------------------------------------------------
+// Present diagnostics (black-frame flicker investigation, 2026-11-30).
+//
+// Command-line driven so runs can be automated against Tools/present_probe:
+//   -presentdiag     per-frame CSV in log/present_diag.csv: QPC timestamps that
+//                    line up with present_probe's abs_ms column, swap duration,
+//                    and whether the BACK BUFFER was black just before the swap
+//                    (3 full-width rows read back — a GPU sync, so it perturbs
+//                    timing a little).
+//   -presentnoread   with -presentdiag: timing only, no readback.
+//   -presentfinish   glFinish() before SwapBuffers (fix experiment).
+// File-static on purpose: no RenderManager layout change for a diagnostic.
+// ---------------------------------------------------------------------------
+namespace PresentDiag
+{
+    static int                  s_mode      = -1;   // -1 undecided, 0 off, 1 on
+    static bool                 s_readback  = true;
+    static bool                 s_finish    = false;
+    static bool                 s_skipScene = false;    // -presentskipscene: clear + ImGui only
+    static bool                 s_noImGui   = false;    // -presentnoimgui: skip ImGui's GL draw
+    static int                  s_loadRects = 0;        // -presentload=N: N translucent full-screen rects (GPU load)
+    static bool                 s_noExposure = false;   // -presentnoexposure: skip auto-exposure (1x1 readback)
+    static bool                 s_noShadow   = false;   // -presentnoshadow: skip the shadow atlas pass
+    static bool                 s_noClusters = false;   // -presentnoclusters: skip the froxel light upload
+    static bool                 s_noDrawAll  = false;   // -presentnodrawall: skip the main scene drawAll()
+    static bool                 s_noDepthBlit = false;  // -presentnodepthblit: skip scene-FBO -> window depth blit
+    static bool                 s_noPanelCopy = false;  // -presentnopanelcopy: skip the editor's GL_BACK -> viewport RTT copy
+    static u32                  s_clearARGB   = 0xFF000000; // -presentclear=RRGGBB: start-of-frame window clear colour
+    static bool                 s_lateClear   = false;  // -presentlateclear: clear the window just before the composite, not at beginScene
+    static FILE*                s_file      = nullptr;
+    static double               s_qpcPerMs  = 0.0;
+    static double               s_lastPost  = 0.0;
+    static double               s_preSwap   = 0.0;
+    static float                s_bbBlack   = -1.0f;
+    static double               s_readMs    = 0.0;
+    static unsigned             s_frame     = 0;
+    static std::vector<uint8_t> s_row;
+
+    static double qpcMs()
+    {
+        LARGE_INTEGER c; QueryPerformanceCounter(&c);
+        return double(c.QuadPart) / s_qpcPerMs;
+    }
+
+    static void init()
+    {
+        const std::string args = Engine::Get() ? Engine::Get()->getCmdLineArgs() : std::string();
+        s_finish   = Utility::GetCmdlOptionExists(args, "presentfinish");
+        s_skipScene = Utility::GetCmdlOptionExists(args, "presentskipscene");
+        s_noImGui   = Utility::GetCmdlOptionExists(args, "presentnoimgui");
+        s_noExposure = Utility::GetCmdlOptionExists(args, "presentnoexposure");
+        s_noShadow   = Utility::GetCmdlOptionExists(args, "presentnoshadow");
+        s_noClusters = Utility::GetCmdlOptionExists(args, "presentnoclusters");
+        s_noDrawAll  = Utility::GetCmdlOptionExists(args, "presentnodrawall");
+        s_noDepthBlit = Utility::GetCmdlOptionExists(args, "presentnodepthblit");
+        s_noPanelCopy = Utility::GetCmdlOptionExists(args, "presentnopanelcopy");
+        s_lateClear   = Utility::GetCmdlOptionExists(args, "presentlateclear");
+        {
+            const auto at = args.find("presentclear=");
+            if (at != std::string::npos)
+                s_clearARGB = 0xFF000000u | (u32)(strtoul(args.c_str() + at + 13, nullptr, 16) & 0xFFFFFFu);
+        }
+        {
+            const auto at = args.find("presentload=");
+            if (at != std::string::npos)
+                s_loadRects = std::max(0, atoi(args.c_str() + at + 12));
+        }
+        s_readback = !Utility::GetCmdlOptionExists(args, "presentnoread");
+        s_mode     = Utility::GetCmdlOptionExists(args, "presentdiag") ? 1 : 0;
+        LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+        s_qpcPerMs = double(f.QuadPart) / 1000.0;
+        if (s_mode == 1)
+        {
+            s_file = fopen("log/present_diag.csv", "w");
+            if (s_file)
+                fprintf(s_file, "frame,abs_ms,interval_ms,swap_ms,readback_ms,bb_black,w,h\n");
+            else
+                s_mode = 0;
+        }
+        spdlog::info("PresentDiag: log={} readback={} finish={} skipScene={} noImGui={} loadRects={} noExposure={} noShadow={} noClusters={} noDrawAll={} noDepthBlit={} noPanelCopy={} clear=0x{:08X} lateClear={}",
+            s_mode == 1, s_readback, s_finish, s_skipScene, s_noImGui, s_loadRects, s_noExposure, s_noShadow, s_noClusters, s_noDrawAll, s_noDepthBlit, s_noPanelCopy, s_clearARGB, s_lateClear);
+
+        // What surface/context did Irrlicht actually end up with? (Its ARB path asks
+        // for 32-bit depth, which may fail over to plain ChoosePixelFormat.)
+        if (HDC dc = wglGetCurrentDC())
+        {
+            const int pf = GetPixelFormat(dc);
+            PIXELFORMATDESCRIPTOR d{}; DescribePixelFormat(dc, pf, sizeof(d), &d);
+            GLint samples = -1, sampleBuffers = -1, profile = -1, flags = -1;
+            glGetIntegerv(0x80A9 /*GL_SAMPLES*/, &samples);
+            glGetIntegerv(0x80A8 /*GL_SAMPLE_BUFFERS*/, &sampleBuffers);
+            glGetIntegerv(0x9126 /*GL_CONTEXT_PROFILE_MASK*/, &profile);
+            glGetIntegerv(0x821E /*GL_CONTEXT_FLAGS*/, &flags);
+            while (glGetError() != GL_NO_ERROR) {}
+            spdlog::info("PresentDiag: pixelformat={} dwFlags=0x{:X} color={} r{}g{}b{}a{} depth={} stencil={} accum={} samples={} sampleBuffers={}",
+                pf, d.dwFlags, d.cColorBits, d.cRedBits, d.cGreenBits, d.cBlueBits, d.cAlphaBits, d.cDepthBits, d.cStencilBits, d.cAccumBits, samples, sampleBuffers);
+            spdlog::info("PresentDiag: GL {} | {} | {} | profileMask=0x{:X} flags=0x{:X}",
+                (const char*)glGetString(GL_VENDOR), (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION), profile, flags);
+        }
+    }
+
+    // Called with the main back buffer bound, after ImGui, right before endScene().
+    static void beforeSwap(irr::video::IVideoDriver* driver)
+    {
+        if (s_mode < 0) init();
+        s_bbBlack = -1.0f; s_readMs = 0.0;
+        if (s_mode == 1 && s_readback)
+        {
+            const auto sz = driver->getScreenSize();
+            const double t = qpcMs();
+            s_row.resize(size_t(sz.Width) * 4);
+            int black = 0, total = 0;
+            for (int k = 1; k <= 3; ++k)
+            {
+                const GLint y = GLint(sz.Height * k / 4);
+                glReadPixels(0, y, GLsizei(sz.Width), 1, 0x80E1 /*GL_BGRA*/, GL_UNSIGNED_BYTE, s_row.data());
+                for (u32 x = 0; x < sz.Width; x += 8, ++total)
+                {
+                    const uint8_t* p = &s_row[size_t(x) * 4];
+                    if (p[0] <= 6 && p[1] <= 6 && p[2] <= 6) ++black;
+                }
+            }
+            s_readMs  = qpcMs() - t;
+            s_bbBlack = total ? float(black) / float(total) : -1.0f;
+        }
+        if (s_finish) glFinish();
+        s_preSwap = qpcMs();
+    }
+
+    static void afterSwap(irr::video::IVideoDriver* driver)
+    {
+        if (s_mode != 1) return;
+        const double post = qpcMs();
+        const auto sz = driver->getScreenSize();
+        fprintf(s_file, "%u,%.3f,%.3f,%.3f,%.3f,%.4f,%u,%u\n", s_frame++, post,
+            s_lastPost > 0.0 ? post - s_lastPost : 0.0, post - s_preSwap, s_readMs, s_bbBlack, sz.Width, sz.Height);
+        if ((s_frame & 63) == 0) fflush(s_file);
+        s_lastPost = post;
+    }
+}
+
 void RenderManager::draw(f32 dt)
 {
 	// Belt against a platform window having been destroyed during NewFrame(): the
@@ -2894,6 +3074,10 @@ void RenderManager::draw(f32 dt)
 	// future hook change can leave the scene rendering into the wrong window.
 	if (m_viewportsEnabled)
 		::wglMakeCurrent(static_cast<HDC>(m_mainHDC), static_cast<HGLRC>(m_mainHGLRC));
+
+	// Follow window resizes BEFORE beginScene clears "the window" (the virtual
+	// back buffer when presenting through DXGI). No-op on the GL present path.
+	s_presenter.beginFrame(m_driver->getScreenSize().Width, m_driver->getScreenSize().Height);
 
 	updateDebugRender();
 
@@ -2917,6 +3101,30 @@ void RenderManager::draw(f32 dt)
     m_configuration.width  = m_driver->getScreenSize().Width;
     m_configuration.height = m_driver->getScreenSize().Height;
 
+    // Present diagnostics bisect: nothing but a clear and the UI.
+    if (PresentDiag::s_mode < 0) PresentDiag::init();
+    if (PresentDiag::s_skipScene)
+    {
+        m_driver->beginScene(true, true, SColor(255, 110, 120, 130));
+        m_overlayLineList.clear();
+        m_overlayLineListOnTop.clear();
+        if (PresentDiag::s_loadRects > 0)
+        {
+            const auto ss = m_driver->getScreenSize();
+            const irr::core::recti full(0, 0, (s32)ss.Width, (s32)ss.Height);
+            for (int i = 0; i < PresentDiag::s_loadRects; ++i)
+                m_driver->draw2DRectangle(SColor(3, 128, 128, 128), full);
+        }
+        ImGui::Render();
+        if (!PresentDiag::s_noImGui)
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        renderPlatformWindows();
+        PresentDiag::beforeSwap(m_driver);
+        m_driver->endScene();
+        PresentDiag::afterSwap(m_driver);
+        return;
+    }
+
     // Decide the render resolution ONCE per frame, before any pass runs, so it
     // cannot change mid-frame and desync the RTT chain from the GL viewport.
     updateRenderSize();
@@ -2936,11 +3144,11 @@ void RenderManager::draw(f32 dt)
         }
     }
 
-    m_driver->beginScene(true, true, SColor(0xFF000000)/*m_backgroundColor*/);
+    m_driver->beginScene(!PresentDiag::s_lateClear, !PresentDiag::s_lateClear, SColor(PresentDiag::s_clearARGB)/*m_backgroundColor*/);
 
     // Build this frame's clustered light data (gather → froxel assignment →
     // texture upload on units 8-10) before any scene pass runs.
-    if (m_clusteredLights)
+    if (m_clusteredLights && !PresentDiag::s_noClusters)
         m_clusteredLights->update(m_driver, m_sceneManager,
             m_sceneRTT ? m_sceneRTT->getSize() : m_driver->getScreenSize());
 
@@ -3028,7 +3236,8 @@ void RenderManager::draw(f32 dt)
         m_defaultSkyDome->setVisible(false);
 
     // Shadow depth pre-pass — renders each assigned caster into its atlas quadrant.
-    drawShadowPass();
+    if (!PresentDiag::s_noShadow)
+        drawShadowPass();
 
     // Refresh the UBO with this frame's shadow matrices/rects (the earlier fill
     // ran before the shadow pass and carried last frame's).
@@ -3040,7 +3249,16 @@ void RenderManager::draw(f32 dt)
     if (m_sky3dEnabled)
         drawSkyboxPass(clustersOn);
 
-    m_sceneManager->drawAll();
+    if (!PresentDiag::s_noDrawAll)
+        m_sceneManager->drawAll();
+    else if (PresentDiag::s_loadRects > 0)
+    {
+        // Same GPU load as the stripped path, but landing in the scene FBO.
+        const auto rs = m_sceneRTT ? m_sceneRTT->getSize() : m_driver->getScreenSize();
+        const irr::core::recti full(0, 0, (s32)rs.Width, (s32)rs.Height);
+        for (int i = 0; i < PresentDiag::s_loadRects; ++i)
+            m_driver->draw2DRectangle(SColor(3, 128, 128, 128), full);
+    }
 
     // Hair fringe — MUST run here, immediately after drawAll() and BEFORE
     // drawPrePass().
@@ -3089,11 +3307,13 @@ void RenderManager::draw(f32 dt)
     // later — tool/zone brush overlays and SPARK particles on the far side of
     // the surface from the camera vanished. Nothing else in the transparent
     // pass writes depth, so this snapshot is the opaque world only.
-    if (GLExt::BindFramebuffer && GLExt::BlitFramebuffer && m_sceneFBOId > 0)
+    if (GLExt::BindFramebuffer && GLExt::BlitFramebuffer && m_sceneFBOId > 0 && !PresentDiag::s_noDepthBlit)
     {
         auto sz = m_sceneRTT->getSize();
         GLExt::BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)m_sceneFBOId);
-        GLExt::BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0u);
+        // "The window" — the DXGI presenter's virtual back buffer when active. Its
+        // depth format matches the scene RTT's; an FBO-to-FBO depth blit requires it.
+        GLExt::BindFramebuffer(GL_DRAW_FRAMEBUFFER, s_presenter.windowFbo());
         GLExt::BlitFramebuffer(0, 0, (GLint)sz.Width, (GLint)sz.Height,
                                0, 0, (GLint)sz.Width, (GLint)sz.Height,
                                GL_DEPTH_BUFFER_BIT, GL_NEAREST);
@@ -3176,7 +3396,17 @@ void RenderManager::draw(f32 dt)
         m_driver->setRenderTarget(nullptr, false, false);
     applyRenderViewport();
     if (m_autoExposure && m_lumRTT && m_lumMaterial >= 0)
-        measureAndAdaptExposure(dt);
+    {
+        static bool logged = false;
+        if (!logged) { logged = true; spdlog::info("PresentDiag: auto-exposure active (skipped={})", PresentDiag::s_noExposure); }
+        if (!PresentDiag::s_noExposure)
+            measureAndAdaptExposure(dt);
+    }
+
+    // -presentlateclear: the window's colour is first touched here, right before
+    // the composite, instead of at beginScene. (Depth was written by the blit.)
+    if (PresentDiag::s_lateClear)
+        m_driver->setRenderTarget(nullptr, true, false, SColor(PresentDiag::s_clearARGB));
 
     // When pixelate is the last enabled pass and there are LDR effect nodes, split
     // the chain: run everything except pixelate into a ppRTT, composite LDR effects
@@ -3430,11 +3660,12 @@ void RenderManager::draw(f32 dt)
     drawPrePassDebugOverlay();
     drawShadowAtlasDebugOverlay();
 
-    if (m_useViewportPanel && Engine::Get() && Engine::Get()->isEditorMode())
+    if (m_useViewportPanel && Engine::Get() && Engine::Get()->isEditorMode() && !PresentDiag::s_noPanelCopy)
         copyBackbufferToViewportRTT();
 
     ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (!PresentDiag::s_noImGui)
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
     // Draw and present the torn-off panels, then restore the main context. Must come
     // after the main viewport's draw and before endScene() swaps the main DC.
@@ -3443,7 +3674,9 @@ void RenderManager::draw(f32 dt)
 	//m_driver->runAllOcclusionQueries(false);
 	//m_driver->updateAllOcclusionQueries();
 
+    PresentDiag::beforeSwap(m_driver);
     m_driver->endScene();
+    PresentDiag::afterSwap(m_driver);
 }
 
 // Live hair tuning shared by the core and fringe callback instances

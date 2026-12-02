@@ -200,6 +200,7 @@
     <ClCompile Include="Source\Engine\Renderer\DecalManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\ClusteredLightManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\GLExt.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\DxgiPresenter.cpp" />
     <ClCompile Include="Source\Engine\Renderer\RenderManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_BufferHandler.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_DEF.cpp" />
@@ -605,6 +606,7 @@
     <ClInclude Include="Source\Engine\Renderer\DecalManager.h" />
     <ClInclude Include="Source\Engine\Renderer\ClusteredLightManager.h" />
     <ClInclude Include="Source\Engine\Renderer\GLExt.h" />
+    <ClInclude Include="Source\Engine\Renderer\DxgiPresenter.h" />
     <ClInclude Include="Source\Engine\Renderer\RenderManager.h" />
     <ClInclude Include="Source\Engine\Resource\FilePaths.h" />
     <ClInclude Include="Source\Engine\Resource\MaterialBuilder.h" />

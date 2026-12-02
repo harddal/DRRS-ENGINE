@@ -410,7 +410,15 @@ namespace video
 		const CGcontext& getCgContext();
 		#endif
 
+		//! PATCH #8: see include/IOpenGLPresentHook.h.
+		void setWindowFramebuffer(GLuint fbo);
+		void setPresentHook(bool (*fn)(void*), void* user) { PresentHook = fn; PresentHookUser = user; }
+
 	private:
+
+		//! PATCH #8: replaces SwapBuffers in endScene() when set.
+		bool (*PresentHook)(void*) = nullptr;
+		void* PresentHookUser = nullptr;
 
 		//! clears the zbuffer and color buffer
 		void clearBuffers(bool backBuffer, bool zBuffer, bool stencilBuffer, SColor color);

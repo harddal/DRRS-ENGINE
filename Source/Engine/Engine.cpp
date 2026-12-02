@@ -23,6 +23,7 @@
 
 
 #include <windows.h>
+#include <fstream>
 
 Engine* Engine::s_Instance = nullptr;
 
@@ -195,6 +196,27 @@ void Engine::update()
 				ConstraintTests::run();
 				if (Utility::GetCmdlOptionExists(m_cmdLineArgs, "exitaftertests"))
 					exit();
+			}
+		}
+
+		// -diagexec: run each line of config/diag_exec.cfg as a console command once
+		// the scene has had 120 frames to load. For automated renderer bisects
+		// (present flicker investigation); '#' lines are comments.
+		{
+			static bool execDone   = false;
+			static int  execFrames = 0;
+			if (!execDone && ++execFrames > 120 && Utility::GetCmdlOptionExists(m_cmdLineArgs, "diagexec"))
+			{
+				execDone = true;
+				std::ifstream in("config/diag_exec.cfg");
+				std::string line;
+				while (std::getline(in, line))
+				{
+					if (!line.empty() && line.back() == '\r') line.pop_back();
+					if (line.empty() || line[0] == '#') continue;
+					spdlog::info("diagexec: {}", line);
+					m_gameConsole.executeCommand(line);
+				}
 			}
 		}
 
