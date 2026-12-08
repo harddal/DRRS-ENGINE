@@ -532,6 +532,14 @@ void BloomBrightCallback::OnSetConstants(IMaterialRendererServices* services, s3
     int slot = 0;
     services->setPixelShaderConstant("tScene",     &slot,      1);
     services->setPixelShaderConstant("uThreshold", &threshold, 1);
+
+    // Texel size for the firefly prefilter's half-texel taps.
+    auto sz = RenderManager::Get()->renderSize();
+    float rcpFrame[2] = {
+        1.0f / static_cast<float>(sz.Width),
+        1.0f / static_cast<float>(sz.Height)
+    };
+    services->setPixelShaderConstant("uRcpFrame", rcpFrame, 2);
 }
 
 void BloomBlurCallback::OnSetConstants(IMaterialRendererServices* services, s32)

@@ -1,6 +1,12 @@
 #version 330 compatibility
-// Depth-aware 3x3 blur for the half-res SSAO buffer. Depth weighting prevents
+// Depth-aware 4x4 blur for the half-res SSAO buffer. Depth weighting prevents
 // AO bleeding across silhouette edges.
+//
+// 4x4, not 3x3, on purpose: ssao_gen rotates its kernel by a 4x4 interleaved
+// pattern, and a box of exactly that size contains each of the 16 rotations once,
+// so the pattern cancels out completely. An even-sized box cannot be centred; the
+// -2..+1 window shifts the result by half an AO texel (one screen pixel), which
+// is invisible.
 
 uniform sampler2D tAO;        // unit 0: raw AO (half res)
 uniform sampler2D tPrepass;   // unit 1: full-res prepass (depth in .a)
@@ -19,8 +25,8 @@ void main()
 
     float sum  = 0.0;
     float wsum = 0.0;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x)
+    for (int y = -2; y <= 1; ++y)
+        for (int x = -2; x <= 1; ++x)
         {
             vec2  uv = vTexCoord + vec2(x, y) * uRcpFrame;
             float d  = texture2D(tPrepass, uv).a;

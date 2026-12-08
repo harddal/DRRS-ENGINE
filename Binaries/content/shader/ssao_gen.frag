@@ -26,10 +26,28 @@ void main()
     // Reconstruct view-space position (left-handed, +z into screen).
     vec3 P = vec3((vTexCoord * 2.0 - 1.0) * uProjTan * depth, depth);
 
-    // Per-pixel random rotation angle — breaks kernel banding into noise,
-    // which the depth-aware blur then smooths out.
-    float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    // Kernel rotation from a 4x4 interleaved (Bayer-ordered) pattern rather than
+    // per-pixel white noise. Every 4x4 block of AO texels holds all 16 rotations
+    // exactly once, so ssao_blur's 4x4 box averages the full set at every pixel
+    // and the rotation pattern cancels completely. White noise never fully cancels
+    // under a small blur, and at half resolution each leftover AO texel covers a
+    // 2x2 screen block -- that was the speckle on small, close objects.
+    const float bayer[16] = float[](
+         0.0,  8.0,  2.0, 10.0,
+        12.0,  4.0, 14.0,  6.0,
+         3.0, 11.0,  1.0,  9.0,
+        15.0,  7.0, 13.0,  5.0);
+    ivec2 cell = ivec2(mod(floor(gl_FragCoord.xy), 4.0));
+    float ang  = (bayer[cell.y * 4 + cell.x] + 0.5) * (6.2831853 / 16.0);
     float ca = cos(ang), sa = sin(ang);
+
+    // Cap the radius for near pixels. uRadius is in world units (1 m by default),
+    // which suits walls and floors but is several times the size of the viewmodel
+    // at ~0.3 m: the hemisphere then spans much of the screen, about half the
+    // samples hit other parts of the gun, and the per-pixel result swings wildly.
+    // Capping at half the view depth keeps the projected kernel bounded; anything
+    // beyond 2 * uRadius from the camera is unaffected.
+    float radius = min(uRadius, depth * 0.5);
 
     // Tangent basis around the surface normal.
     vec3 up = (abs(N.z) < 0.99) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
@@ -57,7 +75,7 @@ void main()
     {
         vec3 k   = kern[i];
         vec3 dir = T * (k.x * ca - k.y * sa) + B * (k.x * sa + k.y * ca) + N * k.z;
-        vec3 S   = P + dir * uRadius;
+        vec3 S   = P + dir * radius;
         if (S.z <= 0.05)
             continue;
 
@@ -74,7 +92,7 @@ void main()
         {
             // Fade contribution when the occluder is far outside the radius
             // (prevents distant silhouettes casting halos).
-            occ += smoothstep(0.0, 1.0, uRadius / abs(P.z - sd));
+            occ += smoothstep(0.0, 1.0, radius / abs(P.z - sd));
         }
     }
 

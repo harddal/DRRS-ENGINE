@@ -779,7 +779,7 @@ public:
     void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32) override;
 };
 
-// Depth-aware 3x3 blur over the raw AO buffer.
+// Depth-aware 4x4 blur over the raw AO buffer (matches ssao_gen's 4x4 rotation pattern).
 class SSAOBlurCallback : public irr::video::IShaderConstantSetCallBack
 {
 public:
