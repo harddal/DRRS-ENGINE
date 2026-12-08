@@ -3,6 +3,7 @@
 #include <spdlog/spdlog.h>
 
 #include "Engine/Engine.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/Resource/FilePaths.h"
@@ -646,6 +647,10 @@ Shot pierce(const vector3df& start, const vector3df& end, bool excludeDebugNodes
 		out.endPoint = reached;
 	}
 
+	// Cloth is not in the PhysX scene and never stops a round: every sheet the
+	// shot crossed on its way to endPoint gets a hole and a flick.
+	ClothManager::get().shoot(start, out.endPoint);
+
 	// Splash only as far as the shot actually got: a spent round must not break
 	// the far surface of a pool it never reached.
 	splashAlong(start, out.endPoint);
@@ -673,6 +678,9 @@ Shot pierce(const vector3df& start, const vector3df& end, bool excludeDebugNodes
 void stepProjectile(WeaponProjectile& projectile, const vector3df& from, const vector3df& to)
 {
 	splashAlong(from, to);
+
+	// Projectiles fly through cloth too, leaving a bigger hole than a round.
+	ClothManager::get().shoot(from, to, ClothManager::projectileHoleRadius());
 
 	// Wake: no muzzle trim, since this segment starts wherever the projectile
 	// was last frame, not at a gun.

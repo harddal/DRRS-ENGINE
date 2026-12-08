@@ -1,6 +1,7 @@
 #include "WeaponEffects.h"
 
 #include "Engine/Engine.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/DecalManager.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
@@ -63,14 +64,22 @@ void WeaponEffects::init(irr::scene::IAnimatedMeshSceneNode* weaponNode, const W
 	if (!m_weaponNode)
 		return;
 
-	// Resolve the muzzle attachment point once
+	// Resolve the muzzle attachment point once.
+	//
+	// An EMPTY name ("") asks for the weapon node itself, on purpose and without
+	// a warning: a static model with no skeleton (an NPC's rifle) has no joint to
+	// name, and spawning twenty of them should not log twenty warnings. The
+	// offset used is then muzzleFallbackOffset. nullptr still means "no flash".
 	if (m_desc.muzzleJointName)
 	{
-		m_muzzleNode = m_weaponNode->getJointNode(m_desc.muzzleJointName);
+		m_muzzleNode = (*m_desc.muzzleJointName)
+			? m_weaponNode->getJointNode(m_desc.muzzleJointName)
+			: nullptr;
 		if (!m_muzzleNode)
 		{
-			spdlog::warn("WeaponEffects: muzzle joint '{}' not found — flash parented to weapon node + offset",
-				m_desc.muzzleJointName);
+			if (*m_desc.muzzleJointName)
+				spdlog::warn("WeaponEffects: muzzle joint '{}' not found — flash parented to weapon node + offset",
+					m_desc.muzzleJointName);
 			m_muzzleNode = m_weaponNode;
 		}
 		createFlashNodes();
@@ -91,6 +100,7 @@ void WeaponEffects::init(irr::scene::IAnimatedMeshSceneNode* weaponNode, const W
 			planeMesh->drop();
 			if (!tracer.node)
 				continue;
+			tracer.node->grab();   // see destroy()
 
 			tracer.node->setMaterialTexture(0, tracerTex);
 			tracer.node->setMaterialFlag(irr::video::EMF_LIGHTING, false);
@@ -130,6 +140,7 @@ void WeaponEffects::init(irr::scene::IAnimatedMeshSceneNode* weaponNode, const W
 			shell.node = RenderManager::Get()->sceneManager()->addMeshSceneNode(shellMesh);
 			if (!shell.node)
 				continue;
+			shell.node->grab();    // see destroy()
 
 			shell.node->setMaterialTexture(0, shellTex);
 			shell.node->setMaterialFlag(irr::video::EMF_BILINEAR_FILTER, true);
@@ -160,6 +171,7 @@ void WeaponEffects::createFlashNodes()
 
 	if (m_flashNode)
 	{
+		m_flashNode->grab();   // see destroy()
 		m_flashNode->setMaterialFlag(irr::video::EMF_LIGHTING, false);
 		m_flashNode->setMaterialFlag(irr::video::EMF_ZWRITE_ENABLE, false);
 		m_flashNode->setMaterialFlag(irr::video::EMF_BLEND_OPERATION, true);
@@ -180,7 +192,10 @@ void WeaponEffects::createFlashNodes()
 		m_flashLight = RenderManager::Get()->sceneManager()->addLightSceneNode(
 			m_muzzleNode, offset, m_desc.lightColor, m_desc.lightRadius);
 		if (m_flashLight)
+		{
+			m_flashLight->grab();   // see destroy()
 			m_flashLight->setVisible(false);
+		}
 	}
 }
 
@@ -188,28 +203,39 @@ void WeaponEffects::destroy()
 {
 	m_shellMeshExtent = irr::core::vector3df(0.0f, 0.0f, 0.0f);
 
+	// EVERY NODE HERE IS GRABBED AT CREATION, so remove() + drop() is safe in
+	// any teardown order. A plain remove() is not: the flash hangs off the
+	// weapon node (and, for an NPC, the weapon hangs off the character), and on
+	// a scene clear the scene graph can free those parents -- and every root-
+	// level tracer and casing -- before the owner gets round to calling this.
+	// remove() on a node someone else already freed is a use-after-free that
+	// only crashes when the block has been reused (the turret's open AV has the
+	// same shape). With our own reference the node outlives its parent: the dying
+	// parent merely unlinks it, remove() is then a no-op, and drop() frees it.
 	if (m_flashNode)
 	{
 		RenderManager::Get()->unregisterLDREffectNode(m_flashNode);
 		m_flashNode->remove();
+		m_flashNode->drop();
 		m_flashNode = nullptr;
 	}
 	if (m_flashLight)
 	{
 		m_flashLight->remove();
+		m_flashLight->drop();
 		m_flashLight = nullptr;
 	}
 
 	for (auto& tracer : m_tracers)
-		if (tracer.node) { tracer.node->remove(); tracer.node = nullptr; }
+		if (tracer.node) { tracer.node->remove(); tracer.node->drop(); tracer.node = nullptr; }
 	m_tracers.clear();
 
 	for (auto& shell : m_shells)
-		if (shell.node) { shell.node->remove(); shell.node = nullptr; }
+		if (shell.node) { shell.node->remove(); shell.node->drop(); shell.node = nullptr; }
 	m_shells.clear();
 
 	for (auto& light : m_explosionLights)
-		if (light.node) { light.node->remove(); light.node = nullptr; }
+		if (light.node) { light.node->remove(); light.node->drop(); light.node = nullptr; }
 	m_explosionLights.clear();
 
 	m_weaponNode = nullptr;
@@ -632,6 +658,17 @@ void WeaponEffects::explosionAt(const irr::core::vector3df& pos,
 	float shakePeak, float shakeMaxDist, float shakeDurMs,
 	const irr::core::vector3df& surfaceNormal)
 {
+	// --- Cloth: thrown about and torn ----------------------------------------
+	// Every weapon's detonation comes through here, so this is the one place
+	// blasts reach cloth. Splash radii run about half the light radius
+	// (rocket 5 / 9, grenade 4 / 9, launcher 4 / ~5-9).
+	{
+		float clothRadius = lightRadius * 0.5f;
+		if (clothRadius < 1.5f) clothRadius = 1.5f;
+		if (clothRadius > 6.0f) clothRadius = 6.0f;
+		ClothManager::get().explode(pos, clothRadius);
+	}
+
 	// --- Light flash: lazily grown pool (explosions can overlap) -------------
 	ExplosionLight* slot = nullptr;
 	for (auto& l : m_explosionLights)
@@ -644,8 +681,12 @@ void WeaponEffects::explosionAt(const irr::core::vector3df& pos,
 	if (slot)
 	{
 		if (!slot->node)
+		{
 			slot->node = RenderManager::Get()->sceneManager()->addLightSceneNode(
 				nullptr, pos, lightColor, lightRadius);
+			if (slot->node)
+				slot->node->grab();   // see destroy()
+		}
 		if (slot->node)
 		{
 			// Lift slightly so a ground burst lights the floor around the crater

@@ -96,6 +96,10 @@ public:
 			light.color_diffuse.r * light.intensity,
 			light.color_diffuse.g * light.intensity,
 			light.color_diffuse.b * light.intensity);
+		// Real-time shadows are opt-in: only LM_DYNAMIC_SHADOW lights (the
+		// *_shadow entities) take a shadow-atlas slot. ClusteredLightManager
+		// reads this flag when it assigns casters.
+		light.data.CastShadows = (light.mode == LM_DYNAMIC_SHADOW);
 		light.node->setLightData(light.data);
 		light.node->setRadius(light.radius);
 		light.node->setVisible(light.visible);

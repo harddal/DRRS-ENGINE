@@ -55,7 +55,9 @@ enum class LinkPickField
     BRUSH_RECEIVER,        // Brush::receiver (comma list, append; host is a brush id)
     CONSTRAINT_ATTACH_A,   // ConstraintComponent::attachA (single, replace)
     CONSTRAINT_ATTACH_B,   // ConstraintComponent::attachB (single, replace)
-    CONSTRAINT_RECEIVER    // ConstraintComponent::receiver, OnBreak (comma list, append)
+    CONSTRAINT_RECEIVER,   // ConstraintComponent::receiver, OnBreak (comma list, append)
+    CLOTH_ANCHOR_A,        // ClothComponent::def.anchorA (single, replace)
+    CLOTH_ANCHOR_B         // ClothComponent::def.anchorB (single, replace)
 };
 
 enum class TRANSFORM_WIDGET_MODE
@@ -80,6 +82,10 @@ struct EditorConfiguration
 	// (TempleDungeon) -- see EditorState::init().
 	std::string startupScenePath;
 
+	// Particle-emitter entities animate in the editor viewport. Mirrored into
+	// ParticleSystem::setEditorPreview() on load and on Save.
+	bool animateParticles;
+
 	template <class Archive>
 	void serialize(Archive& archive)
 	{
@@ -91,6 +97,10 @@ struct EditorConfiguration
 			CEREAL_NVP(snapZ),
 			CEREAL_NVP(snapAngle),
 			CEREAL_NVP(startupScenePath));
+
+		// Added later: its own try so an older editor.xml keeps every field
+		// above (a throw from the group would reset the whole config).
+		try { archive(CEREAL_NVP(animateParticles)); } catch (...) {}
 	}
 
 	EditorConfiguration() :
@@ -100,7 +110,8 @@ struct EditorConfiguration
 		snapY(0.25f),
 		snapZ(0.25f),
 		snapAngle(15.0f),
-		startupScenePath("")
+		startupScenePath(""),
+		animateParticles(true)
 	{}
 };
 
@@ -341,6 +352,12 @@ public:
     ImTransformControl::MODE getWidgetCoordMode() { return m_widgetCoordSet; }
     std::string getWidgetToolModeStr() { return m_selectedWidgetType; }
     std::string getWidgetCoordModeStr() { return m_selectedTransType; }
+
+    // Multi-selection rotate: move objects around the centre but keep each
+    // one's own rotation (Blender's "Affect Only Locations"). Stored file-local
+    // in the .cpp, not as a member, so the class layout is unchanged.
+    bool getAffectOnlyLocations() const;
+    void setAffectOnlyLocations(bool enabled);
 
     bool isEntitySelected() {
         if (!m_selectedEntities.empty()) {

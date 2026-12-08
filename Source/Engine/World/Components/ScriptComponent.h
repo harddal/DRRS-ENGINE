@@ -35,12 +35,16 @@
 // ripped out so the binding does not have to be re-derived if a script-driven
 // NPC hook is ever wanted again.
 #define _entity_script_npc_update        "void npcUpdate(int)"
+// A physics impact on this entity (ImpactScript). Details through the
+// physx::impact*() getters, valid only during the call.
+#define _entity_script_on_impact         "void onImpact(int)"
 
 enum class ScriptHook : uint8_t
 {
     Init, Update, Destroy,
     Interaction, Kill, Use, CanUse, LogicEvent, PlayerCollide,
     NpcUpdate,          // DEAD HOOK, see _entity_script_npc_update
+    Impact,
     Count
 };
 
@@ -60,6 +64,7 @@ inline const char* scriptHookDecl(ScriptHook h)
     case ScriptHook::LogicEvent:    return _entity_script_on_logic_event;
     case ScriptHook::PlayerCollide: return _entity_script_on_player_collide;
     case ScriptHook::NpcUpdate:     return _entity_script_npc_update;
+    case ScriptHook::Impact:        return _entity_script_on_impact;
     default:                        return "";
     }
 }

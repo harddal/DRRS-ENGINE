@@ -16,10 +16,13 @@
 #include "Extensions/CUnrealMeshFileLoader.h"
 #include "Extensions/CBloodShader.h"
 #include "Engine/Renderer/GLExt.h"
+#include "Engine/Debug/FrameProfiler.h"
 #include "Engine/Renderer/DxgiPresenter.h"
 #include "Engine/Renderer/ClusteredLightManager.h"
 #include "Engine/Renderer/DecalManager.h"
+#include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Brush/BrushManager.h"
+#include "Engine/Prop/PropManager.h"
 #include "Engine/Interface/ImTransformControl.h"
 
 #include <SSkinMeshBuffer.h>
@@ -315,6 +318,18 @@ float ShaderMaterialManager::alphaCutoff(irr::s32 materialType)
     return 0.0f;
 }
 
+float ShaderMaterialManager::cutoutRef(const irr::video::SMaterial& material)
+{
+    // Built-in alpha-tested materials carry their own reference in
+    // MaterialTypeParam; Irrlicht's default when it is left at 0 is 0.5.
+    if (material.MaterialType == irr::video::EMT_TRANSPARENT_ALPHA_CHANNEL_REF)
+        return (material.MaterialTypeParam > 0.0f) ? material.MaterialTypeParam : 0.5f;
+
+    // Custom GLSL materials discard inside the .frag, which nothing outside can
+    // see — the threshold is declared on the ShaderMaterial registration.
+    return alphaCutoff(material.MaterialType);
+}
+
 // Legacy per-object lighting: gather the 8 closest lights on the CPU and upload
 // them as uniform arrays. Used for preview scenes and as the fallback when
 // clustered lighting is disabled or below the driver feature floor.
@@ -386,7 +401,7 @@ void ShaderConstantSetCallBack::OnSetConstants(IMaterialRendererServices* servic
     int textureLayerID = SLOT_DIFFUSE;
     services->setPixelShaderConstant("tDiffuse", &textureLayerID, 1);
 
-    // Lightmap texture lives in material slot 1 (set by LightmapBaker::bakeScene).
+    // Lightmap texture lives in material slot 1 (set by LightmapBaker::flushPendingUploads).
     // Bind sampler and inform the shader whether a baked lightmap is present.
     int  lightmapLayerID = SLOT_LIGHT;
     float hasLightmap = (m_currentMaterial.TextureLayer[SLOT_LIGHT].Texture != nullptr) ? 1.0f : 0.0f;
@@ -421,6 +436,20 @@ void ShaderConstantSetCallBack::OnSetConstants(IMaterialRendererServices* servic
                         m_currentMaterial.TextureLayer[SLOT_ROUGHNESS].Texture ==
                         m_currentMaterial.TextureLayer[SLOT_METALLIC].Texture) ? 1.0f : 0.0f;
         services->setPixelShaderConstant("uHasORM", &hasORM, 1);
+
+        // Normal strength + parallax depth ride the NORMAL slot's texture
+        // matrix (MaterialLibrary::writeSlots): [0] = strength, [12] = parallax
+        // scale.  Identity — every material that never set it — decodes to
+        // strength 1, parallax off.  Read through a const ref: the non-const
+        // getter would allocate a matrix on m_currentMaterial every draw.
+        // Shaders never read gl_TextureMatrix, so the GL driver loading it is inert.
+        const irr::video::SMaterial& cm = m_currentMaterial;
+        const irr::core::matrix4& nm = cm.TextureLayer[SLOT_NORMAL].getTextureMatrix();
+        float normalStrength = nm[0];
+        float parallaxScale  = (hasNormal > 0.5f) ? nm[12] : 0.0f;
+        services->setPixelShaderConstant("uNormalStrength", &normalStrength, 1);
+        services->setPixelShaderConstant("uParallaxScale",  &parallaxScale,  1);
+        services->setPixelShaderConstant("uParallaxSteps",  &parallaxSteps,  1);
     }
 
     // Shadow map sampler — the RTT is bound once per frame to raw unit 11 by
@@ -429,6 +458,7 @@ void ShaderConstantSetCallBack::OnSetConstants(IMaterialRendererServices* servic
     {
         int shadowSlot = 11;
         services->setPixelShaderConstant("tShadowMap", &shadowSlot, 1);
+        services->setPixelShaderConstant("uShadowSoftness", &shadowSoftness, 1);
     }
 
     // -------------------------------------------------------------------------
@@ -924,6 +954,15 @@ void RenderManager::bindPerFrameTextures()
     // smuggled these textures in through material slots 2 and 3.
     GLExt::ActiveTexture(GL_TEXTURE0 + 11);
     glBindTexture(GL_TEXTURE_2D, m_shadowMapRTT ? m_shadowMapRTT->getNativeHandle() : 0);
+    if (m_shadowMapRTT)
+    {
+        // NEAREST: the atlas holds depths, and the "no caster" clear is
+        // kShadowClearDepth (1e6). A linear tap straddling a silhouette blends
+        // a real depth with 1e6, reads as "far", and lights up to a texel along
+        // every shadow edge. shadowFactorPCF's 3x3 taps do the softening.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
 
     auto* env = m_shaderConstantCallBack->envMap();
     GLExt::ActiveTexture(GL_TEXTURE0 + 12);
@@ -998,6 +1037,73 @@ static irr::scene::IMesh* posedMeshForNode(irr::scene::IAnimatedMeshSceneNode* n
     return node->getPosedMesh();
 }
 
+// ---------------------------------------------------------------------------
+// GPU stage timing for `perf` (FrameProfiler GPU_* stages). Timestamp queries
+// at fixed points of draw(); a ring of query sets is read back kRing frames
+// later, so nothing ever waits on the GPU. Idle unless a capture is running.
+// ---------------------------------------------------------------------------
+namespace GpuStageTimer
+{
+    enum Mark { SHADOW_BEGIN, SHADOW_END, SCENE_BEGIN, SCENE_END, PREPASS_BEGIN, PREPASS_END, FRAME_END, MARK_COUNT };
+
+    constexpr int kRing = 4;
+    static GLuint   s_q[kRing][MARK_COUNT] = {};
+    static unsigned s_issued[kRing] = {};   // bit per Mark issued in that slot's frame
+    static int      s_slot = 0;
+    static bool     s_init = false;
+    static bool     s_active = false;       // issuing marks this frame
+
+    static bool usable()
+    {
+        return GLExt::GenQueries && GLExt::QueryCounter && GLExt::GetQueryObjectiv && GLExt::GetQueryObjectui64v;
+    }
+
+    // Start of draw(): harvest the slot about to be reused, then decide
+    // whether this frame issues marks.
+    static void beginFrame()
+    {
+        s_active = false;
+        if (!usable())
+            return;
+        if (!s_init)
+        {
+            if (!FrameProfiler::capturing())
+                return;
+            GLExt::GenQueries(kRing * MARK_COUNT, &s_q[0][0]);
+            s_init = true;
+        }
+
+        s_slot = (s_slot + 1) % kRing;
+        const unsigned all = (1u << MARK_COUNT) - 1u;
+        if (s_issued[s_slot] == all)
+        {
+            GLint ready = 0;
+            GLExt::GetQueryObjectiv(s_q[s_slot][FRAME_END], GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (ready)
+            {
+                unsigned long long t[MARK_COUNT] = {};
+                for (int m = 0; m < MARK_COUNT; ++m)
+                    GLExt::GetQueryObjectui64v(s_q[s_slot][m], GL_QUERY_RESULT, &t[m]);
+                auto ms = [&](int a, int b) { return static_cast<double>(t[b] - t[a]) * 1.0e-6; };
+                FrameProfiler::add(FrameProfiler::GPU_SHADOW,  ms(SHADOW_BEGIN,  SHADOW_END));
+                FrameProfiler::add(FrameProfiler::GPU_SCENE,   ms(SCENE_BEGIN,   SCENE_END));
+                FrameProfiler::add(FrameProfiler::GPU_PREPASS, ms(PREPASS_BEGIN, PREPASS_END));
+                FrameProfiler::add(FrameProfiler::GPU_FRAME,   ms(SHADOW_BEGIN,  FRAME_END));
+            }
+        }
+        s_issued[s_slot] = 0;
+        s_active = FrameProfiler::capturing();
+    }
+
+    static void mark(Mark m)
+    {
+        if (!s_active)
+            return;
+        GLExt::QueryCounter(s_q[s_slot][m], GL_TIMESTAMP);
+        s_issued[s_slot] |= 1u << m;
+    }
+}
+
 // True when the node's world-space box lies entirely outside one plane of the
 // ACTIVE camera's frustum, so the manual passes below can skip it — and, for a
 // skinned node, skip the software skin posedMeshForNode() would otherwise pay.
@@ -1048,6 +1154,11 @@ static bool outsideActiveFrustum(irr::scene::ISceneManager* smgr, const irr::sce
     return false;
 }
 
+// What the shadow atlas is cleared to: "no caster", in the atlas's units of
+// linear light-space depth (world units). Anything past a light's radius gets no
+// light anyway, so any value well beyond every radius works.
+static constexpr float kShadowClearDepth = 1.0e6f;
+
 static irr::core::matrix4 bufferWorldTransform(const irr::core::matrix4& absolute,
                                                irr::scene::IAnimatedMesh* animMesh,
                                                irr::scene::IMesh* mesh,
@@ -1095,6 +1206,11 @@ void RenderManager::drawSceneDepth()
         if (node->isDebugObject())
             continue;
 
+        // Props with "Cast Shadows" unticked (collected once per shadow pass
+        // by drawShadowPass from PropManager).
+        if (m_nonShadowCasters.count(node))
+            continue;
+
         // The shadow camera is the active one here (drawShadowPass sets it and
         // calls render(), which rebuilds its frustum), so this is a cull
         // against the light's cone.
@@ -1129,13 +1245,31 @@ void RenderManager::drawSceneDepth()
             m_driver->setTransform(irr::video::ETS_WORLD,
                 bufferWorldTransform(absolute, animMesh, mesh, b));
 
+            const float alphaRef = ShaderMaterialManager::cutoutRef(src);
+
             irr::video::SMaterial dm;
             dm.MaterialType = static_cast<irr::video::E_MATERIAL_TYPE>(m_shadowDepthMat);
             dm.Lighting     = false;
-            // Front-face culling renders only back faces — a surface can never
-            // shadow itself, so the bias only has to cover solid thickness.
-            dm.FrontfaceCulling = true;
-            dm.BackfaceCulling  = false;
+            if (alphaRef > 0.0f)
+            {
+                // Cut-out cards (leaves, grass) are single-sided sheets: with
+                // front-face culling only the cards whose back faces the light
+                // would cast, so draw both sides. The depth shader discards
+                // the transparent texels (uAlphaRef via MaterialTypeParam); copy
+                // the whole layer so it samples with the source's wrap state.
+                dm.FrontfaceCulling  = false;
+                dm.BackfaceCulling   = false;
+                dm.MaterialTypeParam = alphaRef;
+                dm.TextureLayer[0]   = src.TextureLayer[0];
+            }
+            else
+            {
+                // Front-face culling renders only back faces — a surface can
+                // never shadow itself, so the bias only has to cover solid
+                // thickness.
+                dm.FrontfaceCulling = true;
+                dm.BackfaceCulling  = false;
+            }
             m_driver->setMaterial(dm);
             m_driver->drawMeshBuffer(mesh->getMeshBuffer(b));
         }
@@ -1168,11 +1302,26 @@ void RenderManager::drawShadowPass()
     if (m_device)
         m_sceneManager->getRootSceneNode()->OnAnimate(m_device->getTimer()->getTime());
 
+    // Props with "Cast Shadows" unticked. Rebuilt every pass rather than cached,
+    // so the editor checkbox takes effect immediately and a removed prop can
+    // never leave a dangling node pointer behind.
+    m_nonShadowCasters.clear();
+    if (PropManager::Get())
+        PropManager::Get()->collectNonShadowCasters(m_nonShadowCasters);
+
     // Save active camera so we can restore it after the shadow pass.
     irr::scene::ICameraSceneNode* prevCamera = m_sceneManager->getActiveCamera();
 
-    // Clear the whole atlas to "far" once, then render each caster into its quadrant.
-    m_driver->setRenderTarget(m_shadowMapRTT, true, true, irr::video::SColor(0xFFFFFFFF));
+    // Clear the whole atlas to "far" once, then render each caster into its
+    // quadrant. The atlas holds LINEAR light-space depth in world units (see
+    // shadow_depth.frag), so "far" is kShadowClearDepth, not 1.0 — an SColor
+    // clear tops out at 1.0, i.e. one metre, hence the raw glClear. Float
+    // attachments are not clamped on clear. The colour mask is forced on
+    // because glClear honours it; true is also what Irrlicht expects it to be.
+    m_driver->setRenderTarget(m_shadowMapRTT, false, true);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(kShadowClearDepth, kShadowClearDepth, kShadowClearDepth, kShadowClearDepth);
+    glClear(GL_COLOR_BUFFER_BIT);
     const irr::s32 atlasSize = static_cast<irr::s32>(m_shadowMapRTT->getSize().Width);
     const irr::s32 quad      = atlasSize / 2;
 
@@ -1215,10 +1364,16 @@ void RenderManager::drawShadowPass()
         m_shadowCamera->updateAbsolutePosition();
         m_shadowCamera->render();
 
-        // Atlas quadrant: slot 0 = bottom-left, 1 = bottom-right, 2 = top-left,
-        // 3 = top-right (GL window coords, y up — matches shadowRect UVs below).
-        const irr::s32 qx = (s & 1) * quad;
-        const irr::s32 qy = (s >> 1) * quad;
+        // Atlas quadrant, in IRRLICHT viewport coords (origin top-left, y down).
+        // COpenGLDriver::setViewPort flips y into GL's bottom-left origin
+        // (glViewport y = height - top - h), so qy = 0 lands in the TOP half of
+        // the GL texture. The shader samples raw GL texture coords, so the rect
+        // below is converted back into GL space (glY) — using qy directly made
+        // every receiver sample the quadrant opposite the one that was drawn,
+        // which is cleared to far depth, so nothing was ever in shadow.
+        const irr::s32 qx  = (s & 1) * quad;
+        const irr::s32 qy  = (s >> 1) * quad;
+        const irr::s32 glY = atlasSize - qy - quad;
         m_driver->setViewPort(irr::core::rect<irr::s32>(qx, qy, qx + quad, qy + quad));
 
         drawSceneDepth();
@@ -1230,7 +1385,7 @@ void RenderManager::drawShadowPass()
         m_shadowMats[s] = projView;
 
         m_shadowRects[s][0] = static_cast<float>(qx) / atlasSize;
-        m_shadowRects[s][1] = static_cast<float>(qy) / atlasSize;
+        m_shadowRects[s][1] = static_cast<float>(glY) / atlasSize;
         m_shadowRects[s][2] = static_cast<float>(quad) / atlasSize;
         m_shadowRects[s][3] = 1.0f;
         ++m_shadowCount;
@@ -1421,14 +1576,7 @@ void RenderManager::drawSkyboxPass(bool useClusters)
 // it, showing the sky instead.
 static float prepassAlphaRef(const irr::video::SMaterial& src)
 {
-    // Built-in alpha-tested materials carry their own reference in
-    // MaterialTypeParam; Irrlicht's default when it is left at 0 is 0.5.
-    if (src.MaterialType == irr::video::EMT_TRANSPARENT_ALPHA_CHANNEL_REF)
-        return (src.MaterialTypeParam > 0.0f) ? src.MaterialTypeParam : 0.5f;
-
-    // Custom GLSL materials discard inside the .frag, which nothing outside can
-    // see — the threshold is declared on the ShaderMaterial registration.
-    return ShaderMaterialManager::alphaCutoff(src.MaterialType);
+    return ShaderMaterialManager::cutoutRef(src);
 }
 
 void RenderManager::drawPrePass()
@@ -1438,6 +1586,7 @@ void RenderManager::drawPrePass()
 
     // Clear to (0,0,0,0): depth channel 0 marks "no geometry" (sky) for SSAO.
     m_driver->setRenderTarget(m_prepassRTT, true, true, irr::video::SColor(0, 0, 0, 0));
+    int draws = 0;   // `perf` PREPASS_DRAWS
 
     // Walk the scene graph and draw every opaque mesh buffer with the prepass
     // material — same traversal as drawTransparentPass with the opposite
@@ -1521,8 +1670,10 @@ void RenderManager::drawPrePass()
                 pm.TextureLayer[0] = src.TextureLayer[0];
             m_driver->setMaterial(pm);
             m_driver->drawMeshBuffer(mesh->getMeshBuffer(b));
+            ++draws;
         }
     }
+    FrameProfiler::add(FrameProfiler::PREPASS_DRAWS, draws);
 }
 
 void RenderManager::drawPrePassViewmodels()
@@ -1830,9 +1981,14 @@ void RenderManager::dumpShadowAtlas()
     glBindTexture(GL_TEXTURE_2D, 0);
     GLExt::ActiveTexture(GL_TEXTURE0);
 
+    // The atlas holds linear light-space depth in world units; texels no caster
+    // reached still hold kShadowClearDepth. Stats are over covered texels only.
+    const float clearThreshold = kShadowClearDepth * 0.5f;
+    auto covered = [clearThreshold](float v) { return v < clearThreshold; };
+
     double sum = 0.0;
     float  lo = 1e30f, hi = -1e30f;
-    size_t atClear = 0;          // texels still at the 1.0 the atlas is cleared to
+    size_t atClear = 0;
     double varSum  = 0.0;        // mean |difference| between horizontal neighbours
     size_t varCount = 0;
 
@@ -1841,18 +1997,21 @@ void RenderManager::dumpShadowAtlas()
         for (irr::u32 x = 0; x < w; ++x)
         {
             const float v = texels[static_cast<size_t>(y) * w + x];
+            if (!covered(v))
+            {
+                ++atClear;
+                continue;
+            }
             sum += v;
             if (v < lo) lo = v;
             if (v > hi) hi = v;
-            if (v >= 0.999f) ++atClear;
 
             // Only compare pairs where both texels hold geometry: the step at a
-            // silhouette edge is real detail in a depth map too, and counting it
-            // would bury the difference this test is looking for.
+            // silhouette edge is real detail in a depth map too.
             if (x + 1 < w)
             {
                 const float v2 = texels[static_cast<size_t>(y) * w + x + 1];
-                if (v < 0.999f && v2 < 0.999f)
+                if (covered(v2))
                 {
                     varSum += fabs(v2 - v);
                     ++varCount;
@@ -1861,16 +2020,130 @@ void RenderManager::dumpShadowAtlas()
         }
     }
 
-    const size_t total = static_cast<size_t>(w) * h;
-    const double mean  = sum / static_cast<double>(total);
+    const size_t total    = static_cast<size_t>(w) * h;
+    const size_t nCovered = total - atClear;
+    const double mean     = nCovered ? sum / static_cast<double>(nCovered) : 0.0;
     const double neighbourDelta = varCount ? varSum / static_cast<double>(varCount) : 0.0;
+    if (!nCovered) { lo = hi = 0.0f; }
 
-    spdlog::info("shadow atlas {}x{}: min={:.4f} max={:.4f} mean={:.4f} cleared={:.1f}%",
-        w, h, lo, hi, mean, 100.0 * atClear / total);
+    spdlog::info("shadow atlas {}x{}: covered {:.1f}%, linear depth min={:.3f} max={:.3f} mean={:.3f} (world units)",
+        w, h, 100.0 * nCovered / total, lo, hi, mean);
     spdlog::info("  mean |neighbour delta| over covered texels = {:.5f} ({} pairs)",
         neighbourDelta, varCount);
-    spdlog::info("  < ~0.002 reads as a DEPTH ramp; > ~0.02 reads as a shaded "
-                 "scene render, i.e. the depth shader override is not landing");
+    spdlog::info("  covered depths should lie within each light's radius; a [0,1] "
+                 "colour-like spread means the depth shader is not landing");
+
+    // Mapping probe: do the shadow matrix + atlas rect the RECEIVERS use land
+    // on what the caster pass actually drew? Casts a 9x9 grid of rays across
+    // each caster's cone, projects each hit exactly as
+    // shadowFactorPCF() does, and checks the atlas there holds a depth at or
+    // behind the hit (the caster pass stores back faces) rather than the
+    // clear. The opposite half of the atlas is sampled too, which is where the
+    // pre-2026-12-01 rect pointed (Irrlicht's viewport y flip was not undone).
+    if (m_clusteredLights)
+    {
+        for (int s = 0; s < m_shadowCount && s < 4; ++s)
+        {
+            auto* ln = m_clusteredLights->shadowCaster(s);
+            if (!ln || m_shadowRects[s][3] < 0.5f)
+                continue;
+
+            const irr::video::SLight& ld = ln->getLightData();
+            const irr::core::vector3df lp = ln->getAbsolutePosition();
+            irr::core::vector3df fwd(0.f, 0.f, 1.f);
+            ln->getAbsoluteTransformation().rotateVect(fwd);
+            fwd.normalize();
+            const irr::core::vector3df upRef = (fabsf(fwd.Y) < 0.99f)
+                ? irr::core::vector3df(0.f, 1.f, 0.f) : irr::core::vector3df(1.f, 0.f, 0.f);
+            irr::core::vector3df right = upRef.crossProduct(fwd);
+            right.normalize();
+            const irr::core::vector3df up2 = fwd.crossProduct(right);
+            const float range   = ld.Radius > 0.0f ? ld.Radius : 200.0f;
+            const float tanHalf = tanf(ld.OuterCone * 0.5f * irr::core::DEGTORAD);
+
+            const float* rect = m_shadowRects[s];
+            auto sampleAt = [&](float rectY, float sx, float sy)
+            {
+                const float u = rect[0] + sx * rect[2];
+                const float v = rectY   + sy * rect[2];
+                const irr::s32 tx = irr::core::clamp(static_cast<irr::s32>(u * w), 0, static_cast<irr::s32>(w) - 1);
+                const irr::s32 ty = irr::core::clamp(static_cast<irr::s32>(v * h), 0, static_cast<irr::s32>(h) - 1);
+                return texels[static_cast<size_t>(ty) * w + tx];   // row 0 = GL t = 0
+            };
+
+            // The window depth the atlas used to hold, for the old-bias verdict:
+            // Irrlicht's LH projection (near 0.1, far = radius) maps view depth d
+            // to D3D-style [0,1] NDC, which GL then maps into [0.5, 1].
+            const float nearZ = 0.1f, farZ = range;
+            auto oldWindowDepth = [&](float d)
+            {
+                return 0.5f + 0.5f * farZ * (d - nearZ) / ((farZ - nearZ) * d);
+            };
+
+            int rays = 0, hits = 0, agreeNow = 0, agreeOpposite = 0;
+            int receivers = 0, shadowedNow = 0, shadowedOld = 0;
+            float closestGap = 1e30f;
+            // A 9x9 grid across the cone (corners outside the circle skipped).
+            for (int gy = -4; gy <= 4; ++gy)
+            for (int gx = -4; gx <= 4; ++gx)
+            {
+                const float ox = gx / 4.0f, oy = gy / 4.0f;
+                if (ox * ox + oy * oy > 1.0f)
+                    continue;
+                ++rays;
+                irr::core::vector3df dir = fwd + (right * ox + up2 * oy) * tanHalf;
+                dir.normalize();
+                irr::core::vector3df hit;
+                if (!getNodeFromRaycast(lp + dir * 0.3f, lp + dir * range, hit))
+                    continue;
+                float clip[4];
+                m_shadowMats[s].transformVect(clip, hit);
+                if (clip[3] <= 0.0f)
+                    continue;
+                ++hits;
+                const float d  = clip[3];   // linear light-space depth of the hit
+                const float sx = clip[0] / d * 0.5f + 0.5f;
+                const float sy = clip[1] / d * 0.5f + 0.5f;
+                const float dNow      = sampleAt(rect[1], sx, sy);
+                const float dOpposite = sampleAt(1.0f - rect[1] - rect[2], sx, sy);
+                if (covered(dNow) && dNow >= d - 0.05f)           ++agreeNow;
+                if (covered(dOpposite) && dOpposite >= d - 0.05f) ++agreeOpposite;
+
+                // A receiver BEHIND the caster: walk on along the same ray (so
+                // it projects to the same texel) to the first surface past the
+                // stored depth. It must come out shadowed.
+                if (!covered(dNow))
+                    continue;
+                irr::core::vector3df from = hit;
+                for (int k = 0; k < 4; ++k)
+                {
+                    irr::core::vector3df next;
+                    if (!getNodeFromRaycast(from + dir * 0.02f, lp + dir * range, next))
+                        break;
+                    float c2[4];
+                    m_shadowMats[s].transformVect(c2, next);
+                    if (c2[3] > dNow + 0.001f)
+                    {
+                        ++receivers;
+                        closestGap = (std::min)(closestGap, c2[3] - dNow);
+                        if (c2[3] - m_shadowBias > dNow)
+                            ++shadowedNow;
+                        if (oldWindowDepth(c2[3]) - 0.002f > oldWindowDepth(dNow))
+                            ++shadowedOld;
+                        break;
+                    }
+                    from = next;
+                }
+            }
+            spdlog::info("  slot {} (rect y {:.2f}): {} of {} probe rays hit geometry; the atlas holds "
+                         "that geometry at the receivers' mapping for {}, at the opposite half for {}",
+                         s, rect[1], hits, rays, agreeNow, agreeOpposite);
+            if (receivers)
+                spdlog::info("    {} receiver(s) behind a caster (closest {:.2f} behind it): shadowed by "
+                             "the linear test for {}, by the old NDC bias for {}",
+                             receivers, closestGap, shadowedNow, shadowedOld);
+        }
+    }
 
     // Downsampled PNG so the file stays reasonable at a 4096 atlas.
     const irr::u32 step = (w > 1024) ? w / 1024 : 1;
@@ -1882,9 +2155,11 @@ void RenderManager::dumpShadowAtlas()
         for (irr::u32 y = 0; y < oh; ++y)
             for (irr::u32 x = 0; x < ow; ++x)
             {
+                // Linear depth scaled by the deepest covered texel; uncovered = white.
                 const float v = texels[static_cast<size_t>(y * step) * w + x * step];
+                const float n = covered(v) && hi > 0.0f ? v / hi : 1.0f;
                 const irr::u32 g = static_cast<irr::u32>(
-                    irr::core::clamp(v, 0.0f, 1.0f) * 255.0f);
+                    irr::core::clamp(n, 0.0f, 1.0f) * 255.0f);
                 img->setPixel(x, y, irr::video::SColor(255, g, g, g));
             }
         const char* path = "shadow_atlas_dump.png";
@@ -2314,6 +2589,8 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
     m_hairCallback       = new HairShaderCallback;
     m_hairBlendCallback  = new HairShaderCallback;
     m_hairBlendCallback->setBlendPass(true);
+    m_foliageCallback    = new FoliageShaderCallback(0.5f);
+    m_grassCallback      = new FoliageShaderCallback(0.4f);
 
     m_waterCallback = new WaterShaderCallback;
     if (!m_waterCallback)
@@ -2522,21 +2799,37 @@ RenderManager::~RenderManager()
     if (m_prepassRTT) m_driver->removeTexture(m_prepassRTT);
     if (m_ssaoRTT[0]) m_driver->removeTexture(m_ssaoRTT[0]);
     if (m_ssaoRTT[1]) m_driver->removeTexture(m_ssaoRTT[1]);
-    delete m_prepassCallback;
-    delete m_ssaoGenCallback;
-    delete m_ssaoBlurCallback;
-    delete m_ssaoApplyCallback;
-    delete m_blitCallback;
-    delete m_fxaaCallback;
-    delete m_bloomBrightCallback;
-    delete m_bloomBlurHCallback;
-    delete m_bloomBlurVCallback;
-    delete m_bloomCompositeCallback;
-    delete m_tonemapCallback;
-    delete m_sharpenCallback;
-    delete m_radiationCallback;
-    delete m_underwaterCallback;
-    delete m_lumMeasureCallback;
+    // Shader callbacks are REFERENCE-COUNTED, never deleted. Each one was born
+    // with a count of 1 (ours), and the GLSL material renderer it was handed to
+    // grab()bed it (COpenGLSLMaterialRenderer.cpp:61/82) and drop()s it in its
+    // own destructor -- which runs inside m_device->drop() at the bottom of this
+    // function. Deleting them here freed them under those renderers: the driver
+    // then drop()ped freed memory, an intermittent 0xC0000005 at exit (seen
+    // 2026-12-02, symbolized to ~COpenGLSLMaterialRenderer). Releasing only our
+    // reference is order-independent: whoever lets go last frees it, and a
+    // callback whose shader failed to compile (never grabbed) is freed now.
+    auto release = [](auto*& callback) {
+        if (callback)
+        {
+            callback->drop();
+            callback = nullptr;
+        }
+    };
+    release(m_prepassCallback);
+    release(m_ssaoGenCallback);
+    release(m_ssaoBlurCallback);
+    release(m_ssaoApplyCallback);
+    release(m_blitCallback);
+    release(m_fxaaCallback);
+    release(m_bloomBrightCallback);
+    release(m_bloomBlurHCallback);
+    release(m_bloomBlurVCallback);
+    release(m_bloomCompositeCallback);
+    release(m_tonemapCallback);
+    release(m_sharpenCallback);
+    release(m_radiationCallback);
+    release(m_underwaterCallback);
+    release(m_lumMeasureCallback);
 
     // Order matters. ImGui_ImplOpenGL3_Shutdown() destroys the platform windows —
     // calling our WGL destroy hook for each — and only afterwards clears the renderer
@@ -3135,6 +3428,7 @@ void RenderManager::draw(f32 dt)
 
     // Decide the render resolution ONCE per frame, before any pass runs, so it
     // cannot change mid-frame and desync the RTT chain from the GL viewport.
+    GpuStageTimer::beginFrame();
     updateRenderSize();
 
     // Keep the active camera matched to the render resolution. Irrlicht seeds a
@@ -3244,8 +3538,13 @@ void RenderManager::draw(f32 dt)
         m_defaultSkyDome->setVisible(false);
 
     // Shadow depth pre-pass — renders each assigned caster into its atlas quadrant.
+    GpuStageTimer::mark(GpuStageTimer::SHADOW_BEGIN);
     if (!PresentDiag::s_noShadow)
+    {
+        FrameProfiler::Scope prof(FrameProfiler::CPU_SHADOW);
         drawShadowPass();
+    }
+    GpuStageTimer::mark(GpuStageTimer::SHADOW_END);
 
     // Refresh the UBO with this frame's shadow matrices/rects (the earlier fill
     // ran before the shadow pass and carried last frame's).
@@ -3257,8 +3556,12 @@ void RenderManager::draw(f32 dt)
     if (m_sky3dEnabled)
         drawSkyboxPass(clustersOn);
 
+    GpuStageTimer::mark(GpuStageTimer::SCENE_BEGIN);
     if (!PresentDiag::s_noDrawAll)
+    {
+        FrameProfiler::Scope prof(FrameProfiler::CPU_SCENE);
         m_sceneManager->drawAll();
+    }
     else if (PresentDiag::s_loadRects > 0)
     {
         // Same GPU load as the stripped path, but landing in the scene FBO.
@@ -3285,11 +3588,17 @@ void RenderManager::draw(f32 dt)
     // Everything else drawn after the pre-pass (water, particles, decals) uses
     // the default LESSEQUAL and so passes on equal depth, which is why this only
     // ever bit the one pass that deliberately uses LESS.
+    GpuStageTimer::mark(GpuStageTimer::SCENE_END);
     drawHairBlendPass();
 
     // Thin geometry pre-pass (opaque only — viewmodels are stamped in later by
     // drawPrePassViewmodels). Consumed by decals, SSAO, and soft particles.
-    drawPrePass();
+    GpuStageTimer::mark(GpuStageTimer::PREPASS_BEGIN);
+    {
+        FrameProfiler::Scope prof(FrameProfiler::CPU_PREPASS);
+        drawPrePass();
+    }
+    GpuStageTimer::mark(GpuStageTimer::PREPASS_END);
 
     // Screen-space decals — composited into the HDR scene between opaques and
     // transparents, so beams/tracers/water draw over them. Unlike SSAO's gentle
@@ -3636,7 +3945,9 @@ void RenderManager::draw(f32 dt)
 				continue;
 			}
 
-			auto src_rect = irr::core::rect<s32>(0, 0, image.image->getSize().Width, image.image->getSize().Height);
+			auto src_rect = image.hasSrcRect
+				? image.srcRect
+				: irr::core::rect<s32>(0, 0, image.image->getSize().Width, image.image->getSize().Height);
 
 			if (image.isScaled) {
 				irr::video::SColor corners[4] = { image.color, image.color, image.color, image.color };
@@ -3682,6 +3993,7 @@ void RenderManager::draw(f32 dt)
 	//m_driver->runAllOcclusionQueries(false);
 	//m_driver->updateAllOcclusionQueries();
 
+    GpuStageTimer::mark(GpuStageTimer::FRAME_END);
     PresentDiag::beforeSwap(m_driver);
     m_driver->endScene();
     PresentDiag::afterSwap(m_driver);
@@ -3692,6 +4004,28 @@ void RenderManager::draw(f32 dt)
 float HairShaderCallback::s_coreCutoff = 0.0f;
 float HairShaderCallback::s_fringeGain = 1.0f;
 float HairShaderCallback::s_coreOff    = 0.0f;
+
+FoliageShaderCallback::Tuning FoliageShaderCallback::s_tuning;
+float ShaderConstantSetCallBack::shadowSoftness = 1.5f;
+float ShaderConstantSetCallBack::parallaxSteps  = 24.0f;
+
+void FoliageShaderCallback::OnSetConstants(IMaterialRendererServices* services, s32 userData)
+{
+    ShaderConstantSetCallBack::OnSetConstants(services, userData);
+
+    float isLeaf = FoliagePrep::isLeafTexture(currentMaterial().getTexture(SLOT_DIFFUSE)) ? 1.0f : 0.0f;
+    services->setPixelShaderConstant("uIsLeaf",            &isLeaf,              1);
+    services->setPixelShaderConstant("uAlphaCutoff",       &m_alphaCutoff,       1);
+    services->setPixelShaderConstant("uFoliageWrap",       &s_tuning.wrap,         1);
+    services->setPixelShaderConstant("uFoliageTrans",      &s_tuning.transmission, 1);
+    services->setPixelShaderConstant("uFoliageTransPower", &s_tuning.transPower,   1);
+    services->setPixelShaderConstant("uFoliageAO",         &s_tuning.ao,           1);
+    services->setPixelShaderConstant("uFoliageHemi",       &s_tuning.hemi,         1);
+    services->setPixelShaderConstant("uFoliageCard",       &s_tuning.card,         1);
+    services->setPixelShaderConstant("uFoliageSpec",       &s_tuning.specular,     1);
+    services->setPixelShaderConstant("uFoliageNormalMap",  &s_tuning.normalMap,    1);
+    services->setPixelShaderConstant("uFoliageDebug",      &s_tuning.debug,        1);
+}
 
 void HairShaderCallback::reportBinding(bool isFringe, bool blendOk, bool cutoffOk)
 {
@@ -3856,25 +4190,41 @@ void RenderManager::createDefaultShaders()
         m_waterCallback, EMT_TRANSPARENT_VERTEX_ALPHA, 0, EGSL_DEFAULT);
     ShaderMaterialManager::add(waterShader);
 
-    // Foliage shader — alpha-tested leaves / billboard foliage using the standard
-    // PBR vertex shader with a custom fragment that discards below an alpha threshold.
-    createShaderMaterial("foliage",
-        "content/shader/foliage.frag",
-        "content/shader/phong_perpixel.vert",
-        EMT_TRANSPARENT_ALPHA_CHANNEL_REF,
-        EPST_PS_2_0, EVST_VS_2_0,
-        0.5f);   // prepass cut-out: ALPHA_CUTOFF in foliage.frag
+    // Foliage + grass — one fragment shader (foliage.frag, GENERATED by
+    // Tools/assemble_character_shaders.py: phong_perpixel's shadows / spots /
+    // clusters / env map plus canopy-normal leaf lighting), two vertex shaders.
+    // Leaf buffers are found and prepared at load by FoliagePrep; the callback
+    // only looks the verdict up. Each ShaderMaterial::alphaCutoff (prepass)
+    // matches its callback's uAlphaCutoff (shaded pass).
+    {
+        ShaderMaterial foliageShader("foliage");
+        foliageShader.alphaCutoff = 0.5f;
+        foliageShader.material = m_gpu->addHighLevelShaderMaterialFromFiles(
+            "content/shader/foliage.vert", "main", EVST_VS_2_0,
+            "content/shader/foliage.frag", "main", EPST_PS_2_0,
+            m_foliageCallback, EMT_TRANSPARENT_ALPHA_CHANNEL_REF, 0, EGSL_DEFAULT);
+        if (foliageShader.material < 0)
+            spdlog::error("RenderManager: shader 'foliage' (foliage.vert, foliage.frag) FAILED "
+                          "to build - foliage props will render wrong");
+        ShaderMaterialManager::add(foliageShader);
+    }
 
-    // Grass shader — wind-animated vertex displacement on low-polygon grass patches.
+    // Grass — the same fragment shader over a wind-swayed vertex shader.
     // NOTE: grass.vert displaces vertices for wind and the prepass does not, so
     // the prepass silhouette lags the shaded one by the sway amplitude. The
-    // cut-out below is still what keeps grass from stamping solid quads.
-    createShaderMaterial("grass",
-        "content/shader/grass.frag",
-        "content/shader/grass.vert",
-        EMT_SOLID,
-        EPST_PS_2_0, EVST_VS_2_0,
-        0.4f);   // prepass cut-out: ALPHA_CUTOFF in grass.frag
+    // cut-out is still what keeps grass from stamping solid quads.
+    {
+        ShaderMaterial grassShader("grass");
+        grassShader.alphaCutoff = 0.4f;
+        grassShader.material = m_gpu->addHighLevelShaderMaterialFromFiles(
+            "content/shader/grass.vert",   "main", EVST_VS_2_0,
+            "content/shader/foliage.frag", "main", EPST_PS_2_0,
+            m_grassCallback, EMT_SOLID, 0, EGSL_DEFAULT);
+        if (grassShader.material < 0)
+            spdlog::error("RenderManager: shader 'grass' (grass.vert, foliage.frag) FAILED "
+                          "to build - grass props will render wrong");
+        ShaderMaterialManager::add(grassShader);
+    }
 
     // Terrain blend shader — splat map blending over original diffuse, reuses phong_perpixel.vert.
     {

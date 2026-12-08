@@ -50,7 +50,7 @@ void EditorInterface::draw_window_hierarchy()
 					if (ImGui::Selectable(brush.name.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns))
 					{
 						g_sceneInteractor.setSelectedBrush(brush.id);
-						m_windowData.draw_window_brush_editor = true;
+						showExclusivePanel(ExclusivePanel::BRUSH);
 					}
 					ImGui::PopID();
 				}
@@ -92,7 +92,7 @@ void EditorInterface::draw_window_hierarchy()
 				{
 					g_sceneInteractor.setSelectedEntity(desc.id);
 					g_currentSelectedObjectType = static_cast<unsigned int>(SELECTED_OBJECT_TYPE::ENTITY);
-					m_windowData.draw_window_prop_ent = true;
+					showExclusivePanel(ExclusivePanel::ENTITY);
 				}
 			}
 			ImGui::PopID();

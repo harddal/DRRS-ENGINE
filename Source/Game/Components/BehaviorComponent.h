@@ -67,6 +67,60 @@ struct BehaviorComponent : anax::Component
         m_serializedProps = props;
     }
 
+    // Direct access to one key of the serialized "key=val|key=val" blob, for
+    // when no behaviour object exists to go through -- i.e. always in the editor,
+    // where BehaviorSystem never builds one. Used by EntityRefs to rename and
+    // remap ENTITY / ENTITY_LIST properties. Keys match EXACTLY (unlike the
+    // substring find in applyPropertiesToBehavior, where "Route=" would also
+    // match inside "Patrol Route=").
+    std::string getSerializedProp(const std::string& key, bool* found = nullptr) const
+    {
+        if (found) *found = false;
+        size_t start = 0;
+        while (start <= m_serializedProps.size())
+        {
+            size_t end = m_serializedProps.find('|', start);
+            if (end == std::string::npos) end = m_serializedProps.size();
+            const size_t eq = m_serializedProps.find('=', start);
+            if (eq != std::string::npos && eq < end && m_serializedProps.compare(start, eq - start, key) == 0)
+            {
+                if (found) *found = true;
+                return m_serializedProps.substr(eq + 1, end - eq - 1);
+            }
+            start = end + 1;
+        }
+        return std::string();
+    }
+
+    // Replaces the key's value, or appends key=value if the key is absent.
+    void setSerializedProp(const std::string& key, const std::string& value)
+    {
+        std::string out;
+        bool replaced = false;
+        size_t start = 0;
+        while (start < m_serializedProps.size())
+        {
+            size_t end = m_serializedProps.find('|', start);
+            if (end == std::string::npos) end = m_serializedProps.size();
+            std::string entry = m_serializedProps.substr(start, end - start);
+            const size_t eq = entry.find('=');
+            if (eq != std::string::npos && entry.compare(0, eq, key) == 0)
+            {
+                entry = key + "=" + value;
+                replaced = true;
+            }
+            if (!out.empty()) out += '|';
+            out += entry;
+            start = end + 1;
+        }
+        if (!replaced)
+        {
+            if (!out.empty()) out += '|';
+            out += key + "=" + value;
+        }
+        m_serializedProps = out;
+    }
+
     BehaviorComponent() {}
 
 private:

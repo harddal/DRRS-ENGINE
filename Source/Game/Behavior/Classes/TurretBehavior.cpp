@@ -57,6 +57,10 @@ void TurretBehavior::init(anax::Entity& entity)
         float coronaSize = 0.3f * m_entityScale;
         m_coronaNode = RenderManager::Get()->sceneManager()->addBillboardSceneNode(
             m_boneLight, irr::core::dimension2df(coronaSize, coronaSize), irr::core::vector3df(0.0f, 0.0f, 0.0f));
+        // Our own reference: the parent is a joint of the turret's mesh node,
+        // which RenderSystem may delete BEFORE destroy() runs (anax notifies
+        // systems in unordered_map order). See destroy().
+        m_coronaNode->grab();
         m_coronaNode->setMaterialTexture(0, RenderManager::Get()->driver()->getTexture("content/texture/particle/flare.png"));
         m_coronaNode->setMaterialFlag(irr::video::EMF_LIGHTING,         false);
         m_coronaNode->setMaterialFlag(irr::video::EMF_ZWRITE_ENABLE,    false);
@@ -335,6 +339,7 @@ void TurretBehavior::createMuzzleFlash()
     {
         m_muzzleStarNode = RenderManager::Get()->sceneManager()->addBillboardSceneNode(
             m_boneFirespot, irr::core::dimension2df(1.2f * m_entityScale, 1.2f * m_entityScale), vector3df(0.0f, 0.0f, 0.0f));
+        m_muzzleStarNode->grab();   // joint-parented: see destroy()
         m_muzzleStarNode->setMaterialFlag(irr::video::EMF_LIGHTING,      false);
         m_muzzleStarNode->setMaterialFlag(irr::video::EMF_ZWRITE_ENABLE, false);
         m_muzzleStarNode->setMaterialFlag(irr::video::EMF_BLEND_OPERATION, true);
@@ -352,6 +357,8 @@ void TurretBehavior::createMuzzleFlash()
         m_muzzleLightNode = RenderManager::Get()->sceneManager()->addLightSceneNode(
             m_boneFirespot, vector3df(0.0f, 0.0f, 0.0f),
             irr::video::SColorf(1.0f, 0.8f, 0.3f), 3.0f * m_entityScale);
+        if (m_muzzleLightNode)
+            m_muzzleLightNode->grab();   // joint-parented: see destroy()
     }
     if (m_muzzleLightNode)
     {
@@ -586,7 +593,13 @@ void TurretBehavior::destroy(anax::Entity& entity)
         if (tb.node) tb.node->remove();
     m_tracerBeams.clear();
 
-    if (m_muzzleStarNode)  { m_muzzleStarNode->remove();  m_muzzleStarNode  = nullptr; }
-    if (m_muzzleLightNode) { m_muzzleLightNode->remove(); m_muzzleLightNode = nullptr; }
-    if (m_coronaNode)      { m_coronaNode->remove();      m_coronaNode      = nullptr; }
+    // These three hang off joints of the turret's own mesh node, and on a scene
+    // clear RenderSystem::onEntityRemoved may already have deleted that node
+    // (anax visits systems in unordered_map order, so it is not ours to pick).
+    // Each holds its own grab(): a dying parent only unlinks it (Parent = 0),
+    // remove() is then a no-op, and our drop() frees it. Without the grab this
+    // was a use-after-free that crashed whenever the block had been reused.
+    if (m_muzzleStarNode)  { m_muzzleStarNode->remove();  m_muzzleStarNode->drop();  m_muzzleStarNode  = nullptr; }
+    if (m_muzzleLightNode) { m_muzzleLightNode->remove(); m_muzzleLightNode->drop(); m_muzzleLightNode = nullptr; }
+    if (m_coronaNode)      { m_coronaNode->remove();      m_coronaNode->drop();      m_coronaNode      = nullptr; }
 }

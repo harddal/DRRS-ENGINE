@@ -11,7 +11,7 @@ struct EditorWindowData
 
 	bool draw_window_hiearchy          = true;
 	bool draw_window_prop_ent          = true;
-	bool draw_window_prop_scene        = true;
+	bool draw_window_prop_scene        = false; // closed by its Save/Cancel only
 	bool draw_window_help_about        = false;
 	bool draw_window_spawn_entity      = true;
     bool draw_window_spawn_prefab      = false;
@@ -28,7 +28,7 @@ struct EditorWindowData
     bool draw_window_prop_prop         = false;
     bool draw_window_vegetation_painter = false;
     bool draw_window_texture_painter    = false;
-    bool draw_window_brush_editor       = true;
+    bool draw_window_brush_editor       = false;
     bool draw_window_viewport           = true;
     bool draw_window_script_editor      = false;
     bool draw_window_particle_designer  = false;
@@ -100,6 +100,16 @@ namespace EditorInterface
     void draw_window_mixamo_importer();
     void draw_toolbar();
     void draw_statusbar();
+
+    // Entity Properties, Brush Editor and Constraint Tool: exactly one is open.
+    // Every way in (toolbar, shortcut, menu, hierarchy click) goes through
+    // showExclusivePanel; nothing switches one off except selecting another.
+    // Closing the Brush Editor or leaving the Constraint Tool any other way
+    // (window X, Esc, a painter taking over) falls back to Entity.
+    enum class ExclusivePanel { ENTITY, BRUSH, CONSTRAINT };
+    void showExclusivePanel(ExclusivePanel panel);   // on, and the other two off
+    bool isExclusivePanelOpen(ExclusivePanel panel);
+    void ensureExclusivePanel();                     // per frame: none open -> Entity
 
     // requestId identifies the calling field; the caller polls g_textureBrowserRequestID
     // against its own id and reads g_currentSelectedTexture (full "content/texture/....ext"

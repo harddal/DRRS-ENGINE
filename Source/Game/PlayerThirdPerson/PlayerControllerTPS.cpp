@@ -2,6 +2,7 @@
 
 #include "Engine/Input/InputManager.h"
 #include "Engine/Physics/PhysicsManager.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/World/WorldManager.h"
 
@@ -2494,6 +2495,15 @@ void PlayerControllerTPS::performStrike(anax::Entity& player)
 	float reach = static_cast<float>(atof(world->getCVarValue(k_attackReachCvar).c_str()));
 	if (reach <= 0.01f)
 		reach = k_attackReach;
+
+	// Cloth is not an entity: the sword's arc cuts it (Phase 4b), at the
+	// height and reach the swing tests entities at.
+	{
+		const float half = toRadians(k_attackArcDeg * 0.5f);
+		ClothManager::get().slashArc(origin,
+			vector3df(sinf(yawRad - half), 0.0f, cosf(yawRad - half)),
+			vector3df(sinf(yawRad + half), 0.0f, cosf(yawRad + half)), reach);
+	}
 
 	const bool light = (m_attackKind == AttackKind::Light);
 

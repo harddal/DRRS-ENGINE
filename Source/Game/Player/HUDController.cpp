@@ -1,6 +1,7 @@
 #include "HUDController.h"
 
 #include <cmath>
+#include <string>
 
 #include "Engine/Engine.h"
 #include "Game/Item/ItemDatabase.h"
@@ -22,35 +23,24 @@ void HUDController::init()
 		spdlog::error("Failed to load texture asset: m_crosshair_interact");
 	}
 
-	m_healthbar_background = RenderManager::Get()->driver()->getTexture("content/texture/ui/healthbar_background.png");
-	if (!m_healthbar_background) {
-		spdlog::error("Failed to load texture asset: m_healthbar_background");
-	}
+	auto loadHud = [](const char* path) -> irr::video::ITexture* {
+		irr::video::ITexture* tex = RenderManager::Get()->driver()->getTexture(path);
+		if (!tex) {
+			spdlog::error("Failed to load HUD texture: {}", path);
+		}
+		return tex;
+	};
 
-	m_health_icon_empty = RenderManager::Get()->driver()->getTexture("content/texture/ui/health_icon_empty.png");
-	if (!m_health_icon_empty) {
-		spdlog::error("Failed to load texture asset: m_health_icon_empty");
-	}
+	m_bar_back    = loadHud("content/texture/ui/HUD/ProgressBar_05/BarV5_Bar.png");
+	m_bar_border  = loadHud("content/texture/ui/HUD/ProgressBar_05/BarV5_ProgressBarBorder.png");
+	m_health_fill = loadHud("content/texture/ui/HUD/ProgressBar_05/BarV5_ProgressBar.png");
+	m_health_icon = loadHud("content/texture/ui/HUD/Icons/Icon28.png");
+	m_breath_fill = loadHud("content/texture/ui/HUD/ProgressBar_09/BarV9_ProgressBar.png");
+	m_breath_icon = loadHud("content/texture/ui/HUD/Icons/Icon11.png");
 
-	m_health_icon_full = RenderManager::Get()->driver()->getTexture("content/texture/ui/health_icon_full.png");
-	if (!m_health_icon_full) {
-		spdlog::error("Failed to load texture asset: m_health_icon_full");
-	}
+	m_ammobackground = loadHud("content/texture/ui/HUD/Icons/Arrows03.png");
+	m_ammoFont.load("content/texture/font/hud_condensed_bold.json");
 
-	m_healthbar_empty = RenderManager::Get()->driver()->getTexture("content/texture/ui/healthbar_empty.png");
-	if (!m_healthbar_empty) {
-		spdlog::error("Failed to load texture asset: m_healthbar_empty");
-	}
-
-	m_healthbar_full = RenderManager::Get()->driver()->getTexture("content/texture/ui/healthbar_full.png");
-	if (!m_healthbar_full) {
-		spdlog::error("Failed to load texture asset: m_healthbar_full");
-	}
-
-	m_ammobackground = RenderManager::Get()->driver()->getTexture("content/texture/ui/ammo_background.png");
-	if (!m_ammobackground) {
-		spdlog::error("Failed to load texture asset: m_ammobackground");
-	}
 }
 
 void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
@@ -59,10 +49,6 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 
 	const float uiScale = static_cast<float>(RenderManager::Get()->getConfiguration().height) / 1080.0f;
 	auto S = [uiScale](int px) -> int { return static_cast<int>(px * uiScale); };
-	auto imgDest = [&S](irr::video::ITexture* tex, int x, int y) -> irr::core::rect<irr::s32> {
-		return irr::core::rect<irr::s32>(x, y, x + S(tex->getSize().Width), y + S(tex->getSize().Height));
-	};
-
 	const int screenW = RenderManager::Get()->getConfiguration().width;
 	const int screenH = RenderManager::Get()->getConfiguration().height;
 	const irr::core::vector2di crosshairCenter(
@@ -171,199 +157,139 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 				}
 			}
 
+			// --- VITALS (health + breath) ---
+			// Two bars stacked bottom-left, Wenrexa UI kit art: a dark back plate,
+			// the coloured fill on top of it, then the segmented frame over both
+			// (its four cells read as quarters). Layout is in 1080p pixels and goes
+			// through S(); the bars draw at kBar x the kit's native size.
+			//
+			// The fills are flat colour, so a partial bar is the whole fill texture
+			// squeezed into a narrower rect -- identical to cropping it, and it
+			// needs no source-rect support in RenderManager::Image2D.
+			const double now   = Engine::Get()->getCurrentTime();   // ms
+			const float  pulse = 0.5f + 0.5f * sinf(static_cast<float>(now) * 0.012f);   // ~2 Hz
+
+			constexpr float kBar      = 1.25f;
+			constexpr int   kMargin   = 28;    // from the left and bottom edges
+			constexpr int   kIconCol  = 64;    // icon column width; bars start after it
+			constexpr int   kIconGap  = 12;
+			constexpr int   kRowPitch = 62;    // health row centre -> breath row centre; clears the two icons
+
+			const bool barsLoaded = m_bar_back && m_bar_border;
+
+			const int barX  = S(kMargin + kIconCol + kIconGap);
+			const int barW  = barsLoaded ? S(static_cast<int>(m_bar_back->getSize().Width  * kBar)) : 0;
+			const int barH  = barsLoaded ? S(static_cast<int>(m_bar_back->getSize().Height * kBar)) : 0;
+			// The frame is larger than the plate and centred on it.
+			const int bdrW  = barsLoaded ? S(static_cast<int>(m_bar_border->getSize().Width  * kBar)) : 0;
+			const int bdrH  = barsLoaded ? S(static_cast<int>(m_bar_border->getSize().Height * kBar)) : 0;
+
+			auto withAlpha = [](irr::video::SColor c, float a) {
+				c.setAlpha(static_cast<irr::u32>(irr::core::clamp(a, 0.0f, 1.0f) * c.getAlpha()));
+				return c;
+			};
+
+			// One bar row centred on rowCY. trail >= fill draws a ghosted copy of
+			// the fill out to trail (the chunk just lost); pass trail <= fill for none.
+			auto drawVitalRow = [&](int rowCY, irr::video::ITexture* fillTex, float fill, float trail,
+				float alpha, irr::video::ITexture* icon, int iconH1080, irr::video::SColor iconColor)
+			{
+				const irr::video::SColor white = withAlpha(irr::video::SColor(255, 255, 255, 255), alpha);
+
+				if (barsLoaded)
+				{
+					const int y = rowCY - barH / 2;
+					RenderManager::Get()->renderImage2DScaled(m_bar_back,
+						irr::core::rect<irr::s32>(barX, y, barX + barW, y + barH), white);
+
+					if (fillTex)
+					{
+						const int trailW = static_cast<int>(barW * irr::core::clamp(trail, 0.0f, 1.0f));
+						const int fillW  = static_cast<int>(barW * irr::core::clamp(fill,  0.0f, 1.0f));
+						if (trailW > fillW)
+							RenderManager::Get()->renderImage2DScaled(fillTex,
+								irr::core::rect<irr::s32>(barX, y, barX + trailW, y + barH),
+								withAlpha(irr::video::SColor(255, 255, 255, 255), alpha * 0.35f));
+						if (fillW > 0)
+							RenderManager::Get()->renderImage2DScaled(fillTex,
+								irr::core::rect<irr::s32>(barX, y, barX + fillW, y + barH), white);
+					}
+
+					const int bx = barX - (bdrW - barW) / 2;
+					const int by = rowCY - bdrH / 2;
+					RenderManager::Get()->renderImage2DScaled(m_bar_border,
+						irr::core::rect<irr::s32>(bx, by, bx + bdrW, by + bdrH), white);
+				}
+
+				if (icon)
+				{
+					// Fit by height, keep the aspect, centre in the icon column.
+					const int ih = S(iconH1080);
+					const int iw = ih * static_cast<int>(icon->getSize().Width) / static_cast<int>(icon->getSize().Height);
+					const int ix = S(kMargin) + (S(kIconCol) - iw) / 2;
+					const int iy = rowCY - ih / 2;
+					RenderManager::Get()->renderImage2DScaled(icon,
+						irr::core::rect<irr::s32>(ix, iy, ix + iw, iy + ih), withAlpha(iconColor, alpha));
+				}
+			};
+
+			const int healthCY = screenH - S(kMargin + kIconCol / 2);
+
 			// --- HEALTH ---
-			const int iconW = S(m_health_icon_full->getSize().Width);
-			const int iconH = S(m_health_icon_full->getSize().Height);
-			const int pipH  = S(m_healthbar_full->getSize().Height);
-			const int bgH   = S(m_healthbar_background->getSize().Height);
+			{
+				int maxHealth = player.hasComponent<DamageReceiverComponent>()
+					? player.getComponent<DamageReceiverComponent>().threshold : 100;
+				if (maxHealth <= 0)
+					maxHealth = 100;
 
-			auto health_icon_position      = imgDest(m_health_icon_full,       0,                              screenH - iconH);
-			auto health_background_position = imgDest(m_healthbar_background,  iconW - S(9),                   screenH - bgH);
-			auto health_pip_full_position  = [&](int n) { return imgDest(m_healthbar_full,  iconW - S(9) + S(5) + n * S(25), screenH - S(4) - pipH); };
-			auto health_pip_empty_position = [&](int n) { return imgDest(m_healthbar_empty, iconW - S(9) + S(5) + n * S(25), screenH - S(6) - pipH); };
+				const float healthFrac = irr::core::clamp(
+					static_cast<float>(data.currentHealth) / static_cast<float>(maxHealth), 0.0f, 1.0f);
 
-			irr::video::SColor healthbar_color;
+				// Damage trail: after a hit the lost chunk lingers as a ghost of the
+				// fill, holds briefly, then drains down to the new value. Healing
+				// snaps it up. Statics, like the old low-health blink: update() is
+				// const and there is only ever one local player HUD.
+				static float  s_trail     = 1.0f;
+				static float  s_prevFrac  = 1.0f;
+				static double s_lastTime  = 0.0;
+				static double s_holdUntil = 0.0;
 
-			if (data.currentHealth > 0) {
-				healthbar_color = irr::video::SColor(255, 251, 105, 98);
-			}
-			if (data.currentHealth > 24) {
-				healthbar_color = irr::video::SColor(255, 252, 252, 153);
-			}
-			if (data.currentHealth > 51) {
-				healthbar_color = irr::video::SColor(255, 121, 222, 121);
-			}
+				const float dt = irr::core::clamp(static_cast<float>((now - s_lastTime) / 1000.0), 0.0f, 0.1f);
+				s_lastTime = now;
 
-			if (data.currentHealth < 25) {
-				double current_time = Engine::Get()->getCurrentTime();
-				static double last_time = 0.0;
-				static bool display_empty = true;
+				if (healthFrac >= s_trail)
+					s_trail = healthFrac;
+				else if (healthFrac < s_prevFrac)
+					s_holdUntil = now + 450.0;
+				if (now > s_holdUntil)
+					s_trail = irr::core::max_(healthFrac, s_trail - 0.8f * dt);
+				s_prevFrac = healthFrac;
 
-				if (current_time - last_time > 500.0) {
-					display_empty = !display_empty;
+				// Below a quarter the icon throbs, as the old one blinked.
+				const bool  low       = data.currentHealth > 0 && healthFrac < 0.25f;
+				const float iconAlpha = low ? 0.35f + 0.65f * pulse : 1.0f;
 
-					last_time = current_time;
-				}
-
-				if (display_empty) {
-					RenderManager::Get()->renderImage2DScaled(
-						m_health_icon_empty,
-						health_icon_position, healthbar_color);
-				}
-				else {
-					RenderManager::Get()->renderImage2DScaled(
-						m_health_icon_full,
-						health_icon_position, healthbar_color);
-				}
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_health_icon_full,
-					health_icon_position, healthbar_color);
-			}
-
-			RenderManager::Get()->renderImage2DScaled(
-				m_healthbar_background,
-				health_background_position);
-
-			if (data.currentHealth > 0) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(0), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(0), healthbar_color);
-			}
-			if (data.currentHealth > 10) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(1), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(1), healthbar_color);
-			}
-			if (data.currentHealth > 20) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(2), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(2), healthbar_color);
-			}
-			if (data.currentHealth > 30) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(3), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(3), healthbar_color);
-			}
-			if (data.currentHealth > 40) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(4), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(4), healthbar_color);
-			}
-			if (data.currentHealth > 50) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(5), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(5), healthbar_color);
-			}
-			if (data.currentHealth > 60) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(6), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(6), healthbar_color);
-			}
-			if (data.currentHealth > 70) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(7), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(7), healthbar_color);
-			}
-			if (data.currentHealth > 80) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(8), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(8), healthbar_color);
-			}
-			if (data.currentHealth > 90) {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_full,
-					health_pip_full_position(9), healthbar_color);
-			}
-			else {
-				RenderManager::Get()->renderImage2DScaled(
-					m_healthbar_empty,
-					health_pip_empty_position(9), healthbar_color);
+				drawVitalRow(healthCY, m_health_fill, healthFrac, s_trail, 1.0f,
+					m_health_icon, kIconCol, withAlpha(irr::video::SColor(255, 255, 255, 255), iconAlpha));
 			}
 
 			// --- BREATH ---
-			// A second pip row directly above the health pips, reusing their art
-			// tinted blue. Faded in while holding breath and while refilling, so
-			// it is invisible for anyone who never goes under. Pulses when low
-			// and turns red once the air is gone and damage is being dealt.
+			// A second bar above health. Faded in while holding breath and while
+			// refilling (breathHudAlpha), so it is invisible for anyone who never
+			// goes under. Pulses when low; once the air is gone and damage is
+			// being dealt the icon turns red and the view gets a red pulse.
 			if (data.breathHudAlpha > 0.01f && data.currentHealth > 0)
 			{
-				const double now = Engine::Get()->getCurrentTime();
-				const float  pulse = 0.5f + 0.5f * sinf(static_cast<float>(now) * 0.012f);   // ~2 Hz
-
 				float alpha = data.breathHudAlpha;
 				if (data.breathFraction < 0.25f && !data.isDrowning)
 					alpha *= 0.45f + 0.55f * pulse;
 
-				const irr::u32 a = static_cast<irr::u32>(alpha * 255.0f);
-				const irr::video::SColor breathColor = data.isDrowning
-					? irr::video::SColor(a, 251, 105, 98)
-					: irr::video::SColor(a, 120, 200, 255);
+				const irr::video::SColor iconColor = data.isDrowning
+					? irr::video::SColor(255, 255, 90, 80)
+					: irr::video::SColor(255, 150, 235, 230);
 
-				const int rowX  = iconW - S(9) + S(5);
-				const int rowUp = bgH + S(6);   // clears the health background
-
-				// Same rule as the health row: pip n is lit while more than n
-				// tenths remain, so the last pip goes out as the air hits zero.
-				for (int n = 0; n < 10; ++n)
-				{
-					if (data.breathFraction * 10.0f > static_cast<float>(n))
-						RenderManager::Get()->renderImage2DScaled(
-							m_healthbar_full,
-							imgDest(m_healthbar_full, rowX + n * S(25), screenH - rowUp - S(4) - pipH),
-							breathColor);
-					else
-						RenderManager::Get()->renderImage2DScaled(
-							m_healthbar_empty,
-							imgDest(m_healthbar_empty, rowX + n * S(25), screenH - rowUp - S(6) - pipH),
-							breathColor);
-				}
+				drawVitalRow(healthCY - S(kRowPitch), m_breath_fill, data.breathFraction, 0.0f, alpha,
+					m_breath_icon, 40, iconColor);
 
 				// Drowning: a faint red tint over the whole view, in time with the pulse,
 				// on top of the hurt sound each damage tick already plays.
@@ -391,29 +317,99 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 				{
 					const int reserve = weapons->currentReserveAmmo();
 
-					RenderManager::Get()->renderImage2D(
-						m_ammobackground,
-						irr::core::vector2di(
-							RenderManager::Get()->getConfiguration().width  - m_ammobackground->getSize().Width,
-							RenderManager::Get()->getConfiguration().height - m_ammobackground->getSize().Height));
+					// Arrows03 from the UI kit: two chevron brackets around the readout,
+					// bottom-right, centred on the health row. The image is one piece with
+					// the chevrons at its ends, so each is drawn on its own (as a region)
+					// and placed against the text: the arrows scale independently of it.
+					// The magazine is large, the reserve smaller and dimmer, baselines
+					// aligned.
+					constexpr float kArrowScale = 0.8f;
+					constexpr int   kArrowSrcW  = 40;      // each chevron's columns in Arrows03 (0-39, 157-196)
+					constexpr int   kAmmoMargin = 28;
+					constexpr float kMagPx      = 46.0f;   // 1080p font sizes
+					constexpr float kReservePx  = 24.0f;
+					constexpr int   kTextPad    = 10;      // chevron to text
 
-					auto value = irr::core::stringw(magazine);
-
+					const std::string magText = std::to_string(magazine);
 					// The staff and the crossbow have no pool behind them, so the
 					// separator is only drawn when there is a second number.
-					if (reserve >= 0)
+					const std::string resText = reserve >= 0 ? "/ " + std::to_string(reserve) : std::string();
+
+					const float magPx = kMagPx * uiScale;
+					const float resPx = kReservePx * uiScale;
+					const float gap   = 6.0f * uiScale;
+
+					auto groupWidth = [&](const std::string& mag, const std::string& res) {
+						if (!m_ammoFont.isLoaded())
+							return static_cast<float>((mag.size() + (res.empty() ? 0 : res.size() + 1)) * 8);
+						return m_ammoFont.measure(mag, magPx)
+							+ (res.empty() ? 0.0f : gap + m_ammoFont.measure(res, resPx));
+					};
+
+					// The space between the chevrons is sized for three-digit counts
+					// rather than for the current text, so the brackets hold still as
+					// the numbers tick down; it only widens for a longer count.
+					const float textW  = groupWidth(magText, resText);
+					const float innerW = irr::core::max_(textW, groupWidth("000", resText.empty() ? std::string() : "/ 000"));
+
+					const int arrowW = S(static_cast<int>(kArrowSrcW * kArrowScale));
+					const int arrowH = m_ammobackground
+						? S(static_cast<int>(m_ammobackground->getSize().Height * kArrowScale)) : S(60);
+					const int rightX = screenW - S(kAmmoMargin);                      // right chevron's outer edge
+					const int innerR = rightX - arrowW - S(kTextPad);
+					const int innerL = innerR - static_cast<int>(innerW + 0.5f);
+					const int leftX  = innerL - S(kTextPad) - arrowW;
+					const int arrowY = healthCY - arrowH / 2;
+
+					if (m_ammobackground)
 					{
-						value += L" / ";
-						value += reserve;
+						const int texW = static_cast<int>(m_ammobackground->getOriginalSize().Width);
+						const int texH = static_cast<int>(m_ammobackground->getOriginalSize().Height);
+						const irr::video::SColor arrowColor(230, 255, 255, 255);
+						RenderManager::Get()->renderImage2DRegion(m_ammobackground,
+							irr::core::rect<irr::s32>(leftX, arrowY, leftX + arrowW, arrowY + arrowH),
+							irr::core::rect<irr::s32>(0, 0, kArrowSrcW, texH), arrowColor);
+						RenderManager::Get()->renderImage2DRegion(m_ammobackground,
+							irr::core::rect<irr::s32>(rightX - arrowW, arrowY, rightX, arrowY + arrowH),
+							irr::core::rect<irr::s32>(texW - kArrowSrcW, 0, texW, texH), arrowColor);
 					}
 
-					RenderManager::Get()->renderText2D(
-						value,
-						TEXT_DEFAULT_FONT::SMALL,
-						irr::core::rect<irr::s32>(
-							RenderManager::Get()->getConfiguration().width  - (m_ammobackground->getSize().Width / 2) + 20 - (int)value.size() * 8,
-							RenderManager::Get()->getConfiguration().height + 30 - m_ammobackground->getSize().Height - 10, 0, 0),
-						irr::video::SColor(255, 255, 255, 255));
+					const float startX = (innerL + innerR) * 0.5f - textW * 0.5f;
+
+					if (m_ammoFont.isLoaded())
+					{
+						const float baseline = healthCY + m_ammoFont.digitHeight(magPx) * 0.5f;
+						const float shadow   = irr::core::max_(1.0f, 2.0f * uiScale);
+
+						const irr::video::SColor shadowColor(150, 0, 0, 0);
+						const irr::video::SColor magColor = magazine == 0
+							? irr::video::SColor(255, 255, 90, 80)
+							: irr::video::SColor(255, 245, 245, 245);
+						const irr::video::SColor resColor = reserve == 0
+							? irr::video::SColor(255, 220, 110, 100)
+							: irr::video::SColor(255, 175, 190, 195);
+
+						m_ammoFont.draw(magText, startX + shadow, baseline + shadow, magPx, shadowColor);
+						m_ammoFont.draw(magText, startX,          baseline,          magPx, magColor);
+
+						if (!resText.empty())
+						{
+							const float resX = startX + m_ammoFont.measure(magText, magPx) + gap;
+							m_ammoFont.draw(resText, resX + shadow, baseline + shadow, resPx, shadowColor);
+							m_ammoFont.draw(resText, resX,          baseline,          resPx, resColor);
+						}
+					}
+					else
+					{
+						// Sheet failed to load (already logged): the stock font, so
+						// the count is never simply missing.
+						const irr::core::stringw value((magText + (resText.empty() ? "" : " " + resText)).c_str());
+						RenderManager::Get()->renderText2D(
+							value,
+							TEXT_DEFAULT_FONT::SMALL,
+							irr::core::rect<irr::s32>(static_cast<int>(startX), healthCY - 5, 0, 0),
+							irr::video::SColor(255, 255, 255, 255));
+					}
 				}
 			}
 		}

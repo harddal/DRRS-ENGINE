@@ -46,6 +46,24 @@ extern irr::scene::IAnimatedMeshSceneNode* s_previewNode;
 // Defined in EditorInterface_Assets.cpp, called from Painting.cpp as well.
 void s_loadPropMeshList();
 
+// Defined in EditorInterface_Material.cpp — PBR material editor window.
+// openMaterialEditor takes a .mat path or a plain image path (the latter
+// edits the suffix-discovered material and can be saved as a new .mat).
+void openMaterialEditor(const std::string& materialName);
+void drawMaterialEditorWindow();
+
+// Defined in EditorInterface_Material.cpp — modal that writes <name>Height.png
+// for every normal map in a "content/texture/..." folder (HeightFromNormal).
+void openHeightBatchDialog(const std::string& folder);
+
+// Defined in EditorInterface_Assets.cpp — re-scan the texture tree and drop
+// cached material thumbnails / claimed-map sets after .mat files change.
+void refreshTextureBrowser();
+
+// Defined in EditorInterface_Assets.cpp — forget one cached browser thumbnail
+// (the image was rewritten on disk).
+void invalidateTextureThumbnail(const std::string& fullPath);
+
 // Defined in EditorInterface_ScriptEditor.cpp — renders any pending script
 // editor modals at the top level, above all docked windows.
 void drawScriptEditorPopups();

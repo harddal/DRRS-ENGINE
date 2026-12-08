@@ -1,4 +1,5 @@
 #include "Engine/Resource/MaterialBuilder.h"
+#include "Engine/Resource/MaterialLibrary.h"
 
 #include <boost/range/iterator_range.hpp>
 #include <boost/filesystem.hpp>
@@ -26,6 +27,7 @@ void MaterialBuilder::buildMaterialTable()
 		{ "(glass|tile|ceramic|ice)",      MAT_GLASS   },
 		{ "(carpet|soft|felt)",            MAT_CARPET  },
 		{ "(wood|plank|bark|board)",       MAT_WOOD    },
+		{ "(flesh|blood|skin|tissue)",     MAT_FLESH   }
 	};
 
 	// Compile regex objects once at startup.
@@ -64,6 +66,10 @@ void MaterialBuilder::buildMaterialTable()
 			}
 		}
 	}
+
+	// Surface types authored in .mat files win over the keyword guess
+	// (checked first by the getters below).
+	MaterialLibrary::Get().indexSurfaces();
 }
 
 std::string MaterialBuilder::getMaterialName(E_MANAGED_MATERIAL material) const
@@ -76,12 +82,20 @@ std::string MaterialBuilder::getMaterialName(E_MANAGED_MATERIAL material) const
 
 E_MANAGED_MATERIAL MaterialBuilder::getMaterialFromTexture(const std::string& texture) const
 {
+	const E_MANAGED_MATERIAL authored = MaterialLibrary::Get().surfaceForTextureStem(texture);
+	if (authored != MAT_INVALID)
+		return authored;
+
 	auto it = m_materialMap.find(texture);
 	return it != m_materialMap.end() ? it->second : MAT_INVALID;
 }
 
 std::string MaterialBuilder::getMaterialNameFromTexture(const std::string& texture) const
 {
+	const E_MANAGED_MATERIAL authored = MaterialLibrary::Get().surfaceForTextureStem(texture);
+	if (authored != MAT_INVALID)
+		return g_managedMaterialName[static_cast<int>(authored)];
+
 	auto it = m_materialMap.find(texture);
 	if (it != m_materialMap.end())
 		return g_managedMaterialName[static_cast<int>(it->second)];

@@ -21,6 +21,9 @@ struct WeaponEffectsDesc
 	// the revolver — and put the barrel tip in muzzleJointOffset. That keeps the
 	// flash riding the animation (recoil, reload, holster) instead of being
 	// pinned to the viewmodel root, which is the gun's pivot, i.e. the grip.
+	//
+	// "" (empty, not nullptr) means "the weapon node itself" with no warning —
+	// for a static model that has no joints at all, such as an NPC's rifle.
 	const char* muzzleJointName = "FIRESPOT";        // "MUZZLE" on minigun, "base" on revolver
 
 	// Exactly one of these applies, depending on whether muzzleJointName

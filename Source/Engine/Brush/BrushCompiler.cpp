@@ -12,6 +12,7 @@
 #include "Engine/Brush/BrushManager.h"
 #include "Engine/Engine.h"
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/Resource/MaterialLibrary.h"
 
 using namespace irr;
 using namespace core;
@@ -34,34 +35,26 @@ namespace
         auto* buf = new CMeshBuffer<S3DVertex2TCoords>();
         SMaterial& mat = buf->getMaterial();
 
-        auto* driver = RenderManager::Get()->driver();
-        if (!materialName.empty())
-        {
-            auto* tex = driver->getTexture(materialName.c_str());
-
-            // Bare extensionless names (old texture-browser selections) —
-            // resolve via the standard texture path convention
-            if (!tex && materialName.find('/') == std::string::npos &&
-                        materialName.find('\\') == std::string::npos)
-            {
-                const std::string resolved = "content/texture/" + materialName + ".png";
-                tex = driver->getTexture(resolved.c_str());
-            }
-
-            if (tex)
-                mat.setTexture(0, tex);
-            else
-                mat.setTexture(0, driver->getTexture("content/texture/color/magenta.png"));
-        }
-
-        const std::string& sn = shaderName.empty() ? std::string("phong_perpixel") : shaderName;
-        const E_MATERIAL_TYPE resolved = ShaderMaterialManager::get(sn);
-        if (resolved != EMT_SOLID)
-            mat.MaterialType = resolved;
-
         // Same PBR defaults as RenderSystem: full roughness, dielectric.
+        // MaterialLibrary::apply overrides these with the material's values.
         mat.Shininess = 0.0f;
         mat.SpecularColor.setAlpha(0);
+
+        const std::string sn = shaderName.empty() ? std::string("phong_perpixel") : shaderName;
+        if (!materialName.empty())
+        {
+            // Albedo + normal / packed ORM / emission from a .mat file, or
+            // from suffix-matched sibling maps of a bare image (MaterialLibrary.h).
+            // Bare extensionless names are resolved there too.
+            MaterialLibrary::Get().apply(materialName, mat, sn);
+        }
+        else
+        {
+            const E_MATERIAL_TYPE resolved = ShaderMaterialManager::get(sn);
+            if (resolved != EMT_SOLID)
+                mat.MaterialType = resolved;
+        }
+
         mat.Lighting = true;
         mat.GouraudShading = false;
         mat.NormalizeNormals = true;

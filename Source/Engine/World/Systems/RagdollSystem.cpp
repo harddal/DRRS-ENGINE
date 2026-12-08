@@ -2,6 +2,7 @@
 
 #include "Engine/Animation/AnimSampler.h"
 #include "Engine/Physics/PhysicsManager.h"
+#include "Engine/Physics/ImpactEvents.h"
 #include "Engine/World/WorldManager.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/World/Components/AnimationComponent.h"
@@ -414,6 +415,15 @@ bool RagdollSystem::startInstance(Ragdoll& r, const AnimPose& pose, const AnimPo
     if (!inst->activate(*r.rig, mc.node->getAbsoluteTransformation(), pose, prev, prevDt,
                         nodeVelocity, t))
         return false;
+
+    // Contact events: limbs report their own landings (body thuds later).
+    // Tagged before the first simulate(), so no refilter.
+    {
+        const int id = entity.hasComponent<DescriptorComponent>()
+            ? static_cast<int>(entity.getComponent<DescriptorComponent>().id) : -1;
+        for (size_t k = 0; k < inst->bodyCount(); ++k)
+            ImpactEvents::tagActor(inst->body(k), BodyKind::RAGDOLL, id, IMPACT_REPORT);
+    }
 
     if (hit)
         inst->applyHit(*hit, tuning.maxImpulse);

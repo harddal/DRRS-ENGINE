@@ -6,7 +6,12 @@
 #include "Game/Components/ImpactSurface.h"
 #include "Game/Components/NPCComponent.h"   // FACTION
 
-enum class BehaviorPropType { INT, FLOAT, BOOL, STRING, VECTOR3 };
+// ENTITY / ENTITY_LIST are strings holding entity NAMES (one, or comma-separated).
+// Stored exactly like STRING -- the type is never serialized, values are matched
+// by property name -- but typing them lets EntityRefs find them, so renames,
+// paste and prefab remaps follow the link. Any string property that names an
+// entity should use one of these, never plain STRING.
+enum class BehaviorPropType { INT, FLOAT, BOOL, STRING, VECTOR3, ENTITY, ENTITY_LIST };
 
 struct BehaviorProperty
 {

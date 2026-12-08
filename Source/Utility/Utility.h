@@ -137,30 +137,47 @@ namespace Math
         return hypot(hypot(start.X - end.X, start.Y - end.Y), start.Z - end.Z);
     }
     
-	// TODO: Refactor and improve performance
+	// Exact inverse of EulerToQuaternion: R = Rz(Z) * Ry(Y) * Rx(X), degrees out.
+	//
+	// Gimbal lock: at pitch Y = +-90 only (X - Z) resp. (X + Z) is defined, and the
+	// usual X/Z atan2 terms collapse to atan2(noise, noise). Within ~0.006 deg of
+	// the pole we read the combined angle from R01/R11 (magnitude ~1 there), put
+	// it all in X and set Z = 0. Same rotation, different numbers than were typed.
+	// Maths in double from the start; Y via atan2 (asin is ill-conditioned at +-1).
 	inline irr::core::vector3df QuaternionToEuler(const physx::PxQuat& quaternion)
 	{
-		float w, x, y, z;
+		double w = quaternion.w, x = quaternion.x, y = quaternion.y, z = quaternion.z;
 
-		w = quaternion.w;
-		x = quaternion.x;
-		y = quaternion.y;
-		z = quaternion.z;
+		const double n = sqrt(w * w + x * x + y * y + z * z);
+		if (n > 0.0)
+		{
+			w /= n; x /= n; y /= n; z /= n;
+		}
 
-		double sqw = w * w;
-		double sqx = x * x;
-		double sqy = y * y;
-		double sqz = z * z;
+		const double sinY = 2.0 * (w * y - x * z);              // -R20
+		const double r00  = 1.0 - 2.0 * (y * y + z * z);
+		const double r10  = 2.0 * (x * y + w * z);
+		const double cosY = sqrt(r00 * r00 + r10 * r10);
+		const double Y    = atan2(sinY, cosY);
+		double X, Z;
 
-		irr::core::vector3df euler;
+		if (cosY > 1e-4)
+		{
+			X = atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+			Z = atan2(r10, r00);
+		}
+		else
+		{
+			const double r01 = 2.0 * (x * y - w * z);             // +-sin(X -+ Z)
+			const double r11 = 1.0 - 2.0 * (x * x + z * z);       //   cos(X -+ Z)
+			X = atan2(sinY > 0.0 ? r01 : -r01, r11);
+			Z = 0.0;
+		}
 
-		euler.Z = static_cast<irr::f32>(atan2(2.0 * (x * y + z * w), ( sqx - sqy - sqz + sqw)) * (180.0f / __pi));
-		euler.X = static_cast<irr::f32>(atan2(2.0 * (y * z + x * w), (-sqx - sqy + sqz + sqw)) * (180.0f / __pi));
-		double sinY = -2.0 * (x * z - y * w);
-		sinY = sinY < -1.0 ? -1.0 : (sinY > 1.0 ? 1.0 : sinY);
-		euler.Y = static_cast<irr::f32>(asin(sinY) * (180.0f / __pi));
-
-		return euler;
+		const double toDeg = 180.0 / 3.14159265358979323846;
+		return irr::core::vector3df(static_cast<irr::f32>(X * toDeg),
+		                            static_cast<irr::f32>(Y * toDeg),
+		                            static_cast<irr::f32>(Z * toDeg));
 	}
 
     // TODO: Refactor and improve performance

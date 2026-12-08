@@ -3,6 +3,7 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <unordered_set>
 
 #include "irrlicht.h"
 
@@ -61,6 +62,7 @@ struct StaticProp
     // Vegetation
     bool  isVegetation  = false;   // disables backface culling on all material slots
     float cullDistance  = 0.0f;    // world-unit radius beyond which node is hidden; 0 = disabled
+    bool  inBatch       = false;   // runtime only: merged into a VegetationBatch (play mode)
 
     // PBR material
     float roughness = 0.0f;  // maps to Shininess on all material buffers
@@ -188,6 +190,11 @@ struct VegetationBatch
 {
     std::string                  meshPath;
     irr::scene::IMeshSceneNode*  node = nullptr;
+    // Props are grouped by (mesh, castShadows), so one batch never mixes
+    // casting and non-casting props.
+    bool                         castShadows = true;
+    // Largest member cullDistance; 0 when any member is never culled.
+    float                        cullDistance = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -231,6 +238,10 @@ public:
     StaticProp*                       getProp(uint32_t id);
     const std::vector<StaticProp>&    getAllProps() const { return m_props; }
     const std::vector<VegetationBatch>& getVegetationBatches() const { return m_vegetationBatches; }
+
+    // Adds every scene node (prop or vegetation batch) whose castShadows is
+    // off. The real-time shadow pass skips these.
+    void collectNonShadowCasters(std::unordered_set<irr::scene::ISceneNode*>& out) const;
 
     // Sync scene node position/rotation/scale from the prop's stored data.
     // Call after editing transform in the editor.

@@ -101,13 +101,20 @@ public:
     // Phase 3: Rasterize triangles into lightmap texels.
     static void rasterizeTexels(MeshLightmap& lightmap);
 
+    // Everything that blocks light: world-space triangles (static entities,
+    // castShadows props, brush chunks), the alpha masks of cut-out materials
+    // so leaf cards and grass cast leaf-shaped shadows, and the BVH over them.
+    // Defined in LightmapBaker.cpp; collected on the main thread, then
+    // read-only on the workers.
+    struct Occluders;
+
     // Phase 4: Compute direct lighting per texel via shadow rays.
-    // sceneTriangles must contain all world-space scene triangles (built once in bakeScene).
-    // The vector is read-only so bake() can be called from multiple threads simultaneously.
+    // `occluders` must already have its BVH built; it is only read, so bake()
+    // can run from several threads at once.
     static void bake(
         MeshLightmap&                              lightmap,
         const std::vector<BakeLight>&              lights,
-        const std::vector<irr::core::triangle3df>& sceneTriangles,
+        const Occluders&                           occluders,
         const BakeSettings&                        settings);
 
     // Phase 4b: Gaussian blur — smooths shadow edges in texel space.
@@ -131,14 +138,18 @@ public:
         const MeshLightmap&                  lightmap,
         irr::scene::IAnimatedMeshSceneNode*  node);
 
-    // Full pipeline: iterate ET_STATIC mesh entities, bake, and apply.
-    static void bakeScene(const BakeSettings& settings = BakeSettings());
-
-    // Async variant: CPU work runs on a background thread.
+    // Full pipeline: bakes ET_STATIC mesh entities, receivesLightmap props and
+    // brush chunks; CPU work runs on a background thread.
     // Call flushPendingUploads(driver) every frame from the main thread until
     // both isBaking() and hasPendingUploads() return false.
     static void bakeSceneAsync(const BakeSettings& settings = BakeSettings());
     static void flushPendingUploads(irr::video::IVideoDriver* driver);
+
+    // Drops every lightmap in the scene (entities, props, brush chunks): GPU
+    // textures freed, material slot 1 unbound. In memory only; the next save
+    // writes the pak without them. Refused while a bake is running or its
+    // uploads are pending, since those would put lightmaps straight back.
+    static void clearAllLightmaps(irr::video::IVideoDriver* driver);
 
     static float getBakeProgress();   // 0..1 — fraction of entities CPU-baked
     static bool  isBaking();          // true while background thread is running

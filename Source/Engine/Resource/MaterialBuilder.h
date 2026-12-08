@@ -14,10 +14,11 @@ enum E_MANAGED_MATERIAL
     MAT_METAL,
     MAT_GLASS,
     MAT_CARPET,
-    MAT_WOOD
+    MAT_WOOD,
+	MAT_FLESH
 };
 
-const std::array<std::string, 9> g_managedMaterialName =
+const std::array<std::string, 10> g_managedMaterialName =
 {
     "invalid",
     "earth",
@@ -27,7 +28,8 @@ const std::array<std::string, 9> g_managedMaterialName =
     "metal",
     "glass",
     "carpet",
-    "wood"
+    "wood",
+	"flesh"
 };
 
 class MaterialBuilder

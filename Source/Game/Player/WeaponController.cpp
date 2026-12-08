@@ -33,10 +33,17 @@ void WeaponController::init()
 	// Destroy any existing weapons before reinitialising (e.g. edit→game mode switch).
 	// Without this, old scene-node/mesh pointers become dangling after the scene is
 	// cleared, and the dynamic_cast in Weapon_Minigun::init() crashes on the stale vptr.
+	//
+	// Only if they were ever init()ed (m_firstUpdate -- see destroy()), and
+	// never twice: destroy() already tore them down when a GameState went
+	// away, and doing it again here removed scene nodes that were already gone.
 	if (!m_player_weapon.empty())
 	{
-		for (auto i = 0U; i < m_player_weapon.size(); i++)
-			m_player_weapon.at(i)->destroy();
+		if (m_firstUpdate)
+		{
+			for (auto i = 0U; i < m_player_weapon.size(); i++)
+				m_player_weapon.at(i)->destroy();
+		}
 		m_player_weapon.clear();
 	}
 
@@ -335,9 +342,20 @@ bool WeaponController::weaponWantsCursor() const
 
 void WeaponController::destroy()
 {
-	for (auto i = 0U; i < m_player_weapon.size(); i++)
+	// Weapons are CONSTRUCTED in init() but only init()ed -- scene nodes,
+	// effect pools, entity ids -- on the first update(). A controller torn down
+	// before it ever ticked (a GameState initialised but never run, then the
+	// engine quits: ~StateManager destroys every state) used to call destroy()
+	// on weapons whose nodes were still null: Weapon_Melee::destroy, a null
+	// node->remove(), 0xC0000005 at exit. Nothing was set up, so nothing is torn
+	// down. m_firstUpdate then goes false, so a second destroy() -- or init()'s
+	// re-init path -- cannot tear the same weapons down twice either.
+	if (m_firstUpdate)
 	{
-		m_player_weapon.at(i)->destroy();
+		for (auto i = 0U; i < m_player_weapon.size(); i++)
+		{
+			m_player_weapon.at(i)->destroy();
+		}
 	}
 
 	m_firstUpdate = false;

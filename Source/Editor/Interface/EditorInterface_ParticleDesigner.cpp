@@ -453,6 +453,44 @@ static void drawGroupSettings(ParticleGroupDef& grp)
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Drives ROTATION_SPEED -> ANGLE each frame.\nRequires ANGLE (random) + ROTATION_SPEED enabled in the model.");
 
+    PropRow("Vortex");
+    ImGui::Checkbox("##pd_vortex", &grp.vortex.enabled);
+    ImGui::SetItemTooltip("Particles orbit an axis (system-local, follows the effect).\nMoves positions directly, independent of velocity.");
+    if (grp.vortex.enabled)
+    {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("  Centre");
+        ImGui::TableSetColumnIndex(1);
+        {
+            float fw = ThirdWidth();
+            ImGui::SetNextItemWidth(fw); ImGui::DragFloat("##vx", &grp.vortex.x, 0.01f);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(fw); ImGui::DragFloat("##vy", &grp.vortex.y, 0.01f);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(fw); ImGui::DragFloat("##vz", &grp.vortex.z, 0.01f);
+        }
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("  Axis");
+        ImGui::TableSetColumnIndex(1);
+        {
+            float fw = ThirdWidth();
+            ImGui::SetNextItemWidth(fw); ImGui::DragFloat("##vdx", &grp.vortex.dirX, 0.01f);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(fw); ImGui::DragFloat("##vdy", &grp.vortex.dirY, 0.01f);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(fw); ImGui::DragFloat("##vdz", &grp.vortex.dirZ, 0.01f);
+        }
+        PropRow("  Spin (rad/s)");
+        ImGui::DragFloat("##pd_vrot", &grp.vortex.rotation, 0.01f);
+        PropRow("  Pull (u/s)");
+        ImGui::DragFloat("##pd_vatt", &grp.vortex.attraction, 0.01f);
+        ImGui::SetItemTooltip("Linear speed towards the axis. Negative spirals outward.");
+        PropRow("  Eye radius");
+        ImGui::DragFloat("##pd_veye", &grp.vortex.eyeRadius, 0.01f, 0.0f, 100.0f);
+        PropRow("  Kill in eye");
+        ImGui::Checkbox("##pd_vkill", &grp.vortex.killInEye);
+    }
+
     EndPropTable();
 }
 
@@ -908,6 +946,10 @@ static void drawRenderer(ParticleRendererDef& rnd)
         ImGui::DragFloat("##pd_ath", &rnd.alphaTestThreshold, 0.001f, 0.0f, 1.0f, "%.3f");
         ImGui::SetItemTooltip("Alpha value below which pixels are discarded.");
     }
+
+    PropRow("Soft Particles");
+    ImGui::Checkbox("##pd_soft", &rnd.softParticles);
+    ImGui::SetItemTooltip("Fade quads as they near scene geometry.\nTurn OFF for decals lying on the ground (fixed orientation) -\nthey sit inside the fade band and vanish.");
 
     EndPropTable();
 }

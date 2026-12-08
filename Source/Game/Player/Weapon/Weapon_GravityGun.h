@@ -74,6 +74,10 @@ public:
 	static float rotateSpeed();      // degrees per mouse count while rotating
 	static void  setRotateSpeed(float degreesPerCount);
 
+	// Entity id of the prop in the beam, or -1. ImpactDamage exempts it: a held
+	// prop neither deals nor takes impact damage (its sounds still play).
+	static int heldEntity();
+
 private:
 	// A PhysX dynamic this gun may take hold of, or nullptr. Resolves the actor's
 	// entity through userData and insists that entity's PhysicsComponent owns

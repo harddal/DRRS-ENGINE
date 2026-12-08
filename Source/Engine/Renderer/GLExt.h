@@ -64,6 +64,15 @@ typedef char         GLchar;
 #ifndef GL_TEXTURE_MAX_LEVEL
 #define GL_TEXTURE_MAX_LEVEL    0x813D
 #endif
+#ifndef GL_TIMESTAMP
+#define GL_TIMESTAMP                0x8E28
+#endif
+#ifndef GL_QUERY_RESULT
+#define GL_QUERY_RESULT             0x8866
+#endif
+#ifndef GL_QUERY_RESULT_AVAILABLE
+#define GL_QUERY_RESULT_AVAILABLE   0x8867
+#endif
 
 namespace GLExt
 {
@@ -90,6 +99,13 @@ namespace GLExt
     // --- Uniform blocks (GL 3.1) ---
     extern GLuint (__stdcall* GetUniformBlockIndex)(GLuint program, const GLchar* uniformBlockName);
     extern void   (__stdcall* UniformBlockBinding)(GLuint program, GLuint uniformBlockIndex, GLuint uniformBlockBinding);
+
+    // --- Timer queries (GL 3.3 / ARB_timer_query) — `perf` GPU stage timing ---
+    extern void (__stdcall* GenQueries)(GLsizei n, GLuint* ids);
+    extern void (__stdcall* DeleteQueries)(GLsizei n, const GLuint* ids);
+    extern void (__stdcall* QueryCounter)(GLuint id, GLenum target);
+    extern void (__stdcall* GetQueryObjectiv)(GLuint id, GLenum pname, GLint* params);
+    extern void (__stdcall* GetQueryObjectui64v)(GLuint id, GLenum pname, unsigned long long* params);
 
     // Load all pointers via wglGetProcAddress. Requires a current GL context.
     // Returns true when every pointer resolved; logs and returns false otherwise

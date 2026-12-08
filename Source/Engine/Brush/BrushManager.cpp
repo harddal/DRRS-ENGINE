@@ -680,6 +680,20 @@ void BrushManager::clearChunkLightmap(BrushChunk& chunk)
     chunk.lightmap = nullptr;
 }
 
+size_t BrushManager::clearAllChunkLightmaps()
+{
+    size_t cleared = 0;
+    for (auto& pair : m_chunks)
+    {
+        if (pair.second.lightmap)
+        {
+            clearChunkLightmap(pair.second);
+            ++cleared;
+        }
+    }
+    return cleared;
+}
+
 BrushChunk* BrushManager::getChunkByKey(irr::s64 key)
 {
     auto it = m_chunks.find(key);

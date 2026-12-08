@@ -12,6 +12,7 @@
 #include "Engine/Engine.h"
 #include "Game/Components.h"
 #include "Engine/Prop/PropManager.h"
+#include "Engine/Resource/MaterialLibrary.h"
 
 #include <boost/range/iterator_range.hpp>
 #include <boost/filesystem.hpp>
@@ -100,7 +101,9 @@ static void s_processThumbnailQueue()
         s_thumbQueuedSet.erase(path);
 
         TextureThumbnail thumb;
-        auto* tex = RenderManager::Get()->driver()->getTexture(path.c_str());
+        auto* tex = MaterialLibrary::isMaterialFile(path)
+            ? MaterialLibrary::Get().previewTexture(path)   // a material shows its albedo
+            : RenderManager::Get()->driver()->getTexture(path.c_str());
         if (tex)
         {
             GLuint glTex = static_cast<irr::video::COpenGLTexture*>(tex)->getOpenGLTextureName();
@@ -131,6 +134,44 @@ static TextureFolder* s_findTextureFolder(const std::string& path)
         else token += path[i];
     }
     return cur;
+}
+
+// Lower-case full paths of every map a .mat in a folder references, cached
+// per folder ("content/texture/..."); cleared by refreshTextureBrowser().
+static std::unordered_map<std::string, std::unordered_set<std::string>> s_claimedMaps;
+
+static bool s_isClaimedByMaterial(const std::string& fullPath)
+{
+	const size_t slash = fullPath.find_last_of('/');
+	const std::string dir = (slash == std::string::npos) ? std::string() : fullPath.substr(0, slash);
+	auto it = s_claimedMaps.find(dir);
+	if (it == s_claimedMaps.end())
+	{
+		const auto maps = MaterialLibrary::Get().mapsClaimedInFolder(dir);
+		it = s_claimedMaps.emplace(dir, std::unordered_set<std::string>(maps.begin(), maps.end())).first;
+	}
+	std::string lower = fullPath;
+	for (auto& c : lower) c = static_cast<char>(tolower((unsigned char)c));
+	return it->second.count(lower) != 0;
+}
+
+void invalidateTextureThumbnail(const std::string& fullPath)
+{
+	s_thumbCache.erase(fullPath);
+}
+
+void refreshTextureBrowser()
+{
+	s_claimedMaps.clear();
+	for (auto it = s_thumbCache.begin(); it != s_thumbCache.end();)
+	{
+		if (MaterialLibrary::isMaterialFile(it->first))
+			it = s_thumbCache.erase(it);
+		else
+			++it;
+	}
+	if (s_textureTreeLoaded)
+		EditorInterface::loadTextureList();
 }
 
 static bool s_containsCaseInsensitive(const std::string& haystack, const std::string& needle)
@@ -294,7 +335,7 @@ void EditorInterface::loadTextureList()
 			if (dotPos == std::string::npos) continue;
 			std::string ext = relPath.substr(dotPos);
 			for (auto& c : ext) c = static_cast<char>(tolower((unsigned char)c));
-			if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp") continue;
+			if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp" && ext != ".mat") continue;
 
 			std::vector<std::string> parts;
 			std::string token;
@@ -584,7 +625,7 @@ void EditorInterface::draw_window_spawn_prop()
 
                     uint32_t newId = PropManager::Get()->addProp(prop);
                     g_sceneInteractor.setSelectedProp(newId);
-                    m_windowData.draw_window_prop_ent = true;
+                    showExclusivePanel(ExclusivePanel::ENTITY);
                 }
             }
             if (ImGui::IsItemHovered())
@@ -620,9 +661,57 @@ void EditorInterface::draw_window_texture_browser()
 
 	const float dpi = RenderManager::Get()->getConfiguration().dpi_scale;
 
-	ImGui::PushItemWidth(-1);
+	static bool s_hideClaimedMaps = true;
+	static MaterialGenerateReport s_genReport;
+
+	ImGui::PushItemWidth(260.0f * RenderManager::Get()->getConfiguration().dpi_scale);
 	ImGui::InputTextWithHint("##tx_filter", "Filter...", s_filter, sizeof(s_filter));
 	ImGui::PopItemWidth();
+	ImGui::SameLine();
+	ImGui::Checkbox("Hide maps used by materials", &s_hideClaimedMaps);
+	ImGui::SetItemTooltip("Hide the images a .mat in the same folder already uses\n"
+	                      "(albedo, normal, roughness, ...), so each material shows once.");
+	ImGui::SameLine();
+	if (ImGui::Button("Generate materials"))
+	{
+		const std::string folder = s_texCurrentFolderPath.empty()
+			? std::string("content/texture")
+			: "content/texture/" + s_texCurrentFolderPath;
+		s_genReport = MaterialLibrary::generateForFolder(folder, false);
+		refreshTextureBrowser();
+		ImGui::OpenPopup("Generate materials##report");
+	}
+	ImGui::SetItemTooltip("Write a .mat for every texture in the selected folder that has\n"
+	                      "suffix-matched maps (fooColor + fooNormal / fooRoughness /\n"
+	                      "fooMetallic / fooAO / fooIllum / fooHeight).  Existing .mat files are kept.\n"
+	                      "Right-click any texture or material to edit it.");
+	ImGui::SameLine();
+	if (ImGui::Button("Generate height maps"))
+	{
+		openHeightBatchDialog(s_texCurrentFolderPath.empty()
+			? std::string("content/texture")
+			: "content/texture/" + s_texCurrentFolderPath);
+	}
+	ImGui::SetItemTooltip("Make <name>Height.png from every normal map in the selected folder\n"
+	                      "(for parallax occlusion mapping) and hook them into the folder's .mat files.");
+
+	if (ImGui::BeginPopupModal("Generate materials##report", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+	{
+		ImGui::Text("Written: %d   Already existed: %d   Maps without an albedo: %d",
+			(int)s_genReport.written.size(), (int)s_genReport.skipped.size(),
+			(int)s_genReport.unclaimed.size());
+		ImGui::BeginChild("##genlist", DPI_SCALED_IMVEC2(560, 220), true);
+		for (const auto& p : s_genReport.written)   ImGui::TextUnformatted(("+ " + p).c_str());
+		for (const auto& p : s_genReport.skipped)   ImGui::TextDisabled("= %s", p.c_str());
+		for (const auto& p : s_genReport.unclaimed) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "? %s", p.c_str());
+		ImGui::EndChild();
+		if (!s_genReport.unclaimed.empty())
+			ImGui::TextWrapped("Maps marked ? have no matching albedo - write a .mat for them by hand\n"
+			                   "or right-click their albedo and add them in the material editor.");
+		if (ImGui::Button("Close"))
+			ImGui::CloseCurrentPopup();
+		ImGui::EndPopup();
+	}
 	ImGui::Separator();
 
 	// ---- Left pane: folder tree ----
@@ -695,6 +784,10 @@ void EditorInterface::draw_window_texture_browser()
 		for (const auto& item : items)
 		{
 			const std::string fullPath = "content/texture/" + item.first;
+			const bool isMaterial = MaterialLibrary::isMaterialFile(fullPath);
+
+			if (s_hideClaimedMaps && !isMaterial && s_isClaimedByMaterial(fullPath))
+				continue;
 
 			ImGui::PushID(fullPath.c_str());
 			ImGui::BeginGroup();
@@ -706,15 +799,32 @@ void EditorInterface::draw_window_texture_browser()
 			else
 				clicked = ImGui::Button("...", ImVec2(thumbSize, thumbSize)); // pending load / failed to load
 
+			if (isMaterial)
+			{
+				// Badge so materials stand out from plain images
+				const ImVec2 mn = ImGui::GetItemRectMin();
+				ImDrawList* dl = ImGui::GetWindowDrawList();
+				const ImVec2 sz = ImGui::CalcTextSize("MAT");
+				dl->AddRectFilled(ImVec2(mn.x + 2, mn.y + 2), ImVec2(mn.x + sz.x + 8, mn.y + sz.y + 4),
+				                  IM_COL32(20, 20, 20, 200), 3.0f);
+				dl->AddText(ImVec2(mn.x + 5, mn.y + 3), IM_COL32(255, 210, 80, 255), "MAT");
+			}
+			if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+				openMaterialEditor(fullPath);
+
 			if (clicked)
 			{
 				g_currentSelectedTexture = fullPath;
-				m_windowData.draw_window_texture_browser = false;
+				// Opened just to browse (Tools menu / Ctrl+T): nothing is waiting
+				// for a pick, so stay open.
+				if (!g_textureBrowserRequestID.empty())
+					m_windowData.draw_window_texture_browser = false;
 			}
 			if (ImGui::IsItemHovered())
 			{
 				ImGui::BeginTooltip();
 				ImGui::TextUnformatted(fullPath.c_str());
+				ImGui::TextDisabled("Right-click: edit material");
 				ImGui::EndTooltip();
 			}
 

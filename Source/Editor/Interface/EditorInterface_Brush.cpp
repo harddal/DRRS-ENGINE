@@ -10,6 +10,7 @@
 #include "Engine/Brush/BrushManager.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Resource/FilePaths.h"
+#include "Engine/Resource/MaterialLibrary.h"
 #include "Editor/BrushTool.h"
 #include "Utility/Utility.h"
 #include "Game/Components.h"
@@ -134,7 +135,9 @@ namespace
             return 0;
 
         auto* driver = RenderManager::Get()->driver();
-        irr::video::ITexture* tex = driver->getTexture(materialName.c_str());
+        irr::video::ITexture* tex = MaterialLibrary::isMaterialFile(materialName)
+            ? MaterialLibrary::Get().previewTexture(materialName)
+            : driver->getTexture(materialName.c_str());
         if (!tex && materialName.find('/') == std::string::npos &&
                     materialName.find('\\') == std::string::npos)
         {
@@ -474,6 +477,12 @@ void EditorInterface::draw_window_brush_editor()
     ImGui::SameLine();
     if (ImGui::Button("Clear##brush_mat"))
         tool.defaultMaterial.clear();
+    if (!tool.defaultMaterial.empty())
+    {
+        ImGui::SameLine();
+        if (ImGui::Button("Edit##brush_mat"))
+            openMaterialEditor(tool.defaultMaterial);
+    }
 
     // ---- Scene settings ----
     ImGui::Separator();
@@ -1132,6 +1141,14 @@ void EditorInterface::draw_window_brush_editor()
 
             if (ImGui::Button("Apply Texture...##face"))
                 show_window_texture_browser("brush_face_material");
+            if (!face.materialName.empty())
+            {
+                ImGui::SameLine();
+                if (ImGui::Button("Edit Material...##face"))
+                    openMaterialEditor(face.materialName);
+                ImGui::SetItemTooltip("PBR maps (normal, roughness, metallic, AO, emission),\n"
+                                      "surface type and shader for this face's material.");
+            }
             if (g_textureBrowserRequestID == "brush_face_material" && g_currentSelectedTexture != "null")
             {
                 tool.applyMaterialToSelectedFaces(g_currentSelectedTexture);

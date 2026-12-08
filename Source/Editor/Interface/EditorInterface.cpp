@@ -172,6 +172,7 @@ void EditorInterface::draw()
 		draw_window_spawn_prop();
 		draw_window_vegetation_painter();
 		draw_window_texture_painter();
+		ensureExclusivePanel();
 		draw_window_brush_editor();
 		draw_window_hierarchy();
 		draw_window_prop_ent();
@@ -208,10 +209,57 @@ void EditorInterface::draw()
 	// Top-level modals — submitted last so they render above everything.
 	drawScriptEditorPopups();
 	drawConstraintWindows();
+	drawMaterialEditorWindow();
 	draw_quit_prompt();
 	draw_invalid_playerstart_prompt();
 
 	ImGui::PopStyleColor(30); // theme colors
+}
+
+void EditorInterface::showExclusivePanel(ExclusivePanel panel)
+{
+	if (panel != ExclusivePanel::ENTITY)
+		m_windowData.draw_window_prop_ent = false;
+	if (panel != ExclusivePanel::BRUSH)
+	{
+		// The brush modes live in the Brush Editor: closing it ends them too,
+		// or the Brush button would stay lit with its window shut.
+		m_windowData.draw_window_brush_editor = false;
+		g_sceneInteractor.getBrushTool().setMode(BrushToolMode::OFF);
+	}
+	if (panel != ExclusivePanel::CONSTRAINT)
+		g_sceneInteractor.getConstraintTool().setActive(false);
+
+	switch (panel)
+	{
+	case ExclusivePanel::ENTITY:     m_windowData.draw_window_prop_ent = true; break;
+	case ExclusivePanel::BRUSH:      m_windowData.draw_window_brush_editor = true; break;
+	case ExclusivePanel::CONSTRAINT: g_sceneInteractor.getConstraintTool().setActive(true); break;
+	}
+}
+
+bool EditorInterface::isExclusivePanelOpen(ExclusivePanel panel)
+{
+	switch (panel)
+	{
+	case ExclusivePanel::ENTITY:     return m_windowData.draw_window_prop_ent;
+	case ExclusivePanel::BRUSH:      return m_windowData.draw_window_brush_editor;
+	case ExclusivePanel::CONSTRAINT: return g_sceneInteractor.getConstraintTool().isActive();
+	}
+	return false;
+}
+
+void EditorInterface::ensureExclusivePanel()
+{
+	// A brush mode running with its window shut still counts as Brush: the
+	// toolbar lights it, and opening Entity here would cut the mode off.
+	if (isExclusivePanelOpen(ExclusivePanel::ENTITY) ||
+	    isExclusivePanelOpen(ExclusivePanel::BRUSH) ||
+	    isExclusivePanelOpen(ExclusivePanel::CONSTRAINT) ||
+	    g_sceneInteractor.getBrushTool().isActive())
+		return;
+
+	showExclusivePanel(ExclusivePanel::ENTITY);
 }
 
 void EditorInterface::detectKeyShortcuts()
@@ -247,7 +295,7 @@ void EditorInterface::detectKeyShortcuts()
 
 		static bool key_p = false;
 		if (control && InputManager::Get()->getKeyRelease(KEY_P, &key_p))
-			m_windowData.draw_window_prop_ent = true;
+			showExclusivePanel(ExclusivePanel::ENTITY);
 
 		static bool key_h = false;
 		if (control && InputManager::Get()->getKeyRelease(KEY_H, &key_h))
@@ -268,8 +316,7 @@ void EditorInterface::detectKeyShortcuts()
 		if (cReleased && !control && InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_LSHIFT)
 			&& !ImGui::GetIO().WantTextInput)
 		{
-			auto& tool = g_sceneInteractor.getConstraintTool();
-			tool.setActive(!tool.isActive());
+			showExclusivePanel(ExclusivePanel::CONSTRAINT);
 		}
 
 		static bool key_e = false;
@@ -364,6 +411,9 @@ void EditorInterface::function_open_scene()
 	if (PathFileExistsA(path.c_str()))
 	{
 		g_currentScenePath = path;
+		// Its working copy and Cancel snapshot belong to the old scene: drop
+		// them, unreverted, since the new scene brings its own settings.
+		m_windowData.draw_window_prop_scene = false;
 		WorldManager::Get()->killAllEntities();
 		g_sceneInteractor.clearSelectedEntities();
 		g_sceneInteractor.clearSelectedProp();

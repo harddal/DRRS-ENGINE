@@ -110,6 +110,11 @@ struct ParticleEmitterDef
     // SphericEmitter parameters — absent from old .psys files, loaded with fallback
     float dirX = 0.0f, dirY = 1.0f, dirZ = 0.0f;
     float angleMin = 0.0f, angleMax = 0.0f;
+    // Flow accumulator seed. < 0 keeps SPARK's random(0,1); 1 = first particle
+    // on the first update, so flow emitters in different groups stay in PHASE
+    // (pulses that must beat together, crossfaded loops that must not start
+    // with a gap). Absent from older .psys files (defaults -1).
+    float startFraction = -1.0f;
 
     template<class Archive>
     void serialize(Archive& ar)
@@ -118,6 +123,7 @@ struct ParticleEmitterDef
            CEREAL_NVP(tank), CEREAL_NVP(flow), CEREAL_NVP(forceMin), CEREAL_NVP(forceMax));
         try { ar(CEREAL_NVP(dirX), CEREAL_NVP(dirY), CEREAL_NVP(dirZ)); } catch (...) {}
         try { ar(CEREAL_NVP(angleMin), CEREAL_NVP(angleMax)); }          catch (...) {}
+        try { ar(CEREAL_NVP(startFraction)); }                           catch (...) {}
     }
 };
 
@@ -137,6 +143,11 @@ struct ParticleRendererDef
     float alphaTestThreshold = 0.0f;
     float lookX = 0.0f, lookY = 0.0f, lookZ = -1.0f;
     float upX   = 0.0f, upY   = 1.0f, upZ  =  0.0f;
+    // false = never use the soft-particle shader for this group. For quads that
+    // lie ON geometry (ground circles, "fixed" orientation): the soft fade ramps
+    // over uSoftDist of VIEW depth, so a decal a few cm above the floor would
+    // fade to near nothing. Absent from older .psys files (defaults true).
+    bool  softParticles = true;
 
     template<class Archive>
     void serialize(Archive& ar)
@@ -147,6 +158,37 @@ struct ParticleRendererDef
            CEREAL_NVP(depthWrite), CEREAL_NVP(alphaTest), CEREAL_NVP(alphaTestThreshold),
            CEREAL_NVP(lookX), CEREAL_NVP(lookY), CEREAL_NVP(lookZ),
            CEREAL_NVP(upX),   CEREAL_NVP(upY),   CEREAL_NVP(upZ));
+        try { ar(CEREAL_NVP(softParticles)); } catch (...) {}
+    }
+};
+
+// Optional SPK::Vortex modifier: particles orbit an axis through (x,y,z) along
+// (dirX,dirY,dirZ), both in the SYSTEM's local space, so the vortex follows the
+// effect when it is moved.
+// rotation:   ANGULAR speed in rad/s (every radius orbits at the same rate, so a
+//             ring of particles stays a ring). Negative spins the other way.
+// attraction: LINEAR speed in units/s towards the axis; negative spirals OUTWARD.
+// eyeRadius:  particles closer to the axis than this stop being pulled in, or die
+//             when 'killInEye' is set (a drain that swallows what it sucks in).
+// It moves positions directly, independent of velocity, so a particle with zero
+// force orbits on the spot it was born.
+struct ParticleVortexDef
+{
+    bool  enabled = false;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float dirX = 0.0f, dirY = 1.0f, dirZ = 0.0f;
+    float rotation = 1.0f;
+    float attraction = 0.0f;
+    float eyeRadius = 0.0f;
+    bool  killInEye = false;
+
+    template<class Archive>
+    void serialize(Archive& ar)
+    {
+        ar(CEREAL_NVP(enabled), CEREAL_NVP(x), CEREAL_NVP(y), CEREAL_NVP(z),
+           CEREAL_NVP(dirX), CEREAL_NVP(dirY), CEREAL_NVP(dirZ),
+           CEREAL_NVP(rotation), CEREAL_NVP(attraction),
+           CEREAL_NVP(eyeRadius), CEREAL_NVP(killInEye));
     }
 };
 
@@ -163,6 +205,7 @@ struct ParticleGroupDef
     ParticleRendererDef renderer;
     std::vector<ParticleEmitterDef> emitters;
     bool useRotator = false;
+    ParticleVortexDef vortex;   // absent from older .psys files, loaded with fallback
 
     template<class Archive>
     void serialize(Archive& ar)
@@ -172,6 +215,7 @@ struct ParticleGroupDef
            CEREAL_NVP(friction),
            CEREAL_NVP(model), CEREAL_NVP(renderer), CEREAL_NVP(emitters));
         try { ar(CEREAL_NVP(useRotator)); } catch (...) {}
+        try { ar(CEREAL_NVP(vortex)); }     catch (...) {}
     }
 };
 

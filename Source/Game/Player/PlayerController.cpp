@@ -128,14 +128,22 @@ float g_lastHeadBobValue = 0.0f;
 static const float g_materialFriction[] = {
 	8.0f,   // MAT_INVALID  — fallback, same as stone
 	8.0f,   // MAT_EARTH    — soil/grass, good grip
-	8.0f,  // MAT_GRAVEL   — loose but grippy
+	8.0f,   // MAT_GRAVEL   — loose but grippy
 	5.0f,   // MAT_WATER    — slippery
 	8.0f,   // MAT_STONE    — concrete/brick, normal
 	6.0f,   // MAT_METAL    — somewhat slippery
 	1.0f,   // MAT_GLASS    — glass/ice, very slippery
-	8.0f,  // MAT_CARPET   — high grip
+	8.0f,   // MAT_CARPET   — high grip
 	8.0f,   // MAT_WOOD     — normal
+	7.0f,   // MAT_FLESH    — gore/organic, a little slick
 };
+
+// Indexed straight by the ground material, so one row per material or the
+// lookup reads past the end. Adding a material without a row here must not
+// compile (MAT_FLESH was missed once).
+static_assert(sizeof(g_materialFriction) / sizeof(g_materialFriction[0]) ==
+              std::tuple_size<decltype(g_managedMaterialName)>::value,
+              "g_materialFriction needs one entry per E_MANAGED_MATERIAL (see g_managedMaterialName)");
 
 // The ground surface is passed in rather than read back off g_PlayerController:
 // that handle is typed on IPlayerController now, and the cached surface is this

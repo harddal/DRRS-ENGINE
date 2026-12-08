@@ -10,6 +10,7 @@
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/Prop/PropManager.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 
 #include <string>
 #include <fstream>
@@ -35,6 +36,7 @@
 #include "Game/Behavior/Classes/TurretBehavior.h"
 #include "Game/Behavior/Classes/MeleeZombieBehavior.h"
 #include "Game/Behavior/Classes/SuicideBomberBehavior.h"
+#include "Game/Behavior/Classes/RiflemanBehavior.h"
 
 using namespace anax;
 using namespace cereal;
@@ -66,6 +68,9 @@ WorldManager::WorldManager()
 	m_gameWorld.addSystem(m_animationSystem);
 	m_gameWorld.addSystem(m_constraintAuthoring);
 
+	// Owned by ClothManager, not a member here: see ClothSystem.h.
+	m_gameWorld.addSystem(ClothManager::get().system());
+
     // Registered under BOTH names. "WeaponPickup" is what every already-placed
     // .ent file says, and renaming a behavior must not silently turn placed
     // pickups into inert props.
@@ -79,6 +84,8 @@ WorldManager::WorldManager()
         [] { return std::make_unique<MeleeZombieBehavior>(); });
     BehaviorFactory::Get().registerBehavior("SuicideBomber",
         [] { return std::make_unique<SuicideBomberBehavior>(); });
+    BehaviorFactory::Get().registerBehavior("Rifleman",
+        [] { return std::make_unique<RiflemanBehavior>(); });
 
     m_physicsSystem.init();
     m_cctSystem.init(PhysicsManager::Get()->scene());
@@ -94,6 +101,19 @@ WorldManager::~WorldManager()
     m_gameWorld.removeAllSystems();
 
     s_Instance = nullptr;
+}
+
+void WorldManager::updateParticles(irr::f32 dt)
+{
+	const bool gameMode = Engine::Get()->isGameMode();
+
+	// Editor with preview off: the reconcile pass tears entity effects down and
+	// nothing ticks, exactly as before particles ran in the editor.
+	m_particleSystem.update(dt, gameMode);
+	if (!gameMode && !ParticleSystem::editorPreview())
+		return;
+
+	if (ParticleManager::Get()) ParticleManager::Get()->update(dt);
 }
 
 void WorldManager::update(irr::f32 dt)
@@ -148,11 +168,14 @@ void WorldManager::update(irr::f32 dt)
 		ConstraintManager::get().step(dt);
 		m_constraintAuthoring.update();
 
-		m_particleSystem.update(dt);
-		if (ParticleManager::Get()) ParticleManager::Get()->update(dt);
 		m_gameplaySystem.update();
 		m_soundSystem.update();
 	}
+
+	// Particles run in the editor too (preview, behind the editor toggle).
+	// After the gameplay block in game mode: the behaviours above spawn and
+	// steer effects, and logic signals set entity effects active this frame.
+	updateParticles(dt);
 #else
 	m_worldCurrent = Engine::Get()->GetCounter();
 
@@ -215,12 +238,6 @@ void WorldManager::update(irr::f32 dt)
 		ConstraintManager::get().step(dt);
 		m_constraintAuthoring.update();
 
-		m_particleCurrent = Engine::Get()->GetCounter();
-		m_particleSystem.update(dt);
-		m_particleTime = Engine::Get()->GetCounter() - m_particleCurrent;
-
-		if (ParticleManager::Get()) ParticleManager::Get()->update(dt);
-
 		m_gameplayCurrent = Engine::Get()->GetCounter();
 		m_gameplaySystem.update();
 		m_gameplayTime = Engine::Get()->GetCounter() - m_gameplayCurrent;
@@ -229,6 +246,11 @@ void WorldManager::update(irr::f32 dt)
 		m_soundSystem.update();
 		m_soundTime = Engine::Get()->GetCounter() - m_soundCurrent;
     }
+
+	// See the NDEBUG branch.
+	m_particleCurrent = Engine::Get()->GetCounter();
+	updateParticles(dt);
+	m_particleTime = Engine::Get()->GetCounter() - m_particleCurrent;
 
 	m_worldTime = Engine::Get()->GetCounter() - m_worldCurrent;
 #endif

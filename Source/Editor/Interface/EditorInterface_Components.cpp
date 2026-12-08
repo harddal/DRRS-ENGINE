@@ -11,6 +11,7 @@
 #include "Engine/Engine.h"
 #include "Engine/Physics/Buoyancy.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
+#include "Engine/World/Systems/ParticleSystem.h"
 #include "SPK.h"
 #include "Game/Components.h"
 #include "Engine/Script/ScriptManager.h"
@@ -20,6 +21,7 @@
 #include "Engine/World/Systems/RenderSystem.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
 #include "Engine/Physics/Constraints/ConstraintSettingsUI.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 #include "Game/ConstraintAuthoringSystem.h"
 #include <tinyxml2.h>
 
@@ -190,9 +192,10 @@ void EditorInterface::draw_window_add_component()
 			"Particle\0"
 			"Behavior\0"
 			"Skybox\0"
-			"Constraint\0\0"; // 31 - append only, index-aligned with ENTITY_COMPONENT
+			"Constraint\0"
+			"Cloth\0\0"; // 32 - append only, index-aligned with ENTITY_COMPONENT
 
-		ImGui::Combo("Component", &current_selected_component, component_list, 31);
+		ImGui::Combo("Component", &current_selected_component, component_list, 32);
 		ImGui::SameLine();
 
 		{
@@ -330,6 +333,11 @@ void EditorInterface::draw_window_add_component()
 						// anax does not re-filter on addComponent: without this the
 						// authoring system (gizmos, validation) never sees it.
 						entity.activate();
+						break;
+					case ENTITY_COMPONENT::CLOTH:
+						if (entity.hasComponent<ClothComponent>()) break;
+						entity.addComponent<ClothComponent>();
+						entity.activate();   // same anax re-filter as above (ClothSystem)
 						break;
 					}
 
@@ -713,6 +721,422 @@ static void s_drawConstraintInspector(anax::Entity& entity)
 	ImGui::PopID();
 }
 
+// Cloth (To Do Lists/cloth_solver_plan.md, Phase 1). Every widget edits
+// cc.def directly; ClothSystem::reconcile() notices the change next frame and
+// rebuilds (shape, mass, pins) or applies it in place (everything else).
+static void s_drawClothInspector(anax::Entity& entity)
+{
+	auto& cc = entity.getComponent<ClothComponent>();
+	ClothDef& d = cc.def;
+
+	ImGui::PushID("cloth_inspector");
+
+	auto row = [](const char* label) {
+		ImGui::TableNextRow();
+		ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(label);
+		ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+	};
+
+	auto beginTable = [](const char* id) {
+		if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit))
+			return false;
+		ImGui::TableSetupColumn("##lbl", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+		ImGui::TableSetupColumn("##val", ImGuiTableColumnFlags_WidthStretch);
+		return true;
+	};
+
+	// --- Shape -------------------------------------------------------------------
+	ImGui::SeparatorText("Shape");
+	if (beginTable("##cloth_shape"))
+	{
+		row("Size");
+		float size[2] = { d.width, d.height };
+		if (ImGui::DragFloat2("##size", size, 0.02f, 0.05f, 100.0f, "%.2f"))
+		{
+			d.width  = (std::max)(0.05f, size[0]);
+			d.height = (std::max)(0.05f, size[1]);
+		}
+		ImGui::SetItemTooltip("Width (along the entity's X) and height, in world units.\n"
+		                      "The top edge is centred on the entity.");
+
+		row("Segments");
+		int seg[2] = { d.segmentsU, d.segmentsV };
+		if (ImGui::DragInt2("##segments", seg, 0.2f, 1, 128))
+		{
+			d.segmentsU = seg[0];
+			d.segmentsV = seg[1];
+		}
+		ImGui::SetItemTooltip("Grid resolution across and down. Cost grows with\n"
+		                      "(segments + 1)^2 particles: 20 x 20 is ~440, 32 x 32 ~1100.");
+
+		static const char* k_pinNames[] = { "None (falls)", "Top edge", "Top corners", "Left edge",
+		                                    "Four corners", "Bottom edge", "Side edges", "All edges" };
+		row("Pinned");
+		ImGui::Combo("##pin", &d.pin, k_pinNames, 8);
+		ImGui::SetItemTooltip("Which particles hold still (follow this entity, or an anchor).\n"
+		                      "Top edge: banner, curtain.  Top corners: sagging tarp.\n"
+		                      "Left edge: flag on a pole.  Four corners: net, tied tarp.\n"
+		                      "Side edges: hammock, sling.  All edges: trampoline.\n"
+		                      "Hand-placed pins (below) are added on top.");
+
+		// Hand-placed pins: click the map to toggle a pin on the nearest
+		// particle. Stored normalised ("u,v;..."), so they survive a change of
+		// segment count. Top of the map = top edge of the cloth.
+		row("Hand pins");
+		{
+			auto pins = ClothDef::parsePins(d.customPins);
+			const int cols = d.segmentsU + 1, rows = d.segmentsV + 1;
+			const float availW = ImGui::GetContentRegionAvail().x;
+			const float w = availW < 220.0f ? availW : 220.0f;
+			float h = w * (d.height / d.width);
+			if (h > 220.0f) h = 220.0f;
+			if (h < 40.0f)  h = 40.0f;
+			const float pad = 6.0f;
+
+			const ImVec2 p0 = ImGui::GetCursorScreenPos();
+			ImGui::InvisibleButton("##pinmap", ImVec2(w, h));
+			const bool hovered = ImGui::IsItemHovered();
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(30, 32, 38, 255), 3.0f);
+			dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(90, 95, 110, 255), 3.0f);
+
+			auto toScreen = [&](float u, float v) {
+				return ImVec2(p0.x + pad + u * (w - 2 * pad), p0.y + pad + v * (h - 2 * pad));
+			};
+			auto snap = [&](float u, float v) {
+				const int c = static_cast<int>(u * d.segmentsU + 0.5f);
+				const int r = static_cast<int>(v * d.segmentsV + 0.5f);
+				return std::make_pair(static_cast<float>(c) / d.segmentsU, static_cast<float>(r) / d.segmentsV);
+			};
+
+			// The mode's pins (as ClothInstance::buildGrid picks them).
+			auto isModePin = [&](int r, int c) {
+				const bool top = r == 0, bottom = r == rows - 1, left = c == 0, right = c == cols - 1;
+				switch (d.pin)
+				{
+				case 1: return top;
+				case 2: return top && (left || right);
+				case 3: return left;
+				case 4: return (top || bottom) && (left || right);
+				case 5: return bottom;
+				case 6: return left || right;
+				case 7: return top || bottom || left || right;
+				default: return false;
+				}
+			};
+
+			// Faint grid (every particle when small, every Nth line when dense).
+			const int stepC = cols > 33 ? (cols + 31) / 32 : 1, stepR = rows > 33 ? (rows + 31) / 32 : 1;
+			for (int r = 0; r < rows; r += stepR)
+				for (int c = 0; c < cols; c += stepC)
+				{
+					const ImVec2 q = toScreen(static_cast<float>(c) / d.segmentsU, static_cast<float>(r) / d.segmentsV);
+					dl->AddCircleFilled(q, 1.2f, IM_COL32(110, 115, 130, 255));
+				}
+			for (int r = 0; r < rows; ++r)
+				for (int c = 0; c < cols; ++c)
+					if (isModePin(r, c))
+						dl->AddCircleFilled(toScreen(static_cast<float>(c) / d.segmentsU,
+						                             static_cast<float>(r) / d.segmentsV), 2.5f, IM_COL32(200, 180, 60, 255));
+			for (const auto& pp : pins)
+			{
+				const auto sp = snap(pp.first, pp.second);
+				dl->AddCircleFilled(toScreen(sp.first, sp.second), 4.0f, IM_COL32(255, 130, 30, 255));
+			}
+
+			if (hovered)
+			{
+				const ImVec2 m = ImGui::GetIO().MousePos;
+				float u = (m.x - p0.x - pad) / (w - 2 * pad), v = (m.y - p0.y - pad) / (h - 2 * pad);
+				u = u < 0 ? 0 : (u > 1 ? 1 : u);
+				v = v < 0 ? 0 : (v > 1 ? 1 : v);
+				const auto sp = snap(u, v);
+				dl->AddCircle(toScreen(sp.first, sp.second), 5.0f, IM_COL32(255, 255, 255, 200));
+
+				if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+				{
+					bool removed = false;
+					for (auto it = pins.begin(); it != pins.end(); ++it)
+					{
+						const auto sq = snap(it->first, it->second);
+						if (sq == sp) { pins.erase(it); removed = true; break; }
+					}
+					if (!removed)
+						pins.push_back(sp);
+					d.customPins = ClothDef::formatPins(pins);
+				}
+				ImGui::SetTooltip("Click to add / remove a pin here (u %.2f, v %.2f).\n"
+				                  "Yellow: the Pinned mode's pins.  Orange: hand-placed.", sp.first, sp.second);
+			}
+
+			if (!pins.empty())
+			{
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Clear##pins"))
+					d.customPins.clear();
+			}
+		}
+
+		row("Lie flat");
+		ImGui::Checkbox("##flat", &d.flat);
+		ImGui::SetItemTooltip("Build the sheet lying along the entity's +Z instead of\n"
+		                      "hanging down its -Y, so it swings down from its pins.\n"
+		                      "A sheet built hanging is already at rest.");
+
+		ImGui::EndTable();
+	}
+
+	// --- Anchors -------------------------------------------------------------------------
+	ImGui::SeparatorText("Anchors");
+	if (beginTable("##cloth_anchors"))
+	{
+		const entityid hostId = entity.getComponent<DescriptorComponent>().id;
+		static const char* const kState[] = { "", "following", "pulling", "not found", "released" };
+		static const ImVec4 kStateCol[] = {
+			ImVec4(0.6f, 0.6f, 0.6f, 1.0f), ImVec4(0.6f, 0.8f, 1.0f, 1.0f), ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
+			ImVec4(1.0f, 0.4f, 0.4f, 1.0f), ImVec4(1.0f, 0.65f, 0.2f, 1.0f) };
+
+		auto anchorRow = [&](const char* label, std::string& name, LinkPickField field, int slot) {
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(label);
+			ImGui::TableSetColumnIndex(1);
+			ImGui::PushID(label);
+			char buf[128] = {};
+			for (size_t i = 0; i < name.size() && i < 127; ++i) buf[i] = name[i];
+			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+			if (ImGui::InputText("##name", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue))
+				name = buf;
+			ImGui::SameLine();
+			s_drawLinkPickButton(hostId, field,
+			                     "Pick the entity these pins hang from: Shift+Click it in the\n"
+			                     "viewport, or click it in the hierarchy. With a dynamic PhysX\n"
+			                     "body it is pulled by the cloth in return.");
+			if (!name.empty())
+			{
+				ImGui::SameLine();
+				if (ImGui::SmallButton("x"))
+					name.clear();
+				const int st = cc.instanceId ? static_cast<int>(ClothManager::get().anchorState(cc.instanceId, slot)) : 0;
+				if (st > 0 && st < 5)
+				{
+					ImGui::SameLine();
+					ImGui::TextColored(kStateCol[st], "%s", kState[st]);
+				}
+			}
+			ImGui::PopID();
+		};
+
+		anchorRow("Anchor A", d.anchorA, LinkPickField::CLOTH_ANCHOR_A, ClothInstance::kSlotA);
+		anchorRow("Anchor B", d.anchorB, LinkPickField::CLOTH_ANCHOR_B, ClothInstance::kSlotB);
+
+		static const char* k_anchorModes[] = { "All pins -> A", "Left half -> A, right -> B", "Hand pins -> A" };
+		row("Which pins");
+		ImGui::Combo("##anchormode", &d.anchorMode, k_anchorModes, 3);
+		ImGui::SetItemTooltip("All pins -> A: the whole pinned edge hangs from A (banner on a cart).\n"
+		                      "Left/right: hammock or net between A and B.\n"
+		                      "Hand pins -> A: the Pinned mode stays on this entity, the\n"
+		                      "hand-placed pins tie to A (curtain with a corner tied to a crate).\n"
+		                      "Pins whose side has no anchor stay on this entity. If an\n"
+		                      "anchor is destroyed in game, its pins let go.");
+
+		ImGui::EndTable();
+	}
+
+	// --- Physical --------------------------------------------------------------------
+	ImGui::SeparatorText("Material");
+	if (beginTable("##cloth_phys"))
+	{
+		row("Mass");
+		ImGui::DragFloat("##mass", &d.massPerArea, 0.01f, 0.01f, 20.0f, "%.2f kg/m^2");
+		ImGui::SetItemTooltip("Weight per square unit. Only matters against other\n"
+		                      "forces (wind, water, pushing props) -- gravity alone\n"
+		                      "drapes light and heavy cloth the same.");
+
+		row("Stretch");
+		ImGui::DragFloat("##stretch", &d.stretchCompliance, 0.0001f, 0.0f, 0.1f, "%.1e",
+		                 ImGuiSliderFlags_Logarithmic);
+		ImGui::SetItemTooltip("Stretch compliance (m/N). 0 = does not stretch at all.\n"
+		                      "1e-3 is a little elastic, 1e-1 is rubber.");
+
+		row("Bend");
+		ImGui::DragFloat("##bend", &d.bendCompliance, 0.0001f, 0.0f, 0.03f, "%.1e",
+		                 ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Bend compliance (m/N): how easily it folds.\n"
+		                      "1e-4 stiff canvas, 1e-3 cotton, 1e-2 silk.\n"
+		                      "Capped at 3e-2: softer, a fine cloth shakes\n"
+		                      "itself apart.");
+
+		row("Damping");
+		ImGui::DragFloat("##damping", &d.damping, 0.01f, 0.0f, 10.0f, "%.2f /s");
+		ImGui::SetItemTooltip("How fast motion dies out (air drag stand-in).");
+
+		row("Tethers");
+		ImGui::Checkbox("##tethers", &d.tethers);
+		ImGui::SetItemTooltip("Keep every particle within 1% of its distance to the\n"
+		                      "nearest pin. Stops hanging cloth sagging like rubber;\n"
+		                      "turn off only to see what they do.");
+
+		ImGui::EndTable();
+	}
+
+	// --- Collision ------------------------------------------------------------------
+	ImGui::SeparatorText("Collision");
+	if (beginTable("##cloth_collide"))
+	{
+		row("Collide");
+		ImGui::Checkbox("##collide", &d.collide);
+		ImGui::SetItemTooltip("Collide with the PhysX world: brushes, static and\n"
+		                      "dynamic props, ragdolls, the player. Dynamic props\n"
+		                      "are pushed back (console: cloth_coupling).");
+
+		if (d.collide)
+		{
+			row("Thickness");
+			ImGui::DragFloat("##thickness", &d.thickness, 0.001f, 0.001f, 0.5f, "%.3f");
+			ImGui::SetItemTooltip("How far the cloth stays off surfaces, in units.\n"
+			                      "Too small and it z-fights what it lies on;\n"
+			                      "too big and it floats.");
+
+			row("Friction");
+			ImGui::DragFloat("##friction", &d.friction, 0.01f, 0.0f, 2.0f, "%.2f");
+			ImGui::SetItemTooltip("Grip on surfaces. Holds on a slope when it exceeds\n"
+			                      "tan(slope angle): 0.58 for 30 degrees, 1.0 for 45.");
+		}
+
+		row("Self-collide");
+		ImGui::Checkbox("##selfcollide", &d.selfCollide);
+		ImGui::SetItemTooltip("Collide with itself: folds pile up instead of passing\n"
+		                      "through each other and tangling (console: cloth_self).");
+		if (d.selfCollide)
+		{
+			row("Self thickness");
+			ImGui::DragFloat("##selfthickness", &d.selfThickness, 0.001f, 0.002f, 0.2f, "%.3f");
+			ImGui::SetItemTooltip("How far apart its own layers stay, in units. Keep it\n"
+			                      "under about a third of a segment's size: thicker\n"
+			                      "stiffens folds and makes piles puffy.");
+		}
+
+		ImGui::EndTable();
+	}
+
+	// --- Tearing ----------------------------------------------------------------------
+	ImGui::SeparatorText("Tearing");
+	if (beginTable("##cloth_tear"))
+	{
+		row("Tearable");
+		ImGui::Checkbox("##tearable", &d.tearable);
+		ImGui::SetItemTooltip("Rounds, projectiles and blasts punch holes in it,\n"
+		                      "melee swings cut it cleanly, and it rips where it\n"
+		                      "is pulled too far. Game mode only:\n"
+		                      "the editor preview never tears. Pieces that come\n"
+		                      "loose fall on their own and vanish after a while.\n"
+		                      "Off = shots and blasts still push it about.");
+
+		if (d.tearable)
+		{
+			row("Rips at");
+			ImGui::DragFloat("##tearstretch", &d.tearStretch, 0.01f, 1.05f, 10.0f, "x%.2f");
+			ImGui::SetItemTooltip("An edge held longer than this x its rest length\n"
+			                      "for a few ticks rips, the rip running across the\n"
+			                      "pull (nothing is lost). Keep above 1.35 (a sheet\n"
+			                      "wrapped over a box corner reaches that). 10 =\n"
+			                      "only damage tears it.");
+
+			row("Hole size");
+			ImGui::DragFloat("##holescale", &d.holeScale, 0.01f, 0.0f, 10.0f, "x%.2f");
+			ImGui::SetItemTooltip("Multiplies the hole each hit makes. 0.7 tough\n"
+			                      "canvas, 1 cotton, 1.5 silk or rotten sailcloth.\n"
+			                      "Console: cloth_hole sets the base sizes.");
+		}
+
+		ImGui::EndTable();
+	}
+
+	// --- Look ----------------------------------------------------------------------
+	ImGui::SeparatorText("Look");
+	if (beginTable("##cloth_look"))
+	{
+		row("Texture");
+		char pathBuf[256] = {};
+		for (size_t i = 0; i < d.texture.size() && i < 255; ++i) pathBuf[i] = d.texture[i];
+		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x
+			- ImGui::CalcTextSize("...").x
+			- ImGui::GetStyle().FramePadding.x * 4.0f
+			- ImGui::GetStyle().ItemSpacing.x);
+		if (ImGui::InputText("##texture", pathBuf, sizeof(pathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+			d.texture = pathBuf;
+		ImGui::SetItemTooltip("Empty = a generated woven fabric in the colour below.");
+		ImGui::SameLine();
+		if (ImGui::Button("...##texture_browse"))
+		{
+			std::string chosen = Utility::RemoveAbsDir(
+				Utility::OpenFileDialog("Images (*.png;*.jpg;*.tga)\0*.png;*.jpg;*.jpeg;*.tga\0All Files\0*.*\0",
+				                        "content\\texture"));
+			if (!chosen.empty())
+				d.texture = chosen;
+		}
+
+		if (d.texture.empty())
+		{
+			row("Colour");
+			float col[3] = { d.colorR, d.colorG, d.colorB };
+			if (ImGui::ColorEdit3("##colour", col))
+			{
+				d.colorR = col[0];
+				d.colorG = col[1];
+				d.colorB = col[2];
+			}
+		}
+
+		row("Tiling");
+		float tile[2] = { d.uvTilingU, d.uvTilingV };
+		if (ImGui::DragFloat2("##tiling", tile, 0.01f, 0.01f, 100.0f, "%.2f"))
+		{
+			d.uvTilingU = (std::max)(0.01f, tile[0]);
+			d.uvTilingV = (std::max)(0.01f, tile[1]);
+		}
+		ImGui::SetItemTooltip("Texture repeats across and down the sheet.");
+
+		ImGui::EndTable();
+	}
+
+	// --- Live --------------------------------------------------------------------------
+	ImGui::SeparatorText("Simulation");
+	if (const ClothInstance* inst = cc.instanceId ? ClothManager::get().find(cc.instanceId) : nullptr)
+	{
+		const ClothSolver& s = inst->solver();
+		ImGui::TextDisabled("%zu particles, %zu constraints, %.3f ms/step",
+		                    s.particleCount(), s.distances().size(), inst->lastStepMs());
+	}
+	else
+	{
+		ImGui::TextDisabled("not built");
+	}
+
+	bool preview = ClothManager::editorPreview();
+	if (ImGui::Checkbox("Simulate in editor", &preview))
+		ClothManager::setEditorPreview(preview);
+	ImGui::SetItemTooltip("Global. Off = every cloth shows its rest shape.\n"
+	                      "Console: cloth_editor_preview 0/1");
+
+	ImGui::SameLine();
+	if (ImGui::Button("Reset"))
+	{
+		if (cc.instanceId)
+			ClothManager::get().remove(cc.instanceId);
+		cc.instanceId = 0;   // reconcile rebuilds it at rest next frame
+	}
+	ImGui::SetItemTooltip("Rebuild the cloth at rest (restart the simulation).");
+
+	int debug = ClothManager::get().debugMode();
+	ImGui::SetNextItemWidth(160.0f);
+	if (ImGui::Combo("Debug lines", &debug, "Off\0Edges by strain\0+ bend & tethers\0+ colliders\0\0"))
+		ClothManager::get().setDebugMode(debug);
+	ImGui::SetItemTooltip("Global. Console: cloth_debug 0/1/2/3");
+
+	ImGui::PopID();
+}
+
 bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax::Entity& entity)
 {
 	switch (component)
@@ -927,6 +1351,14 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 					                      "(crate_wood -> Wood, ...). Set explicitly only when Auto guesses\n"
 					                      "wrong. None = silent.");
 				}
+
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Self impact");
+				ImGui::TableSetColumnIndex(1); ImGui::Checkbox("##impactself", &dam.impactSelfDamage);
+				ImGui::SetItemTooltip("Physics impacts where THIS entity is the one moving also hurt it,\n"
+				                      "so a crate dropped or thrown onto the floor can break itself.\n"
+				                      "Off (default): it is only hurt when another moving body hits it.\n"
+				                      "Tuning: content/physics/surfaces.xml (damage*), phys_dmg_* commands.");
 
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Fracture");
@@ -1184,6 +1616,23 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				default:                str_type = "NULL";           break;
 				}
 				ImGui::Text(std::string("Mode: " + str_type).c_str());
+			}
+
+			// Real-time shadows are opt-in (the *_shadow entities place lights
+			// already in DYNAMIC_SHADOW). DYNAMIC <-> DYNAMIC_SHADOW needs no node
+			// rebuild, only fresh light data. Static lights are baked instead.
+			if (light.mode != LM_STATIC)
+			{
+				bool castsShadows = (light.mode == LM_DYNAMIC_SHADOW);
+				if (ImGui::Checkbox("Cast Shadows##light_shadows", &castsShadows))
+				{
+					light.mode = castsShadows ? LM_DYNAMIC_SHADOW : LM_DYNAMIC;
+					light.update_component_data = true;
+				}
+				ImGui::SetItemTooltip("Real-time shadows from this light. Up to the four shadow-casting\n"
+				                      "spotlights nearest the camera get one each frame.");
+				if (castsShadows && light.type != LT_SPOT)
+					ImGui::TextDisabled("Only spotlights cast real-time shadows so far.");
 			}
 
 			if (ImGui::BeginTable("##light_props", 2, ImGuiTableFlags_SizingFixedFit))
@@ -2172,6 +2621,8 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 							bc.syncPropertyToMap(prop);
 						break;
 					case BehaviorPropType::STRING:
+					case BehaviorPropType::ENTITY:      // entity names -- plain text for now
+					case BehaviorPropType::ENTITY_LIST:
 					{
 						auto* str = static_cast<std::string*>(prop.ptr);
 						char strbuf[256];
@@ -2843,26 +3294,78 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 						pc.effectPath = chosen;
 				}
 
-				// Effect Name
+				// Mode
+				static const char* k_modeNames[PM_COUNT] = { "Endless", "One-shot", "Repeating" };
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Mode");
+				ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+				ImGui::Combo("##pc_mode", &pc.mode, k_modeNames, PM_COUNT);
+				ImGui::SetItemTooltip(
+					"Endless: keeps running; restarted whenever the effect goes idle.\n"
+					"One-shot: plays once when activated and again on each Fire.\n"
+					"   (The editor replays it every second so you can see it.)\n"
+					"Repeating: plays, waits a random delay after it ends, plays again.");
+
+				if (pc.mode == PM_REPEATING)
+				{
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Delay (s)");
+					ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+					float delay[2] = { pc.repeatDelayMin, pc.repeatDelayMax };
+					if (ImGui::DragFloat2("##pc_delay", delay, 0.05f, 0.0f, 600.0f, "%.2f"))
+					{
+						pc.repeatDelayMin = (std::max)(0.0f, delay[0]);
+						pc.repeatDelayMax = (std::max)(pc.repeatDelayMin, delay[1]);
+					}
+					ImGui::SetItemTooltip("Random wait between the end of one shot and the next (min, max).");
+				}
+
+				// Start Active
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Start Active");
+				ImGui::TableSetColumnIndex(1);
+				if (ImGui::Checkbox("##pc_startactive", &pc.startActive))
+					pc.active = pc.startActive;
+				ImGui::SetItemTooltip("Running when the level starts. Off = waits for a signal or script.");
+
+				// On Signal
+				static const char* k_signalNames[PS_COUNT] = { "Toggle", "Fire", "Start", "Stop" };
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("On Signal");
+				ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+				ImGui::Combo("##pc_signal", &pc.onSignal, k_signalNames, PS_COUNT);
+				ImGui::SetItemTooltip(
+					"What a logic signal (trigger, button, relay...) does:\n"
+					"Toggle: switch on/off.  Fire: (re)start the effect now.\n"
+					"Start: switch on.  Stop: switch off.\n"
+					"Switching off stops emission; particles already alive fade out.");
+
+				// Scale
+				ImGui::TableNextRow();
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Scale");
+				ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+				if (ImGui::DragFloat("##pc_scale", &pc.scale, 0.01f, 0.01f, 100.0f, "%.2f"))
+					pc.scale = (std::max)(0.01f, pc.scale);
+				ImGui::SetItemTooltip("Size relative to the .psys as authored: sprite size,\nemitter zones and launch speed. Gravity is not scaled.");
+
+				// Effect Name (cache key override)
 				char nameBuf[256] = {};
 				for (auto i = 0U; i < pc.effectName.size() && i < 255; i++) nameBuf[i] = pc.effectName[i];
 				ImGui::TableNextRow();
-				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Effect Name");
+				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Cache Key");
 				ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
 				if (ImGui::InputText("##pc_name", nameBuf, sizeof(nameBuf), ImGuiInputTextFlags_EnterReturnsTrue))
 					pc.effectName = nameBuf;
-				ImGui::SetItemTooltip("Name the effect is precached/spawned under.\nLeave empty to use the .psys file name.");
-
-				// Loop
-				ImGui::TableNextRow();
-				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Loop");
-				ImGui::TableSetColumnIndex(1);
-				ImGui::Checkbox("##pc_loop", &pc.loop);
+				ImGui::SetItemTooltip("Optional name the effect is cached under.\nLeave empty to use the file path (recommended).");
 
 				// Handle (read-only)
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Handle");
-				ImGui::TableSetColumnIndex(1); ImGui::TextDisabled("%u", pc.handle);
+				ImGui::TableSetColumnIndex(1);
+				if (!pc.failedKey.empty())
+					ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "failed to load");
+				else
+					ImGui::TextDisabled("%u%s", pc.handle, pc.spent ? " (spent)" : "");
 
 				ImGui::EndTable();
 			}
@@ -2871,46 +3374,17 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 			ImGui::Separator();
 			ImGui::Spacing();
 
-			// Editor preview: Play / Stop
-			if (pc.handle != 0)
-			{
-				if (ImGui::Button("Stop##pc_stop") && ParticleManager::Get())
-				{
-					ParticleManager::Get()->destroy(pc.handle);
-					pc.handle = 0;
-				}
-			}
-			else
-			{
-				if (ImGui::Button("Play##pc_play") && ParticleManager::Get() && !pc.effectPath.empty())
-				{
-					const std::string& path = pc.effectPath;
-					std::string name = pc.effectName;
-					if (name.empty())
-					{
-						name = path;
-						const auto sl = name.find_last_of("/\\");
-						if (sl != std::string::npos) name = name.substr(sl + 1);
-						if (name.size() > 5 && name.substr(name.size() - 5) == ".psys")
-							name = name.substr(0, name.size() - 5);
-					}
+			// Editor preview. Effects run in the editor by default; the switch is
+			// global and persisted in Editor Settings.
+			bool preview = ParticleSystem::editorPreview();
+			if (ImGui::Checkbox("Animate in editor##pc_preview", &preview))
+				ParticleSystem::setEditorPreview(preview);
+			ImGui::SetItemTooltip("Global. The default is set in Editor Settings.\nConsole: fx_editor_preview 0/1");
 
-					ParticleManager::Get()->precache(name, path);
-
-					irr::core::vector3df spawnPos(0.0f, 0.0f, 0.0f);
-					if (entity.hasComponent<TransformComponent>())
-					{
-						auto& tc = entity.getComponent<TransformComponent>();
-						if (tc.node) spawnPos = tc.node->getAbsolutePosition();
-						else         spawnPos = tc.position;
-					}
-
-					pc.handle = ParticleManager::Get()->spawn(
-						name,
-						SPK::Vector3D(spawnPos.X, spawnPos.Y, spawnPos.Z),
-						pc.loop);
-				}
-			}
+			ImGui::SameLine();
+			if (ImGui::Button("Restart##pc_restart"))
+				ParticleSystem::fire(entity);
+			ImGui::SetItemTooltip("Play the effect again from the start\n(also retries a file that failed to load).");
 
 			break;
 		}
@@ -2920,6 +3394,14 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				return false;
 
 			s_drawConstraintInspector(entity);
+			break;
+		}
+	case ENTITY_COMPONENT::CLOTH:
+		{
+			if (!entity.hasComponent<ClothComponent>())
+				return false;
+
+			s_drawClothInspector(entity);
 			break;
 		}
 	default:
@@ -2964,6 +3446,7 @@ void EditorInterface::add_component(ENTITY_COMPONENT component, anax::Entity& en
 	case ENTITY_COMPONENT::BEHAVIOR:            entity.addComponent<BehaviorComponent>();          break;
 	case ENTITY_COMPONENT::SKYBOX:              entity.addComponent<SkyboxComponent>();            break;
 	case ENTITY_COMPONENT::CONSTRAINT:          entity.addComponent<ConstraintComponent>();        break;
+	case ENTITY_COMPONENT::CLOTH:               entity.addComponent<ClothComponent>();             break;
 	}
 }
 
@@ -3002,6 +3485,7 @@ bool EditorInterface::has_component(ENTITY_COMPONENT component, anax::Entity& en
 	case ENTITY_COMPONENT::BEHAVIOR:            return entity.hasComponent<BehaviorComponent>();
 	case ENTITY_COMPONENT::SKYBOX:              return entity.hasComponent<SkyboxComponent>();
 	case ENTITY_COMPONENT::CONSTRAINT:          return entity.hasComponent<ConstraintComponent>();
+	case ENTITY_COMPONENT::CLOTH:               return entity.hasComponent<ClothComponent>();
 	default:                                    return false;
 	}
 }

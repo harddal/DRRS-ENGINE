@@ -46,6 +46,64 @@ static vector3df constrainAngleVector3(vector3df v)
 	return v;
 }
 
+// --- Gizmo matrix helpers ---------------------------------------------------
+// The gizmo reads its LOCAL axes from the matrix it is given, so every tool must
+// pass the object's rotation, or Local behaves exactly like World.
+//
+// Irrlicht matrix4: a * b applies b FIRST. Same layout as ImTransformControl's
+// matrix_t (row vectors, translation in [12..14]), so pointers pass straight through.
+static matrix4 composeGizmoTRS(const vector3df& pos, const vector3df& rotDeg, const vector3df& scale)
+{
+	matrix4 m;
+	m.setRotationDegrees(rotDeg);
+	m.setTranslation(pos);
+	if (scale != vector3df(1.0f, 1.0f, 1.0f))
+	{
+		matrix4 s;
+		s.setScale(scale);
+		m *= s;                 // scale first, then rotate, then translate (ISceneNode order)
+	}
+	return m;
+}
+
+// Matrix handed to Manipulate() for a translate / rotate / scale gizmo.
+static matrix4 buildGizmoMatrix(ImTransformControl::OPERATION op,
+	const vector3df& pos, const vector3df& rotDeg, const vector3df& scale)
+{
+	return composeGizmoTRS(pos, rotDeg,
+		op == ImTransformControl::SCALE ? scale : vector3df(1.0f, 1.0f, 1.0f));
+}
+
+// Scale is stored per object axis, so it is always local: a world-axis scale of a
+// rotated object would need shear, which a TRS transform cannot hold. Unity and
+// upstream ImGuizmo force the same.
+static ImTransformControl::MODE gizmoMode(ImTransformControl::OPERATION op, ImTransformControl::MODE mode)
+{
+	return op == ImTransformControl::SCALE ? ImTransformControl::LOCAL : mode;
+}
+
+// Multi-selection rotate drag. File-local (not a member) on purpose: only one
+// gizmo drag can be live, and adding members to SceneInteractionManager.h is a
+// stale-.obj hazard. Captured on the first frame of the drag; every frame the
+// whole selection gets the CUMULATIVE gizmo delta applied to its start pose, so
+// nothing drifts through per-frame Euler round trips.
+namespace
+{
+	struct MultiRotateDrag
+	{
+		bool active = false;
+		matrix4 gizmoStart;                                   // gizmo pose before the drag
+		matrix4 gizmoCurrent;                                 // fed back to the gizmo while dragging
+		std::vector<std::pair<entityid, matrix4>> starts;     // each entity's T*R at drag start
+	};
+	MultiRotateDrag g_multiRotate;
+
+	bool g_affectOnlyLocations = false;   // toolbar "Only Affect Locations" toggle
+}
+
+bool SceneInteractionManager::getAffectOnlyLocations() const { return g_affectOnlyLocations; }
+void SceneInteractionManager::setAffectOnlyLocations(bool enabled) { g_affectOnlyLocations = enabled; }
+
 void SceneInteractionManager::init()
 {
 	try
@@ -66,6 +124,8 @@ void SceneInteractionManager::init()
 
 		editor_config(m_configuration);
 	}
+
+	ParticleSystem::setEditorPreview(m_configuration.animateParticles);
 
 	m_selectNewSpawnedEntity = false;
 	m_clipboardSize = 0;
@@ -178,6 +238,16 @@ void SceneInteractionManager::completeLinkPick(entityid pickedId)
 			LogicLinks::appendUniqueName(host.getComponent<ConstraintComponent>().receiver, name);
 		break;
 
+	case LinkPickField::CLOTH_ANCHOR_A:
+	case LinkPickField::CLOTH_ANCHOR_B:
+		// A cloth cannot hang from itself (its own pins already do).
+		if (host.hasComponent<ClothComponent>() && pickedId != hostId)
+		{
+			ClothDef& def = host.getComponent<ClothComponent>().def;
+			(field == LinkPickField::CLOTH_ANCHOR_A ? def.anchorA : def.anchorB) = name;
+		}
+		break;
+
 	default:
 		break;
 	}
@@ -272,6 +342,8 @@ void SceneInteractionManager::update(float dt)
 				if (hitProp)
 				{
 					setSelectedProp(hitProp->id);
+					// Prop settings live in Entity Properties
+					EditorInterface::showExclusivePanel(EditorInterface::ExclusivePanel::ENTITY);
 					return;
 				}
 			}
@@ -299,6 +371,7 @@ void SceneInteractionManager::update(float dt)
 						{
 							setSelectedBrush(hit.brushId);
 						}
+						EditorInterface::showExclusivePanel(EditorInterface::ExclusivePanel::BRUSH);
 					}
 				}
 				return;
@@ -335,6 +408,10 @@ void SceneInteractionManager::update(float dt)
 					g_currentSelectedObjectType = m_currentSelectedObject = static_cast<unsigned int>(
 						SELECTED_OBJECT_TYPE::ENTITY);
 				}
+
+				// Constraints included: a constraint is an entity, and its
+				// settings are edited in Entity Properties.
+				EditorInterface::showExclusivePanel(EditorInterface::ExclusivePanel::ENTITY);
 			}
 		}
 
@@ -366,33 +443,17 @@ void SceneInteractionManager::draw()
 
 			// Gizmo — translate/rotate/scale exactly like single-entity path
 			irr::core::matrix4 transform;
-			switch (m_widgetType)
-			{
-			case ImTransformControl::TRANSLATE:
-				transform.setTranslation(prop->position);
-				break;
-			case ImTransformControl::ROTATE:
-				if (m_rotationMatrixCached && m_gizmoWasUsing) {
-					transform = m_cachedRotationMatrix;
-				} else {
-					transform.setTranslation(prop->position);
-					transform.setRotationDegrees(prop->rotation);
-				}
-				break;
-			case ImTransformControl::SCALE:
-				transform.setTranslation(prop->position);
-				transform.setScale(prop->scale);
-				break;
-			default:
-				break;
-			}
+			if (m_widgetType == ImTransformControl::ROTATE && m_rotationMatrixCached && m_gizmoWasUsing)
+				transform = m_cachedRotationMatrix;
+			else
+				transform = buildGizmoMatrix(m_widgetType, prop->position, prop->rotation, prop->scale);
 
 			ImTransformControl::SetDrawlist();
 			EditorViewport::setGizmoRect();
 			ImTransformControl::Manipulate(
 				RenderManager::Get()->sceneManager()->getActiveCamera()->getViewMatrix().pointer(),
 				RenderManager::Get()->sceneManager()->getActiveCamera()->getProjectionMatrix().pointer(),
-				m_widgetType, m_widgetCoordSet,
+				m_widgetType, gizmoMode(m_widgetType, m_widgetCoordSet),
 				transform.pointer(), nullptr, activeSnap());
 
 			if (ImTransformControl::IsUsing())
@@ -455,19 +516,17 @@ void SceneInteractionManager::draw()
 					switch (m_widgetType)
 					{
 					case ImTransformControl::TRANSLATE:
-						transform.setTranslation(selectedTransform.getPosition());
+					case ImTransformControl::SCALE:
+						transform = buildGizmoMatrix(m_widgetType, selectedTransform.getPosition(),
+							selectedTransform.getRotation(), selectedTransform.getScale());
 						break;
 					case ImTransformControl::ROTATE:
 						if (m_rotationMatrixCached && m_gizmoWasUsing) {
 							transform = m_cachedRotationMatrix;
 						} else {
-							transform.setTranslation(selectedTransform.getPosition());
-							transform.setRotationDegrees(selectedTransform.getRotation());
+							transform = buildGizmoMatrix(m_widgetType, selectedTransform.getPosition(),
+								selectedTransform.getRotation(), selectedTransform.getScale());
 						}
-						break;
-					case ImTransformControl::SCALE:
-						transform.setTranslation(selectedTransform.getPosition());
-						transform.setScale(selectedTransform.getScale());
 						break;
 					case ImTransformControl::BOUNDS:
 						break;
@@ -482,7 +541,7 @@ void SceneInteractionManager::draw()
 					ImTransformControl::Manipulate(
 						RenderManager::Get()->sceneManager()->getActiveCamera()->getViewMatrix().pointer(),
 						RenderManager::Get()->sceneManager()->getActiveCamera()->getProjectionMatrix().pointer(),
-						m_widgetType, m_widgetCoordSet,
+						m_widgetType, gizmoMode(m_widgetType, m_widgetCoordSet),
 						transform.pointer(), nullptr, activeSnap());
 
 					if (!m_gizmoWasUsing && ImTransformControl::IsUsing())
@@ -627,41 +686,50 @@ void SceneInteractionManager::draw()
 
 			m_isWidgetDrawn = true;
 
+			// Gizmo sits at the centroid, oriented like the first selected entity
+			// (Blender's "active object" for Local mode).
 			matrix4 transform;
 			vector3df prevPos  = centroid;
-			vector3df prevRot  = firstTransform.getRotation();
 			vector3df prevScale = firstTransform.getScale();
 
-			switch (m_widgetType)
-			{
-			case ImTransformControl::TRANSLATE:
-				transform.setTranslation(centroid);
-				break;
-			case ImTransformControl::ROTATE:
-				transform.setTranslation(centroid);
-				transform.setRotationDegrees(prevRot);
-				break;
-			case ImTransformControl::SCALE:
-				transform.setTranslation(centroid);
-				transform.setScale(prevScale);
-				break;
-			case ImTransformControl::BOUNDS:
-				break;
-			default:
-				break;
-			}
+			if (m_widgetType == ImTransformControl::ROTATE && g_multiRotate.active && m_gizmoWasUsing)
+				transform = g_multiRotate.gizmoCurrent;   // don't re-derive from Euler mid-drag
+			else if (m_widgetType != ImTransformControl::BOUNDS)
+				transform = buildGizmoMatrix(m_widgetType, centroid, firstTransform.getRotation(), prevScale);
 
+			const matrix4 gizmoBefore = transform;
 
 			ImTransformControl::SetDrawlist();
 			EditorViewport::setGizmoRect();
 			ImTransformControl::Manipulate(
 				RenderManager::Get()->sceneManager()->getActiveCamera()->getViewMatrix().pointer(),
 				RenderManager::Get()->sceneManager()->getActiveCamera()->getProjectionMatrix().pointer(),
-				m_widgetType, m_widgetCoordSet,
+				m_widgetType, gizmoMode(m_widgetType, m_widgetCoordSet),
 				transform.pointer(), nullptr, activeSnap());
+
+			if (!ImTransformControl::IsUsing())
+				g_multiRotate.active = false;
 
 			if (!m_gizmoWasUsing && ImTransformControl::IsUsing())
 			{
+				if (m_widgetType == ImTransformControl::ROTATE)
+				{
+					// First frame of a rotate drag: Manipulate() has already applied
+					// this frame's delta to `transform`, so the start pose is the copy.
+					g_multiRotate.active = true;
+					g_multiRotate.gizmoStart = gizmoBefore;
+					g_multiRotate.starts.clear();
+					for (auto id : m_selectedEntities)
+					{
+						if (id >= _entity_null_value) continue;
+						auto& e = WorldManager::Get()->managerSystem()->getEntityByID(id);
+						if (!e.isValid() || !e.hasComponent<TransformComponent>()) continue;
+						auto& tc = e.getComponent<TransformComponent>();
+						g_multiRotate.starts.emplace_back(id,
+							composeGizmoTRS(tc.getPosition(), tc.getRotation(), vector3df(1.0f, 1.0f, 1.0f)));
+					}
+				}
+
 				UndoEntry entry;
 				for (auto id : m_selectedEntities)
 				{
@@ -701,18 +769,28 @@ void SceneInteractionManager::draw()
 				}
 				case ImTransformControl::ROTATE:
 				{
-					vector3df deltaRot = transform.getRotationDegrees() - prevRot;
-					for (auto id : m_selectedEntities)
+					if (!g_multiRotate.active) break;
+					g_multiRotate.gizmoCurrent = transform;
+
+					// Cumulative rigid motion taking the gizmo from its start pose to
+					// now: undo the start pose, then apply the current one. Its pivot
+					// is the centroid (the gizmo's position never changes in a rotate),
+					// and the gizmo already chose world or local axes.
+					// Irrlicht a * b applies b first.
+					matrix4 gizmoStartInv;
+					g_multiRotate.gizmoStart.getInverse(gizmoStartInv);
+					const matrix4 delta = transform * gizmoStartInv;
+
+					for (const auto& s : g_multiRotate.starts)
 					{
-						if (id < _entity_null_value)
-						{
-							auto& e = WorldManager::Get()->managerSystem()->getEntityByID(id);
-							if (e.isValid())
-							{
-								auto& tc = e.getComponent<TransformComponent>();
-								tc.setRotation(constrainAngleVector3(tc.getRotation() + deltaRot));
-							}
-						}
+						auto& e = WorldManager::Get()->managerSystem()->getEntityByID(s.first);
+						if (!e.isValid() || !e.hasComponent<TransformComponent>()) continue;
+
+						const matrix4 moved = delta * s.second;     // start pose, then delta
+						auto& tc = e.getComponent<TransformComponent>();
+						tc.setPosition(moved.getTranslation());     // orbits the centroid
+						if (!g_affectOnlyLocations)                  // Only Locations: rotation untouched
+							tc.setRotation(constrainAngleVector3(moved.getRotationDegrees()));
 					}
 					break;
 				}
@@ -983,6 +1061,8 @@ void SceneInteractionManager::saveConfiguration(EditorConfiguration& configurati
 
 	m_configuration = configuration;
 	editor_config(configuration);
+
+	ParticleSystem::setEditorPreview(configuration.animateParticles);
 }
 
 void SceneInteractionManager::pushUndoEntry(UndoEntry entry)

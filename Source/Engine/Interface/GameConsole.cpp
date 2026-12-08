@@ -1,13 +1,17 @@
 #include "Engine/Interface/GameConsole.h"
+#include "Engine/Debug/FrameProfiler.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <sstream>
 
 #include "Engine/Brush/BrushGeometry.h"
 #include "Engine/Engine.h"
 #include "Engine/Navigation/CrowdManager.h"
+#include "Engine/Prop/PropManager.h"
 #include "Engine/Physics/Buoyancy.h"
 #include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Renderer/RenderManager.h"
@@ -25,12 +29,20 @@
 #include "Game/Player/Weapon/Weapon_GravityGun.h"
 #include "Game/Player/Weapon/Weapon_ToolGun.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
+#include "Engine/Physics/Cloth/ClothTests.h"
 #include "Game/Player/Weapon/WeaponEffects.h"
 #include "Game/Gore/FractureManager.h"
 #include "Game/Gore/FractureGeometry.h"
 #include "Game/Gore/GoreManager.h"
 #include "Game/Skill/SkillSystem.h"
 #include "Game/ConstraintTests.h"
+#include "Game/ImpactTests.h"
+#include "Engine/Physics/ImpactEvents.h"
+#include "Game/Physics/ImpactDamage.h"
+#include "Game/Physics/ImpactScript.h"
+#include "Game/Physics/ImpactSounds.h"
+#include "Game/Physics/PhysicsSurfaces.h"
 
 #include "angelscript.h"
 #include "angelscript/sdk/add_on/scripthelper/scripthelper.h"
@@ -66,6 +78,49 @@ static anax::Entity pickEntityUnderCrosshair(RaycastResultData& ray, irr::core::
 		return anax::Entity();
 
 	return WorldManager::Get()->managerSystem()->getEntityByID(ray.node->getID());
+}
+
+// phys_impact_drop: bodies waiting to have their underside placed <height>
+// above the floor. A spawn's body appears a world update after the command.
+struct PendingDrop
+{
+	unsigned int id;
+	float        undersideY;
+	int          framesLeft;
+};
+static std::vector<PendingDrop> s_pendingDrops;
+
+static void liftPendingDrops()
+{
+	if (s_pendingDrops.empty() || !WorldManager::Get() || !WorldManager::Get()->managerSystem())
+		return;
+	for (auto it = s_pendingDrops.begin(); it != s_pendingDrops.end();)
+	{
+		physx::PxRigidDynamic* actor = nullptr;
+		for (const anax::Entity& e : WorldManager::Get()->managerSystem()->getEntities())
+		{
+			if (e.isValid() && e.getComponent<DescriptorComponent>().id == static_cast<entityid>(it->id))
+			{
+				if (e.hasComponent<PhysicsComponent>())
+					actor = e.getComponent<PhysicsComponent>().actor;
+				break;
+			}
+		}
+		if (!actor)
+		{
+			it = (--it->framesLeft <= 0) ? s_pendingDrops.erase(it) : std::next(it);
+			continue;
+		}
+		physx::PxTransform pose = actor->getGlobalPose();
+		const float bottom = actor->getWorldBounds().minimum.y;
+		pose.p.y += it->undersideY - bottom;
+		actor->setGlobalPose(pose);
+		actor->setLinearVelocity(physx::PxVec3(0.0f));
+		actor->setAngularVelocity(physx::PxVec3(0.0f));
+		spdlog::info("phys_impact_drop: entity #{} lifted {:.2f} u (underside to {:.2f})",
+		             it->id, it->undersideY - bottom, it->undersideY);
+		it = s_pendingDrops.erase(it);
+	}
 }
 
 static std::string trim(const std::string& s)
@@ -946,9 +1001,167 @@ void GameConsole::registerBuiltins()
 			print("constraint_test clears the current scene and does not restore it. Run: constraint_test confirm");
 			return;
 		}
-		const int failures = ConstraintTests::run();
+		const int failures = ConstraintTests::run(args.size() > 1 && args[1] == "scenes");
 		print(failures == 0 ? std::string("constraint_test: all passed")
 		                    : "constraint_test: " + std::to_string(failures) + " FAILED - see the log ([constraint_test] FAIL lines)");
+	});
+
+	registerCommand("impact_test", "confirm: run the contact/impact event self-tests in an EMPTY scene (clears the current scene; reload it after)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty() || args[0] != "confirm")
+		{
+			print("impact_test clears the current scene and does not restore it. Run: impact_test confirm");
+			return;
+		}
+		const int failures = ImpactTests::run();
+		print(failures == 0 ? std::string("impact_test: all passed")
+		                    : "impact_test: " + std::to_string(failures) + " FAILED - see the log ([impact_test] FAIL lines)");
+	});
+
+	// Contact / impact events (Engine/Physics/ImpactEvents.h).
+	registerCommand("phys_impact_debug", "[0|1|2] 1 = mark each impact (green <5, yellow <10, red u/s; white = normal), 2 = also log it; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ImpactEvents::setDebug(atoi(args[0].c_str()));
+		print("phys_impact_debug: " + std::to_string(ImpactEvents::debug()));
+	});
+
+	registerCommand("phys_impact_min_speed", "<units/sec> closing speed below which a touch is not an impact; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ImpactEvents::setMinSpeed(static_cast<float>(atof(args[0].c_str())));
+		print("phys_impact_min_speed: " + std::to_string(ImpactEvents::minSpeed()) + " u/s");
+	});
+
+	registerCommand("phys_impact_stats", "[reset] contact report counters since start / last reset",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty() && args[0] == "reset")
+		{
+			ImpactEvents::resetStats();
+			ImpactSounds::resetStats();
+			ImpactDamage::resetStats();
+			print("phys_impact_stats: reset");
+			return;
+		}
+		print("phys_impact_stats: " + ImpactEvents::describeStats());
+		print("  sounds: " + ImpactSounds::describeStats());
+		print("  damage: " + ImpactDamage::describeStats());
+		print("  onImpact script calls: " + std::to_string(ImpactScript::calls()));
+		spdlog::info("phys_impact_stats: {} | sounds: {} | damage: {} | script calls {}", ImpactEvents::describeStats(),
+		             ImpactSounds::describeStats(), ImpactDamage::describeStats(), ImpactScript::calls());
+	});
+
+	registerCommand("phys_impact_sounds", "[0|1] physics impact sounds on/off; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ImpactSounds::setEnabled(atoi(args[0].c_str()) != 0);
+		print(std::string("phys_impact_sounds: ") + (ImpactSounds::enabled() ? "1" : "0"));
+	});
+
+	registerCommand("phys_impact_damage", "[0|1] physics impact (CRUSH) damage on/off; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ImpactDamage::setEnabled(atoi(args[0].c_str()) != 0);
+		print(std::string("phys_impact_damage: ") + (ImpactDamage::enabled() ? "1" : "0"));
+	});
+
+	registerCommand("phys_dmg_debug", "[0|1] log every impact damage applied (receiver, striker, speed, mass, energy)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ImpactDamage::setDebug(atoi(args[0].c_str()));
+		print("phys_dmg_debug: " + std::to_string(ImpactDamage::debug()));
+	});
+
+	// Live impact-damage tuning. Changes SurfacesConfig in memory only: copy a
+	// value you like into content/physics/surfaces.xml to keep it.
+	auto dmgTunable = [this](const char* name, const char* help, float SurfacesConfig::* field)
+	{
+		registerCommand(name, help,
+			[this, name, field](const std::vector<std::string>& args, const std::string&)
+		{
+			SurfacesConfig& cfg = PhysicsSurfaces::mutableConfig();
+			if (!args.empty())
+				cfg.*field = (std::max)(0.0f, static_cast<float>(atof(args[0].c_str())));
+			print(std::string(name) + ": " + std::to_string(cfg.*field) + " (not saved; surfaces.xml keeps it)");
+		});
+	};
+	dmgTunable("phys_dmg_min_energy", "[energy] impact energy (0.5*m*v^2) below which NPCs/props take no damage",
+	           &SurfacesConfig::damageMinEnergy);
+	dmgTunable("phys_dmg_player_min_energy", "[energy] the player's impact damage threshold (higher than NPCs')",
+	           &SurfacesConfig::damagePlayerMinEnergy);
+	dmgTunable("phys_dmg_scale", "[damage per energy] damage per unit of impact energy above the threshold",
+	           &SurfacesConfig::damagePerEnergy);
+	dmgTunable("phys_dmg_max", "[damage] most damage one impact can deal", &SurfacesConfig::damageMaxPerHit);
+
+	registerCommand("phys_surfaces", "list physics surfaces: tuning and which sound sets are their own vs default",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		for (const std::string& line : PhysicsSurfaces::describe())
+			print(line);
+		print(std::to_string(ImpactEvents::triangleSurfaceTables()) + " cooked mesh surface table(s)");
+	});
+
+	registerCommand("phys_surfaces_reload", "re-read content/physics/surfaces.xml and rescan content/sound/physics/ for <surface>_impact_<light|heavy>_<n>.wav",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		PhysicsSurfaces::load();
+		for (const std::string& line : PhysicsSurfaces::describe())
+			print(line);
+	});
+
+	// Ear-tuning aid: drop a prop onto the floor ahead so impact sounds can be
+	// judged without a weapon. Height sets the landing speed (~sqrt(2*39.24*h)).
+	registerCommand("phys_impact_drop", "[entity] [height] [dist] drop an entity (default prop/cube) <height> above the floor <dist> ahead",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+		if (!cam)
+			return;
+		const std::string ent  = args.size() >= 1 ? args[0] : "prop/cube";
+		const float height     = args.size() >= 2 ? static_cast<float>(atof(args[1].c_str())) : 2.0f;
+		const float dist       = args.size() >= 3 ? static_cast<float>(atof(args[2].c_str())) : 3.0f;
+
+		const irr::core::vector3df eye  = cam->getAbsolutePosition();
+		const irr::core::vector3df look = Math::GetDirectionVector(cam->getRotation(), true);
+		irr::core::vector3df flat(look.X, 0.0f, look.Z);
+		if (flat.getLengthSQ() < 1e-6f)
+			flat.set(0.0f, 0.0f, 1.0f);
+		flat.normalize();
+		irr::core::vector3df target = eye + flat * dist;
+		auto down = PhysicsManager::Get()->raycast(target, irr::core::vector3df(0.0f, -1.0f, 0.0f), 50.0);
+		// Ground ahead higher than the eye (uphill): the ray started inside the
+		// terrain and missed it. Try again from above.
+		if (!down.hit)
+			down = PhysicsManager::Get()->raycast(target + irr::core::vector3df(0.0f, 50.0f, 0.0f),
+			                                      irr::core::vector3df(0.0f, -1.0f, 0.0f), 100.0);
+		if (down.hit)
+			target = Utility::PxVec3_To_IrrVec3(down.data.getAnyHit(0).position);
+		const float floorY = target.Y;
+		target.Y += height;
+
+		const unsigned int id = WorldManager::Get()->spawnEntity(_asset_ent(ent), "", false, target);
+		if (!id)
+		{
+			printLine(kColError, "phys_impact_drop: entity '" + ent + "' not found");
+			return;
+		}
+
+		// The spawn point is the body's origin, and the spawn is queued: its body
+		// only exists after the next world update. draw() then lifts it so
+		// <height> is the gap under its lowest point (liftPendingDrops).
+		s_pendingDrops.push_back({ id, floorY + height, 120 });
+		const std::string msg = "phys_impact_drop: " + ent + " from " + std::to_string(height) + " u (lands ~" +
+			std::to_string(std::sqrt(2.0f * 39.24f * (std::max)(height, 0.0f))) + " u/s)" +
+			(down.hit ? std::string() : std::string(", no floor below: height is from the camera"));
+		print(msg);
+		spdlog::info("{}", msg);
 	});
 
 	registerCommand("constraint_clear", "remove every constraint in the world",
@@ -1510,6 +1723,14 @@ void GameConsole::registerBuiltins()
 			(fm->cellOverride > 0 ? "" : " (per-entity)"));
 	});
 
+	registerCommand("fx_fracture_inherit", "[0..1+] how much of a breaking prop's motion its shards keep (1 = all, 0 = burst only)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			FractureManager::setInheritScale(static_cast<float>(atof(args[0].c_str())));
+		print("fx_fracture_inherit = " + std::to_string(FractureManager::inheritScale()));
+	});
+
 	registerCommand("fracture", "<entity name> break a prop now, without damaging it",
 		[this](const std::vector<std::string>& args, const std::string&)
 	{
@@ -1830,6 +2051,59 @@ void GameConsole::registerBuiltins()
 		print("shader is bound. No colour change = neither is, and tuning is pointless.");
 	});
 
+	registerCommand("r_foliage", "[param value] tune the foliage/grass shader live; no args lists params",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto& t = FoliageShaderCallback::tuning();
+		struct Param { const char* name; float* value; const char* help; };
+		const Param params[] = {
+			{ "wrap",     &t.wrap,         "wrap-diffuse width, 0 = plain Lambert" },
+			{ "trans",    &t.transmission, "light through leaves (backlit glow)" },
+			{ "transpow", &t.transPower,   "backlit lobe tightness, higher = tighter rim" },
+			{ "ao",       &t.ao,           "canopy AO strength 0..1" },
+			{ "hemi",     &t.hemi,         "ambient on downward-facing leaves, 1 = no sky/ground split" },
+			{ "card",     &t.card,         "true card normal mixed back in, 0 = pure canopy normals" },
+			{ "spec",     &t.specular,     "leaf specular + reflection scale" },
+			{ "nmap",     &t.normalMap,    "leaf normal-map strength" },
+			{ "debug",    &t.debug,        "1 leaf mask (green leaf / red not), 2 normals, 3 AO" },
+		};
+
+		if (args.size() >= 2)
+		{
+			for (const Param& p : params)
+				if (args[0] == p.name)
+				{
+					*p.value = (float)atof(args[1].c_str());
+					print(std::string("r_foliage ") + p.name + " = " + std::to_string(*p.value));
+					return;
+				}
+			print("r_foliage: unknown param '" + args[0] + "'");
+		}
+		for (const Param& p : params)
+			print(std::string("  ") + p.name + " = " + std::to_string(*p.value) + "   (" + p.help + ")");
+		print("Usage: r_foliage <param> <value>. Global, live, not saved.");
+	});
+
+	registerCommand("r_shadow_softness", "[0.5..4] spotlight shadow edge softness, in shadow-map texels",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ShaderConstantSetCallBack::shadowSoftness =
+				irr::core::clamp((float)atof(args[0].c_str()), 0.5f, 4.0f);
+		print("r_shadow_softness = " + std::to_string(ShaderConstantSetCallBack::shadowSoftness));
+		print("Half-width of the shadow edge blur. Cost grows with its square: 1.5 = 16 reads, 4 = 81.");
+	});
+
+	registerCommand("r_parallax_steps", "[0..64] parallax occlusion march steps (0 = parallax off)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ShaderConstantSetCallBack::parallaxSteps =
+				irr::core::clamp((float)atof(args[0].c_str()), 0.0f, 64.0f);
+		print("r_parallax_steps = " + std::to_string(ShaderConstantSetCallBack::parallaxSteps));
+		print("Most height samples per pixel on parallax materials; head-on views use a quarter.");
+	});
+
 	registerCommand("r_dumpshadowatlas", "read the shadow atlas back and report depth vs colour",
 		[this](const std::vector<std::string>&, const std::string&)
 	{
@@ -2032,8 +2306,26 @@ void GameConsole::registerBuiltins()
 			printLine(kColError, "usage: scene <name>");
 			return;
 		}
-		Engine::Get()->stateManager()->destroyState(ENGINE_STATE_ID::ESID_GAME);
-		Engine::Get()->stateManager()->initState(ENGINE_STATE_ID::ESID_GAME, _asset_scn(args[0]));
+		// Scenes are saved as .pak bundles; a bare .scn only exists for old maps.
+		// Fall back to <name>.pak so "scene editor/light_stress" works.
+		std::string path = _asset_scn(args[0]);
+		if (!std::ifstream(path).good() && std::ifstream(_asset_scn_pak(args[0])).good())
+			path = _asset_scn_pak(args[0]);
+
+		// Already in game: rebuild the game state in place. Anywhere else (main
+		// menu, a -diagexec script): re-initialising a state that is not
+		// current loads the level but never shows it, so switch to it the way
+		// the menu's New Game does.
+		auto* sm = Engine::Get()->stateManager();
+		if (sm->current() == ENGINE_STATE_ID::ESID_GAME)
+		{
+			sm->destroyState(ENGINE_STATE_ID::ESID_GAME);
+			sm->initState(ENGINE_STATE_ID::ESID_GAME, path);
+		}
+		else
+		{
+			sm->setState(ENGINE_STATE_ID::ESID_GAME, path);
+		}
 	});
 
 	registerCommand("spawn", "<entity> [count] spawn entity file at the crosshair",
@@ -2064,6 +2356,541 @@ void GameConsole::registerBuiltins()
 			}
 		}
 		print("spawned " + std::to_string(count) + "x " + args[0]);
+	});
+
+	// Particle effect preview. Handles are kept so fx_clear can remove the
+	// persistent (endless-emitter) effects, which never finish on their own.
+	// precache() is a no-op for an already-cached name, so an edited .psys is
+	// only re-read after a scene change; tune in the Particle Designer.
+	static std::vector<uint32_t> s_fxHandles;
+	registerCommand("fx", "<effect> [dist] [height] spawn content/particle/<effect>.psys at the crosshair, or <dist> ahead on the floor (+height)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty())
+		{
+			printLine(kColError, "usage: fx <effect> [dist] [height]   (fx_clear removes them)");
+			return;
+		}
+		auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+		if (!cam)
+			return;
+
+		const irr::core::vector3df eye = cam->getAbsolutePosition();
+		const irr::core::vector3df look = Math::GetDirectionVector(cam->getRotation(), true);
+		irr::core::vector3df target = eye + look * 4.0f;
+
+		if (args.size() >= 2)
+		{
+			irr::core::vector3df flat(look.X, 0.0f, look.Z);
+			if (flat.getLengthSQ() < 1e-6f)
+				flat.set(0.0f, 0.0f, 1.0f);
+			flat.normalize();
+			target = eye + flat * static_cast<float>(atof(args[1].c_str()));
+			auto down = PhysicsManager::Get()->raycast(target, irr::core::vector3df(0.0f, -1.0f, 0.0f), 20.0);
+			if (down.hit)
+				target = Utility::PxVec3_To_IrrVec3(down.data.getAnyHit(0).position);
+			if (args.size() >= 3)
+				target.Y += static_cast<float>(atof(args[2].c_str()));
+		}
+		else
+		{
+			auto rdata = PhysicsManager::Get()->raycast(eye, look, 100.0);
+			if (rdata.hit)
+				target = Utility::PxVec3_To_IrrVec3(rdata.data.getAnyHit(0).position);
+		}
+
+		if (!ParticleManager::Get()->precache(args[0], _asset_psys(args[0])))
+		{
+			printLine(kColError, "fx: cannot load " + _asset_psys(args[0]));
+			return;
+		}
+		const uint32_t h = ParticleManager::Get()->spawn(args[0], SPK::Vector3D(target.X, target.Y, target.Z));
+		if (!h)
+		{
+			printLine(kColError, "fx: spawn failed for " + args[0]);
+			return;
+		}
+		s_fxHandles.push_back(h);
+		print("fx " + args[0] + " at " + std::to_string(target.X) + " " +
+			std::to_string(target.Y) + " " + std::to_string(target.Z));
+	});
+
+	registerCommand("fx_clear", "remove every effect spawned with fx",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		size_t n = 0;
+		for (uint32_t h : s_fxHandles)
+			if (ParticleManager::Get()->isAlive(h))
+			{
+				ParticleManager::Get()->destroy(h);
+				++n;
+			}
+		s_fxHandles.clear();
+		print("fx_clear: removed " + std::to_string(n));
+	});
+
+	// --- Cloth (To Do Lists/cloth_solver_plan.md, Phase 0: debug lines only) ---
+
+	registerCommand("cloth_spawn", "[width] [height] [segments] [top|corners|left|none] [flat] hang a cloth 3 units ahead of the camera, facing it; 'flat' builds it lying level so it swings down from its pins (game mode)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+		if (!cam)
+			return;
+
+		ClothGridDesc d;
+		if (args.size() >= 1) d.width  = static_cast<float>(atof(args[0].c_str()));
+		if (args.size() >= 2) d.height = static_cast<float>(atof(args[1].c_str()));
+		if (args.size() >= 3) d.resU = d.resV = atoi(args[2].c_str());
+		if (args.size() >= 4)
+		{
+			const std::string& p = args[3];
+			if      (p == "top")     d.pin = CPM_TOP_EDGE;
+			else if (p == "corners") d.pin = CPM_TOP_CORNERS;
+			else if (p == "left")    d.pin = CPM_LEFT_EDGE;
+			else if (p == "none")    d.pin = CPM_NONE;
+			else
+			{
+				printLine(kColError, "cloth_spawn: pin must be top|corners|left|none");
+				return;
+			}
+		}
+		const bool flatSheet = args.size() >= 5 && args[4] == "flat";
+		if (!(d.width > 0.0f) || !(d.height > 0.0f) || d.resU < 1 || (args.size() >= 5 && !flatSheet))
+		{
+			printLine(kColError, "usage: cloth_spawn [width] [height] [segments] [top|corners|left|none] [flat]");
+			return;
+		}
+
+		const irr::core::vector3df eye  = cam->getAbsolutePosition();
+		const irr::core::vector3df look = Math::GetDirectionVector(cam->getRotation(), true);
+		irr::core::vector3df flat(look.X, 0.0f, look.Z);
+		if (flat.getLengthSQ() < 1e-6f)
+			flat.set(0.0f, 0.0f, 1.0f);
+		flat.normalize();
+
+		// Right = up x forward in this left-handed, Y-up world.
+		irr::core::vector3df right = irr::core::vector3df(0.0f, 1.0f, 0.0f).crossProduct(flat);
+		right.normalize();
+
+		const irr::core::vector3df centre = eye + flat * 3.0f;
+		d.axisU = right;
+		if (flatSheet)
+		{
+			// Lying level, "top" edge nearest the camera and a little above
+			// eye height, running away from it: it swings down and away. A
+			// sheet built hanging is already at rest and never moves.
+			d.axisV  = flat;
+			d.origin = centre - right * (d.width * 0.5f) - flat * (d.height * 0.5f)
+			         + irr::core::vector3df(0.0f, 0.75f, 0.0f);
+		}
+		else
+		{
+			d.axisV  = irr::core::vector3df(0.0f, -1.0f, 0.0f);
+			d.origin = centre - right * (d.width * 0.5f) + irr::core::vector3df(0.0f, d.height * 0.5f, 0.0f);
+		}
+
+		const uint32_t id = ClothManager::get().spawnGrid(d);
+		if (!id)
+		{
+			printLine(kColError, "cloth_spawn: build failed");
+			return;
+		}
+		const ClothInstance* inst = ClothManager::get().find(id);
+		print("cloth " + std::to_string(id) + ": " + std::to_string(inst->solver().particleCount()) + " particles" +
+		      (d.pin == CPM_NONE ? "  (unpinned: nothing to land on until Phase 2 collision)" : ""));
+	});
+
+	registerCommand("cloth_editor_preview", "[0|1] simulate cloth entities in the editor; off = rest shape (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const bool on = args.empty() ? !ClothManager::editorPreview() : (atoi(args[0].c_str()) != 0);
+		ClothManager::setEditorPreview(on);
+		print(std::string("cloth_editor_preview: ") + (on ? "on" : "off"));
+	});
+
+	registerCommand("cloth_coupling", "<scale> how hard cloth pushes back on PhysX bodies (0 = one-way, 1 = physical); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::setCoupling(static_cast<float>(atof(args[0].c_str())));
+		print("cloth_coupling: " + std::to_string(ClothManager::coupling()));
+	});
+
+	registerCommand("cloth_collide", "[0|1] global switch for cloth collision with the PhysX world (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const bool on = args.empty() ? !ClothManager::collisionEnabled() : (atoi(args[0].c_str()) != 0);
+		ClothManager::setCollisionEnabled(on);
+		print(std::string("cloth_collide: ") + (on ? "on" : "off"));
+	});
+
+	// --- Cloth tearing (Phase 4a) ---
+
+	registerCommand("cloth_tear", "[0|1] global switch for cloth tearing (holes from damage, rips from strain); no arg = toggle",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const bool on = args.empty() ? !ClothManager::tearing() : (atoi(args[0].c_str()) != 0);
+		ClothManager::setTearing(on);
+		print(std::string("cloth_tear: ") + (on ? "on" : "off"));
+	});
+
+	registerCommand("cloth_max_tears", "<n> most triangles one cloth loses per tick (the rest of a big cut opens over the next ticks; default 512); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::setMaxTearsPerTick(atoi(args[0].c_str()));
+		print("cloth_max_tears: " + std::to_string(ClothManager::maxTearsPerTick()));
+	});
+
+	registerCommand("cloth_hole", "[bullet] [projectile] hole radius in units punched by rounds (default 0.06) and projectiles (0.15); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() >= 1) ClothManager::setBulletHoleRadius(static_cast<float>(atof(args[0].c_str())));
+		if (args.size() >= 2) ClothManager::setProjectileHoleRadius(static_cast<float>(atof(args[1].c_str())));
+		print("cloth_hole: bullet " + std::to_string(ClothManager::bulletHoleRadius()) +
+		      ", projectile " + std::to_string(ClothManager::projectileHoleRadius()));
+	});
+
+	registerCommand("cloth_piece_life", "<seconds> how long torn-off cloth pieces last before they are removed (default 20); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::setPieceLifetime(static_cast<float>(atof(args[0].c_str())));
+		print("cloth_piece_life: " + std::to_string(ClothManager::pieceLifetime()) + " s");
+	});
+
+	registerCommand("cloth_shoot", "[radius] shoot the cloth under the crosshair, as a round would (holes need game mode)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+		if (!cam)
+			return;
+		const irr::core::vector3df eye = cam->getAbsolutePosition();
+		const irr::core::vector3df dir = (cam->getTarget() - eye).normalize();
+		const float radius = args.empty() ? -1.0f : static_cast<float>(atof(args[0].c_str()));
+		const int n = ClothManager::get().shoot(eye, eye + dir * 200.0f, radius);
+		print("cloth_shoot: " + std::to_string(n) + " crossing(s)" +
+		      (n > 0 && !Engine::Get()->isGameMode() ? "  (editor: pushed, not torn)" : ""));
+	});
+
+	registerCommand("cloth_slash", "[roll] [arc] swing a blade across the view through the cloth under the crosshair: roll 0 = a horizontal cut, 90 = vertical; arc in degrees (default 70). Clean cuts need game mode",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+		if (!cam)
+			return;
+		const irr::core::vector3df eye = cam->getAbsolutePosition();
+		irr::core::vector3df fwd = (cam->getTarget() - eye).normalize();
+		const float roll = (args.size() >= 1 ? static_cast<float>(atof(args[0].c_str())) : 0.0f) * irr::core::DEGTORAD;
+		const float half = (args.size() >= 2 ? static_cast<float>(atof(args[1].c_str())) : 70.0f) * 0.5f * irr::core::DEGTORAD;
+
+		// Out to just past the cloth under the crosshair (a fan only reaches
+		// as far as its blade), or 3 units.
+		float reach = 3.0f;
+		ClothManager::ClothHit hit;
+		if (ClothManager::get().raycast(eye, eye + fwd * 200.0f, hit))
+			reach = (hit.point - eye).getLength() / std::cos(half) + 0.5f;
+
+		irr::core::vector3df right = fwd.crossProduct(irr::core::vector3df(0.0f, 1.0f, 0.0f));
+		right.normalize();
+		irr::core::vector3df up = right.crossProduct(fwd);
+		up.normalize();
+		const irr::core::vector3df side = right * std::cos(roll) + up * std::sin(roll);
+		const int n = ClothManager::get().slashArc(eye, fwd * std::cos(half) - side * std::sin(half),
+		                                           fwd * std::cos(half) + side * std::sin(half), reach, 12);
+		print("cloth_slash: " + std::to_string(n) + " edge(s) cut" +
+		      (!Engine::Get()->isGameMode() ? "  (editor: cloth never tears)" : ""));
+	});
+
+	registerCommand("cloth_blast", "[radius] [speed] an explosion at the cloth under the crosshair (or 5 units ahead): throws it outward and tears it (game mode)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+		if (!cam)
+			return;
+		const irr::core::vector3df eye = cam->getAbsolutePosition();
+		const irr::core::vector3df dir = (cam->getTarget() - eye).normalize();
+		const float radius = args.size() >= 1 ? static_cast<float>(atof(args[0].c_str())) : 2.5f;
+		const float speed  = args.size() >= 2 ? static_cast<float>(atof(args[1].c_str())) : -1.0f;
+
+		ClothManager::ClothHit hit;
+		irr::core::vector3df at = eye + dir * 5.0f;
+		if (ClothManager::get().raycast(eye, eye + dir * 200.0f, hit))
+			at = hit.point - dir * 0.3f;   // just in front, like a grenade landing against it
+		ClothManager::get().explode(at, radius, speed);
+		print("cloth_blast: radius " + std::to_string(radius) + " at (" + std::to_string(at.X) + ", " +
+		      std::to_string(at.Y) + ", " + std::to_string(at.Z) + ")");
+	});
+
+	registerCommand("cloth_drop", "<x> <y> <z> [size] [segments] drop a free, level sheet centred on a world position (collision testing)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() < 3)
+		{
+			printLine(kColError, "usage: cloth_drop <x> <y> <z> [size] [segments]");
+			return;
+		}
+		const float x = static_cast<float>(atof(args[0].c_str()));
+		const float y = static_cast<float>(atof(args[1].c_str()));
+		const float z = static_cast<float>(atof(args[2].c_str()));
+
+		ClothGridDesc d;
+		d.width = d.height = args.size() >= 4 ? static_cast<float>(atof(args[3].c_str())) : 2.0f;
+		d.resU  = d.resV   = args.size() >= 5 ? atoi(args[4].c_str()) : 24;
+		d.pin    = CPM_NONE;
+		d.axisU  = irr::core::vector3df(1.0f, 0.0f, 0.0f);
+		d.axisV  = irr::core::vector3df(0.0f, 0.0f, 1.0f);
+		d.origin = irr::core::vector3df(x - d.width * 0.5f, y, z - d.height * 0.5f);
+		if (!(d.width > 0.0f) || d.resU < 1)
+		{
+			printLine(kColError, "cloth_drop: size and segments must be positive");
+			return;
+		}
+
+		const uint32_t id = ClothManager::get().spawnGrid(d);
+		print(id ? "cloth " + std::to_string(id) + " dropped" : std::string("cloth_drop: build failed"));
+	});
+
+	registerCommand("cloth_clear", "remove every cloth (cloth entities come back at rest on the next frame)",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		print("cloth_clear: removed " + std::to_string(ClothManager::get().clear()));
+	});
+
+	registerCommand("cloth_debug", "[0|1|2|3] 1 = edges coloured by strain + pins, 2 = also bend constraints and tethers, 3 = also colliders; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::get().setDebugMode(atoi(args[0].c_str()));
+		print("cloth_debug: " + std::to_string(ClothManager::get().debugMode()));
+	});
+
+	registerCommand("cloth_follow", "[0|1] the newest cloth's pins follow the camera's movement (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto& cm = ClothManager::get();
+		const bool on = args.empty() ? !cm.followCamera() : (atoi(args[0].c_str()) != 0);
+		cm.setFollowCamera(on);
+		print(std::string("cloth_follow: ") + (cm.followCamera() ? "on" : (on ? "no cloth to follow" : "off")));
+	});
+
+	registerCommand("cloth_substeps", "<n> solver substeps per tick for ALL cloth (1-32, default 8); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto& p = ClothManager::get().params();
+		if (!args.empty())
+		{
+			int n = atoi(args[0].c_str());
+			p.substeps = n < 1 ? 1 : (n > 32 ? 32 : n);
+		}
+		print("cloth_substeps: " + std::to_string(p.substeps));
+	});
+
+	registerCommand("perf", "[seconds | report] time each main-loop stage (world, physics, cloth, draw...) over a window (default 10 s); the report goes to the log, 'perf report' prints the last one here",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty() && args[0] == "report")
+		{
+			const auto& lines = FrameProfiler::lastReport();
+			if (lines.empty())
+				print("perf: no report yet (run 'perf [seconds]')");
+			for (const std::string& l : lines)
+				print(l);
+			return;
+		}
+		const float secs = args.empty() ? 10.0f : static_cast<float>(atof(args[0].c_str()));
+		FrameProfiler::start(secs);
+		print("perf: capturing " + std::to_string(secs) + " s; 'perf report' when done");
+	});
+
+	registerCommand("perf_props", "[reps] benchmark Irrlicht's per-frame node update (OnAnimate) and re-pose (getPosedMesh) on prop nodes; results to the log",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		using clock = std::chrono::steady_clock;
+		auto* pm  = PropManager::Get();
+		auto* rm  = RenderManager::Get();
+		if (!pm || !rm || !rm->device())
+		{
+			printLine(kColError, "perf_props: no props / renderer");
+			return;
+		}
+		const int reps = args.empty() ? 20 : (std::max)(1, atoi(args[0].c_str()));
+		const irr::u32 now = rm->device()->getTimer()->getTime();
+
+		std::vector<irr::scene::IAnimatedMeshSceneNode*> visible, hidden;
+		int staticMeshes = 0, animatedMeshes = 0;
+		for (const auto& prop : pm->getAllProps())
+		{
+			if (!prop.node)
+				continue;
+			(prop.node->isVisible() ? visible : hidden).push_back(prop.node);
+			auto* skinned = prop.trimesh && prop.trimesh->getMeshType() == irr::scene::EAMT_SKINNED
+				? static_cast<irr::scene::ISkinnedMesh*>(prop.trimesh) : nullptr;
+			if (skinned && !skinned->isStatic()) ++animatedMeshes; else ++staticMeshes;
+		}
+
+		// Average ms of one pass of fn() over 'reps' repetitions. Every call
+		// uses the same timestamp, so nothing advances: this is pure overhead.
+		auto bench = [&](auto&& fn)
+		{
+			const auto t0 = clock::now();
+			for (int r = 0; r < reps; ++r)
+				fn();
+			return std::chrono::duration<double, std::milli>(clock::now() - t0).count() / reps;
+		};
+		// ISceneNode::OnAnimate checks IsVisible only AFTER the animated
+		// node's own override has done its frame + mesh work, so hidden nodes
+		// are benchmarked by calling it directly, exactly as the graph walk does.
+		const double tHidden  = bench([&] { for (auto* n : hidden)  n->OnAnimate(now); });
+		const double tVisible = bench([&] { for (auto* n : visible) n->OnAnimate(now); });
+		const double tPosed   = bench([&] { for (auto* n : visible) n->getPosedMesh(); });
+		const double tGraph   = bench([&] { rm->sceneManager()->getRootSceneNode()->OnAnimate(now); });
+
+		char buf[256];
+		auto out = [&](const char* fmt, auto... a)
+		{
+			snprintf(buf, sizeof(buf), fmt, a...);
+			spdlog::info("[perf_props] {}", buf);
+			print(buf);
+		};
+		out("%zu prop nodes: %zu visible, %zu hidden; %d static meshes, %d animated; %d reps",
+		    visible.size() + hidden.size(), visible.size(), hidden.size(), staticMeshes, animatedMeshes, reps);
+		out("OnAnimate  hidden props : %7.3f ms  (%.2f us/node)", tHidden,  hidden.empty()  ? 0.0 : tHidden  * 1000.0 / hidden.size());
+		out("OnAnimate  visible props: %7.3f ms  (%.2f us/node)", tVisible, visible.empty() ? 0.0 : tVisible * 1000.0 / visible.size());
+		out("getPosedMesh visible    : %7.3f ms  (%.2f us/node, paid per manual pass)", tPosed, visible.empty() ? 0.0 : tPosed * 1000.0 / visible.size());
+		out("OnAnimate  whole graph  : %7.3f ms  (what drawAll() pays once per frame)", tGraph);
+	});
+
+	registerCommand("cloth_sleep", "[0|1] resting cloth stops simulating until something disturbs it (default 1); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::setSleepEnabled(args[0] != "0" && args[0] != "off");
+		print(std::string("cloth_sleep: ") + (ClothManager::sleepEnabled() ? "on" : "off") + " (" +
+		      std::to_string(ClothManager::get().sleepingCount()) + " of " + std::to_string(ClothManager::get().count()) +
+		      " cloth asleep)");
+	});
+
+	registerCommand("cloth_substep_res", "<segments> cloth finer than this gets proportionally more substeps (default 32; 0 = off: high-res cloth then jitters and over-stretches); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::setSubstepResolution(atoi(args[0].c_str()));
+		const int r = ClothManager::substepResolution();
+		print("cloth_substep_res: " + std::to_string(r) +
+		      (r > 0 ? "  (48 segments -> " + std::to_string(ClothManager::get().substepsFor(48)) + " substeps, 64 -> " +
+		                   std::to_string(ClothManager::get().substepsFor(64)) + ")"
+		             : "  (off)"));
+	});
+
+	registerCommand("cloth_stiffness", "[stretch] [bend] XPBD compliance in m/N for console cloth (0 = rigid; bend 1e-4 canvas .. 1e-2 silk); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto& p = ClothManager::get().params();
+		if (args.size() >= 1) p.stretchCompliance = static_cast<float>(atof(args[0].c_str()));
+		if (args.size() >= 2) p.bendCompliance    = static_cast<float>(atof(args[1].c_str()));
+		if (p.stretchCompliance < 0.0f) p.stretchCompliance = 0.0f;
+		if (p.bendCompliance < 0.0f)    p.bendCompliance = 0.0f;
+		ClothManager::get().applyParamsToConsoleCloth();
+		print("cloth_stiffness: stretch " + std::to_string(p.stretchCompliance) +
+		      ", bend " + std::to_string(p.bendCompliance));
+	});
+
+	registerCommand("cloth_damping", "<per-second> velocity damping for console cloth (default 0.5); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto& p = ClothManager::get().params();
+		if (!args.empty())
+		{
+			p.damping = static_cast<float>(atof(args[0].c_str()));
+			if (p.damping < 0.0f) p.damping = 0.0f;
+			ClothManager::get().applyParamsToConsoleCloth();
+		}
+		print("cloth_damping: " + std::to_string(p.damping) + " /s");
+	});
+
+	registerCommand("cloth_tethers", "[0|1] long-range attachments to the nearest pin, console cloth (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto& p = ClothManager::get().params();
+		p.tethers = args.empty() ? !p.tethers : (atoi(args[0].c_str()) != 0);
+		ClothManager::get().applyParamsToConsoleCloth();
+		print(std::string("cloth_tethers: ") + (p.tethers ? "on" : "off"));
+	});
+
+	registerCommand("cloth_self", "[0|1] [thickness] cloth self-collision: global switch, and the thickness of console cloth (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const bool on = args.empty() ? !ClothManager::selfCollision() : (atoi(args[0].c_str()) != 0);
+		ClothManager::setSelfCollision(on);
+		auto& p = ClothManager::get().params();
+		if (args.size() >= 2)
+		{
+			p.selfThickness = static_cast<float>(atof(args[1].c_str()));
+			if (p.selfThickness < 0.002f) p.selfThickness = 0.002f;
+			if (p.selfThickness > 0.2f)   p.selfThickness = 0.2f;
+			ClothManager::get().applyParamsToConsoleCloth();
+		}
+		print(std::string("cloth_self: ") + (on ? "on" : "off") + ", console cloth thickness " +
+		      std::to_string(p.selfThickness));
+	});
+
+	registerCommand("cloth_threads", "[n] cloths step in parallel on PhysX's idle workers: at most n helpers (0 = main thread only; no arg = show)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ClothManager::setMaxThreads(atoi(args[0].c_str()));
+		print("cloth_threads: max " + std::to_string(ClothManager::maxThreads()) +
+		      " helper(s); the PhysX dispatcher has the final say (physics.xml <threads>)");
+	});
+
+	registerCommand("cloth_lod", "[0|1] [offscreen stride] [far stride] [far size] cloth LOD: slow motion offscreen / when small on screen (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const bool on = args.empty() ? !ClothManager::lodEnabled() : (atoi(args[0].c_str()) != 0);
+		ClothManager::setLodEnabled(on);
+		int offscreen = ClothManager::lodOffscreenStride(), farStride = ClothManager::lodFarStride();
+		if (args.size() >= 2) offscreen = atoi(args[1].c_str());
+		if (args.size() >= 3) farStride = atoi(args[2].c_str());
+		ClothManager::setLodStrides(offscreen, farStride);
+		if (args.size() >= 4)
+			ClothManager::setLodFarSize(static_cast<float>(atof(args[3].c_str())));
+		char b[200];
+		snprintf(b, sizeof(b), "cloth_lod: %s, offscreen every %d ticks, far every %d ticks (under %.3f of the screen height)",
+		         on ? "on" : "off", ClothManager::lodOffscreenStride(), ClothManager::lodFarStride(), ClothManager::lodFarSize());
+		print(b);
+	});
+
+	registerCommand("cloth_stats", "[reset] per-cloth particles/constraints/strain/energy and tick cost",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty() && args[0] == "reset")
+			ClothManager::get().resetStats();
+		// Also logged, so scripted runs (-diagexec) can read it.
+		std::vector<std::string> lines;
+		ClothManager::get().describe(lines);
+		for (const auto& line : lines)
+		{
+			print(line);
+			spdlog::info("[cloth_stats] {}", line);
+		}
+	});
+
+	registerCommand("cloth_test", "run the cloth self-tests: solver (headless) + entity pipeline (adds and removes one cloth entity)",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		const int failures = ClothTests::run() + ClothTests::runEngine();
+		print(failures == 0 ? std::string("cloth_test: all passed - details in the log ([cloth_test] lines)")
+		                    : "cloth_test: " + std::to_string(failures) + " FAILED - see the log ([cloth_test] FAIL lines)");
+	});
+
+	registerCommand("fx_editor_preview", "[0|1] animate particle-emitter entities in the editor (no arg = toggle)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const bool on = args.empty() ? !ParticleSystem::editorPreview() : (atoi(args[0].c_str()) != 0);
+		ParticleSystem::setEditorPreview(on);
+		print(std::string("fx_editor_preview ") + (on ? "1" : "0"));
 	});
 
 	registerCommand("damage", "<entity-name> <amount> damage an entity",
@@ -2482,6 +3309,8 @@ void GameConsole::drawScrollback()
 
 void GameConsole::draw(float dtMs)
 {
+	liftPendingDrops();
+
 	// Slide runs on REAL frame time so the animation is identical during
 	// hit-stop / bullet time
 	const float slideDurationMs = 150.0f;

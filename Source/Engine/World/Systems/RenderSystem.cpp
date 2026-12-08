@@ -2,6 +2,7 @@
 
 #include "Engine/Engine.h"
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Resource/FilePaths.h"
 #include "Game/Components/WaterComponent.h"
 #include "Game/Components/TriggerZoneComponent.h"
@@ -215,6 +216,11 @@ void RenderSystem::applyMeshShaders(MeshComponent& meshComponent)
 			meshComponent.node->getMaterial(i).MaterialTypeParams[p] = meshComponent.materialTypeParams[p];
 
 	applyBufferShaderOverrides(meshComponent);
+
+	// Canopy normals + canopy AO on leaf buffers (see FoliagePrep.h). The
+	// animated mesh itself, never getMesh(frame): that re-poses a skinned mesh.
+	if (meshComponent.node->getMesh() && FoliagePrep::usesFoliageShader(meshComponent.node))
+		FoliagePrep::prepareMesh(meshComponent.node->getMesh(), meshComponent.node);
 }
 
 // Per-buffer shader assignment — see MeshBufferShader in MeshComponent.h.

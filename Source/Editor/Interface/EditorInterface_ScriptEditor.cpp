@@ -61,7 +61,7 @@ static const TextEditor::Language* ascLanguage()
                                 "light", "physx", "render", "animation", "raycast", "postprocess",
                                 "sound", "game", "engine", "player", "cvar", "console", "autokill", "interaction",
                                 "logic", "trigger", "marker", "hp", "data", "item", "dialog", "water",
-                                "npc", "tween", "nav", "input" })
+                                "npc", "tween", "nav", "input", "particle" })
             lang.identifiers.insert(k);
 
         initialized = true;

@@ -15,6 +15,7 @@
 #include "Engine/Physics/Constraints/ConstraintRules.h"
 #include "Engine/Physics/Constraints/ConstraintSettingsUI.h"
 #include "Game/ConstraintAuthoringSystem.h"
+#include "Game/EntityRefs.h"
 #include "Game/LogicLinks.h"
 #include "Utility/Utility.h"
 
@@ -56,25 +57,7 @@ namespace
 
 std::string editorUniqueEntityName(const std::string& base)
 {
-	std::string stem = base.empty() ? std::string("entity") : base;
-
-	// "crate_3" -> "crate", so the next free one is crate_4 rather than crate_3_2.
-	const size_t us = stem.find_last_of('_');
-	if (us != std::string::npos && us + 1 < stem.size()
-		&& std::all_of(stem.begin() + us + 1, stem.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }))
-		stem = stem.substr(0, us);
-
-	auto* ms = WorldManager::Get()->managerSystem();
-	if (!base.empty() && ms->getEntitiesByName(base).empty())
-		return base;
-
-	for (int n = 2; n < 100000; ++n)
-	{
-		const std::string candidate = stem + "_" + std::to_string(n);
-		if (ms->getEntitiesByName(candidate).empty())
-			return candidate;
-	}
-	return stem;
+	return EntityRefs::uniqueEntityName(base);
 }
 
 // --- Setup ----------------------------------------------------------------------------
@@ -257,70 +240,42 @@ void ConstraintTool::applyPasteRemap()
 		}
 	}
 
-	// Pasted names -> the pasted entity carrying it.
-	std::vector<anax::Entity*> constraints;
-	std::vector<std::pair<std::string, entityid>> bodies;
-	for (entityid id : m_pasted)
+	// A pasted entity that another pasted entity links to (any link field --
+	// logic receiver, zone, constraint end, cloth anchor, behaviour ref) gets
+	// its own name, and every PASTED link to it follows. Links held by the rest
+	// of the scene are untouched, so the originals keep their wiring.
+	//
+	// Only names that clash with a NON-pasted entity are renamed: after a cut,
+	// the originals are gone, and pasting keeps both the names and any links
+	// the rest of the scene had into the cut entities.
+	auto isPasted = [&](const anax::Entity* e)
 	{
-		anax::Entity& e = ms->getEntityByID(id);
-		if (!e.hasComponent<DescriptorComponent>())
-			continue;
-		if (e.hasComponent<ConstraintComponent>())
-			constraints.push_back(&e);
-		else
-			bodies.emplace_back(e.getComponent<DescriptorComponent>().name, id);
-	}
-
-	std::vector<std::pair<std::string, std::string>> renames; // old -> new, pasted bodies only
-
-	auto renamed = [&](const std::string& oldName) -> std::string
-	{
-		for (const auto& r : renames)
-			if (r.first == oldName)
-				return r.second;
-
-		for (const auto& b : bodies)
-		{
-			if (b.first != oldName)
-				continue;
-
-			// This pasted body is named by a pasted constraint: give it its own name.
-			const std::string fresh = editorUniqueEntityName(oldName);
-			ms->getEntityByID(b.second).getComponent<DescriptorComponent>().name = fresh;
-			renames.emplace_back(oldName, fresh);
-			return fresh;
-		}
-		return std::string();
+		if (!e->hasComponent<DescriptorComponent>())
+			return false;
+		const entityid id = e->getComponent<DescriptorComponent>().id;
+		return std::find(m_pasted.begin(), m_pasted.end(), id) != m_pasted.end();
 	};
 
-	for (anax::Entity* e : constraints)
+	EntityRefs::NameMap    renames;
+	std::set<std::string> reserved;
+	for (const auto& name : EntityRefs::referencedWithin(m_pasted))
 	{
-		auto& cc = e->getComponent<ConstraintComponent>();
+		bool clash = false;
+		for (anax::Entity* e : ms->getEntitiesByName(name))
+			clash = clash || !isPasted(e);
+		if (!clash)
+			continue;
 
-		for (std::string* field : { &cc.attachA, &cc.attachB })
-		{
-			if (field->empty())
-				continue;
-			const std::string to = renamed(*field);
-			if (!to.empty())
-				*field = to;
-		}
-
-		if (!cc.receiver.empty())
-		{
-			auto tokens = LogicLinks::splitNameList(cc.receiver);
-			for (auto& t : tokens)
-			{
-				const std::string to = renamed(t);
-				if (!to.empty())
-					t = to;
-			}
-			cc.receiver = LogicLinks::joinNameList(tokens);
-		}
+		const std::string fresh = EntityRefs::uniqueEntityName(name, reserved);
+		reserved.insert(fresh);
+		renames[name] = fresh;
 	}
 
+	const int rewritten = EntityRefs::applyGroupRenames(m_pasted, renames);
 	for (const auto& r : renames)
-		spdlog::info("Paste: renamed pasted '{}' -> '{}' (its pasted constraint follows it)", r.first, r.second);
+		spdlog::info("Paste: renamed pasted '{}' -> '{}' (pasted links to it follow)", r.first, r.second);
+	if (!renames.empty())
+		spdlog::info("Paste: {} pasted link(s) rewritten", rewritten);
 
 	m_pasted.clear();
 }

@@ -3,6 +3,8 @@
 
 #include "anax/anax.hpp"
 
+#include "Engine/Renderer/BitmapFont.h"
+
 #include "PlayerData.h"
 
 class HUDController
@@ -21,7 +23,17 @@ private:
 	bool m_hide = false;
 
     irr::video::ITexture
-        *m_crosshair, *m_crosshair_interact,
-        *m_health_icon_full, *m_health_icon_empty, *m_healthbar_background, *m_healthbar_empty, *m_healthbar_full, *m_ammobackground;
+        *m_crosshair = nullptr, *m_crosshair_interact = nullptr, *m_ammobackground = nullptr;
+
+	// Vital bars, from the Wenrexa UI kit in content/texture/ui/HUD. Health and
+	// breath share the back plate and the segmented frame (the kit's V5 and V9
+	// sets ship byte-identical copies); only the fill and the icon differ.
+	irr::video::ITexture
+		*m_bar_back = nullptr, *m_bar_border = nullptr,
+		*m_health_fill = nullptr, *m_health_icon = nullptr,
+		*m_breath_fill = nullptr, *m_breath_icon = nullptr;
+
+	// Ammo readout digits. Sprite-sheet font baked by Tools/make_bitmap_font.py.
+	BitmapFont m_ammoFont;
 
 };

@@ -15,7 +15,13 @@ enum class DAMAGE_TYPE
 
 	// Suffocation (PlayerBreath). Takes health and nothing else: no gore, no
 	// fracture, no surface impact — there is no wound to put blood at.
-	DROWN
+	DROWN,
+
+	// A physics impact: a moving body hitting this one (ImpactDamage). Gore,
+	// fracture and the death ragdoll run as for any hit; the bullet-style
+	// surface particle + decal do not (a crate landing is not a bullet hole).
+	// Append only.
+	CRUSH
 };
 
 // Where a hit landed and which way it was travelling.
@@ -223,6 +229,14 @@ struct DamageReceiverComponent : anax::Component
 		return burstDamage / static_cast<float>(threshold);
 	}
 
+	// --- Physics impact damage (ImpactDamage) ---------------------------------
+	// By default an entity takes CRUSH damage only when ANOTHER moving body hits
+	// it: a thrown crate hurts the crate it lands on, not itself. Opting in also
+	// counts this entity's OWN speed, so a crate dropped or thrown onto the
+	// floor can break itself. Off by default; characters ignore it (their own
+	// landings are fall damage).
+	bool impactSelfDamage = false;
+
     template <class Archive>
     void serialize(Archive& archive)
     {
@@ -239,6 +253,7 @@ struct DamageReceiverComponent : anax::Component
         try { archive(CEREAL_NVP(impactSurface));   } catch (cereal::Exception&) {}
         try { archive(CEREAL_NVP(minimumDamageRequired)); } catch (cereal::Exception&) {}
         try { archive(CEREAL_NVP(minimumGibDamage));      } catch (cereal::Exception&) {}
+        try { archive(CEREAL_NVP(impactSelfDamage));      } catch (cereal::Exception&) {}
     }
 
 	DamageReceiverComponent() : 

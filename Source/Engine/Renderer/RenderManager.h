@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <unordered_set>
 #include <vector>
 
 #include "irrlicht.h"
@@ -176,6 +177,19 @@ struct Image2D
         this->isScaled = true;
     }
 
+    // Scaled draw of one region of the texture (sprite sheets, bitmap fonts).
+    Image2D(
+        irr::video::ITexture* image,
+        irr::core::rect<irr::s32> destRect,
+        irr::core::rect<irr::s32> srcRect,
+        irr::video::SColor color,
+        bool use_alpha)
+        : Image2D(image, destRect, color, use_alpha)
+    {
+        this->srcRect = srcRect;
+        this->hasSrcRect = true;
+    }
+
     bool use_alpha;
     // NOIMP
     bool use_center;
@@ -183,6 +197,9 @@ struct Image2D
 
     irr::core::vector2di position;
     irr::core::rect<irr::s32> destRect;
+    // Whole texture unless hasSrcRect.
+    irr::core::rect<irr::s32> srcRect;
+    bool hasSrcRect = false;
 
     irr::video::ITexture* image;
 
@@ -269,6 +286,11 @@ public:
     static bool isRefraction(irr::s32 materialType);
     // 0 when the material is not a cut-out (or is unknown to the manager).
     static float alphaCutoff(irr::s32 materialType);
+    // The alpha cut-out a material renders with, or 0 if it never discards:
+    // EMT_TRANSPARENT_ALPHA_CHANNEL_REF's own reference, else alphaCutoff().
+    // Every pass that must match the shaded silhouette (prepass, shadow
+    // depth, lightmap occluders) asks this.
+    static float cutoutRef(const irr::video::SMaterial& material);
     static const std::vector<ShaderMaterial>& getAll() { return s_ShaderMaterialList; }
 
 private:
@@ -318,6 +340,14 @@ public:
     float fogColor[3] = { 0.0f, 0.3f, 0.6f };
     float fogDensity  = 0.0f;   // 0 = fog off; ~0.02 = dense zone fog
     float fogStart    = 5.0f;   // view-space distance before fog begins
+
+    // Spotlight shadow PCF half-width in atlas texels (uShadowSoftness; console
+    // r_shadow_softness). Static: one value for every lit shader and callback.
+    static float shadowSoftness;
+
+    // Parallax occlusion mapping: most height-field march steps per pixel
+    // (uParallaxSteps; console r_parallax_steps).  0 turns POM off everywhere.
+    static float parallaxSteps;
 
 protected:
     // Subclassed shaders read their per-material tuning out of MaterialTypeParams.
@@ -519,6 +549,44 @@ private:
     static float s_coreOff;
 };
 
+// Callback for foliage.frag (materials "foliage" and "grass"; see the header of
+// Tools/shader_src/foliage_main.glsl). Adds the per-buffer leaf flag — read from
+// FoliagePrep's load-time texture classification, so this is only a lookup —
+// and the global tuning block the console's r_foliage edits live. foliage.frag
+// does not declare the base callback's tiling / fresnel / scroll uniforms, so
+// MaterialTypeParams are unused by it.
+class FoliageShaderCallback : public ShaderConstantSetCallBack
+{
+public:
+    // Shared by every instance: one look for all vegetation.
+    struct Tuning
+    {
+        float wrap         = 0.5f;   // wrap-diffuse width
+        float transmission = 1.0f;   // light through leaves
+        float transPower   = 4.0f;   // view-scatter lobe tightness
+        float ao           = 1.0f;   // canopy AO strength
+        float hemi         = 0.55f;  // ambient on downward-facing leaves
+        float card         = 0.15f;  // true card normal mixed back in
+        float specular     = 0.5f;   // leaf specular + env scale
+        float normalMap    = 0.5f;   // leaf normal-map strength
+        float debug        = 0.0f;   // 1 leaf mask, 2 normals, 3 AO
+    };
+    static Tuning& tuning() { return s_tuning; }
+
+    explicit FoliageShaderCallback(float alphaCutoff) : m_alphaCutoff(alphaCutoff) {}
+
+    void OnSetMaterial(const irr::video::SMaterial& material) override
+    {
+        ShaderConstantSetCallBack::OnSetMaterial(material);
+    }
+
+    void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32 userData) override;
+
+private:
+    float m_alphaCutoff;
+    static Tuning s_tuning;
+};
+
 // Callback for the terrain_blend shader.
 // Extends ShaderConstantSetCallBack: suppresses the env map (slot 2 is the splat map)
 // and uploads the five terrain-specific sampler indices + detail tiling.
@@ -718,13 +786,26 @@ public:
     void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32) override;
 };
 
-// No-op callback for the shadow depth pass — the depth shader only uses GL built-in
-// matrices so no custom uniforms are needed.
+// Shadow depth pass — matrices come from GL built-ins; the only per-draw values
+// are the alpha cut-out reference (carried in MaterialTypeParam, free on this
+// EMT_SOLID-based material) and the diffuse sampler it tests against.
 class ShadowDepthCallback : public irr::video::IShaderConstantSetCallBack
 {
 public:
-    void OnSetMaterial(const irr::video::SMaterial&) override {}
-    void OnSetConstants(irr::video::IMaterialRendererServices*, irr::s32) override {}
+    void OnSetMaterial(const irr::video::SMaterial& material) override
+    {
+        m_alphaRef = material.MaterialTypeParam;
+    }
+
+    void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32) override
+    {
+        int texSlot = 0;
+        services->setPixelShaderConstant("tDiffuse",  &texSlot,    1);
+        services->setPixelShaderConstant("uAlphaRef", &m_alphaRef, 1);
+    }
+
+private:
+    float m_alphaRef = 0.0f;
 };
 
 // Geometry prepass — pushes the diffuse sampler, the alpha cut-out reference and
@@ -896,6 +977,7 @@ public:
     // instance — the debug tint above all — has to be set on both or the two
     // passes silently disagree.
     HairShaderCallback*                  hairBlendCallback()   const { return m_hairBlendCallback; }
+    FoliageShaderCallback*               foliageCallback()     const { return m_foliageCallback; }
 	irr::scene::IMeshManipulator*        manipulator()  const { return m_manipulator; }
 	IrrAssimp*                           assimp()       const { return m_assimpLoader; }
 	GltfImport*                          gltf()         const { return m_gltfLoader; }
@@ -1115,6 +1197,15 @@ public:
         irr::core::rect<irr::s32> destRect,
         irr::video::SColor color = irr::video::SColor(255, 255, 255, 255),
         bool use_alpha = true) { m_imageRenderableList[1 - m_renderBufferIndex].emplace_back(Image2D(image, destRect, color, use_alpha)); }
+
+    // Draws srcRect of the texture (in texels) scaled into destRect. 2D draws
+    // filter bilinearly and wrap, so atlas cells need a transparent gutter.
+    void renderImage2DRegion(
+        irr::video::ITexture* image,
+        irr::core::rect<irr::s32> destRect,
+        irr::core::rect<irr::s32> srcRect,
+        irr::video::SColor color = irr::video::SColor(255, 255, 255, 255),
+        bool use_alpha = true) { m_imageRenderableList[1 - m_renderBufferIndex].emplace_back(Image2D(image, destRect, srcRect, color, use_alpha)); }
 
     void renderRectangle2D(
         irr::core::rect<irr::s32> position,
@@ -1394,6 +1485,13 @@ private:
     SkinShaderCallback*        m_skinCallback    = nullptr;
     HairShaderCallback*        m_hairCallback    = nullptr;
     HairShaderCallback*        m_hairBlendCallback = nullptr;
+    // Two instances because the discard threshold differs: foliage 0.5, grass 0.4.
+    FoliageShaderCallback*     m_foliageCallback = nullptr;
+    FoliageShaderCallback*     m_grassCallback   = nullptr;
+
+    // Nodes drawSceneDepth() skips: props with castShadows off. Refilled at the
+    // start of every drawShadowPass(); a member only to reuse the allocation.
+    std::unordered_set<irr::scene::ISceneNode*> m_nonShadowCasters;
 
     // Material type of the blended fringe pass, and the core it pairs with.
     // Cached because drawHairBlendPass() runs per frame over the whole graph.
@@ -1622,7 +1720,11 @@ public:
     irr::core::matrix4             m_shadowMats[4];   // lightProj*lightView per slot
     float                          m_shadowRects[4][4] = {}; // atlas: u, v, scale, active
     int                            m_shadowCount    = 0;
-    float                          m_shadowBias     = 0.002f;
+    // World units: the atlas stores linear light-space depth (shadow_depth.frag).
+    // Was 0.002 in NDC depth, which a perspective light turns into ~1 m. Kept
+    // small: it is also the width of the lit rim at every contact (see
+    // shadowFactorPCF in phong_perpixel.frag).
+    float                          m_shadowBias     = 0.005f;
 
     // Clustered lighting
     ClusteredLightManager* m_clusteredLights  = nullptr;

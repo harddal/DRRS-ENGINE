@@ -57,19 +57,21 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Include\fastgltf\src\fastgltf.cpp">
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>SIMDJSON_TARGET_VERSION="3.12.3";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;SIMDJSON_TARGET_VERSION="3.12.3";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Include\fastgltf\src\io.cpp">
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Include\simdjson\simdjson.cpp">
@@ -117,6 +119,7 @@
     <ClCompile Include="Source\Editor\TexturePainter.cpp" />
     <ClCompile Include="Source\Editor\VegetationPainter.cpp" />
     <ClCompile Include="Source\Engine\Debug\DebugState.cpp" />
+    <ClCompile Include="Source\Engine\Debug\FrameProfiler.cpp" />
     <ClCompile Include="Source\Engine\Debug\Interface\DebugInterface.cpp" />
     <ClCompile Include="Source\Engine\Engine.cpp" />
     <ClCompile Include="Source\Engine\Input\InputManager.cpp" />
@@ -156,12 +159,29 @@
     <ClCompile Include="Source\Engine\Brush\BrushGeometry.cpp" />
     <ClCompile Include="Source\Engine\Brush\BrushManager.cpp" />
     <ClCompile Include="Source\Engine\Physics\Buoyancy.cpp" />
+    <ClCompile Include="Source\Engine\Physics\ImpactEvents.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothMesh.cpp" />
+    <ClCompile Include="Source\Engine\World\Systems\ClothSystem.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothColliders.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothPhysX.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothSolver.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothDamageMask.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothInstance.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothManager.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothJobs.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothEngineTests.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothTests.cpp" />
     <ClCompile Include="Source\Engine\Physics\Constraints\ConstraintManager.cpp" />
     <ClCompile Include="Source\Engine\Physics\Constraints\RopeVisual.cpp" />
     <ClCompile Include="Source\Engine\Physics\Constraints\ConstraintRules.cpp" />
     <ClCompile Include="Source\Engine\Physics\Constraints\ConstraintSettingsUI.cpp" />
     <ClCompile Include="Source\Game\ConstraintAuthoringSystem.cpp" />
     <ClCompile Include="Source\Game\ConstraintTests.cpp" />
+    <ClCompile Include="Source\Game\ImpactTests.cpp" />
+    <ClCompile Include="Source\Game\Physics\ImpactDamage.cpp" />
+    <ClCompile Include="Source\Game\Physics\ImpactScript.cpp" />
+    <ClCompile Include="Source\Game\Physics\ImpactSounds.cpp" />
+    <ClCompile Include="Source\Game\Physics\PhysicsSurfaces.cpp" />
     <ClCompile Include="Source\Editor\ConstraintTool.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Constraints.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_ToolGun.cpp" />
@@ -190,6 +210,7 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimp.cpp" />
     <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpExport.cpp" />
@@ -197,10 +218,12 @@
     <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpUtils.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Particle\ParticleManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Particle\ParticleSystemLoader.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\BitmapFont.cpp" />
     <ClCompile Include="Source\Engine\Renderer\DecalManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\ClusteredLightManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\GLExt.cpp" />
     <ClCompile Include="Source\Engine\Renderer\DxgiPresenter.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\FoliagePrep.cpp" />
     <ClCompile Include="Source\Engine\Renderer\RenderManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_BufferHandler.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_DEF.cpp" />
@@ -247,6 +270,9 @@
     <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRSystem.cpp" />
     <ClCompile Include="Source\Engine\Resource\AnimatedSpriteLoader.cpp" />
     <ClCompile Include="Source\Engine\Resource\MaterialBuilder.cpp" />
+    <ClCompile Include="Source\Engine\Resource\MaterialLibrary.cpp" />
+    <ClCompile Include="Source\Engine\Resource\HeightFromNormal.cpp" />
+    <ClCompile Include="Source\Editor\Interface\EditorInterface_Material.cpp" />
     <ClCompile Include="Source\Engine\Script\Bindings_Core.cpp" />
     <ClCompile Include="Source\Engine\Script\Bindings_Entity.cpp" />
     <ClCompile Include="Source\Engine\Script\Bindings_Game.cpp" />
@@ -288,8 +314,10 @@
     <ClCompile Include="Source\Game\Behavior\BehaviorSystem.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\MeleeZombieBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.cpp" />
+    <ClCompile Include="Source\Game\Behavior\Classes\RiflemanBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\TurretBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\CharacterBehavior.cpp" />
+    <ClCompile Include="Source\Game\Behavior\HeldProp.cpp" />
     <ClCompile Include="Source\Game\Behavior\EntityBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\PickupBehavior.cpp" />
     <ClCompile Include="Source\Game\DialogManager.cpp" />
@@ -304,6 +332,7 @@
     <ClCompile Include="Source\Game\Skill\SkillPanel.cpp" />
     <ClCompile Include="Source\Game\Gore\FractureManager.cpp" />
     <ClCompile Include="Source\Game\Gore\FractureGeometry.cpp" />
+    <ClCompile Include="Source\Game\EntityRefs.cpp" />
     <ClCompile Include="Source\Game\LogicLinks.cpp" />
     <ClCompile Include="Source\Game\GameState.cpp" />
     <ClCompile Include="Source\Game\Interface\MainMenuGUI.cpp" />
@@ -523,8 +552,10 @@
     <ClInclude Include="Source\Game\Behavior\BehaviorSystem.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\MeleeZombieBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.h" />
+    <ClInclude Include="Source\Game\Behavior\Classes\RiflemanBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\TurretBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\CharacterBehavior.h" />
+    <ClInclude Include="Source\Game\Behavior\HeldProp.h" />
     <ClInclude Include="Source\Game\Behavior\EntityBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\PickupBehavior.h" />
     <ClInclude Include="Source\Game\Components\BehaviorComponent.h" />
@@ -575,6 +606,7 @@
     <ClInclude Include="Source\Editor\Interface\EditorInterface.h" />
     <ClInclude Include="Source\Editor\SceneInteractionManager.h" />
     <ClInclude Include="Source\Engine\Debug\DebugState.h" />
+    <ClInclude Include="Source\Engine\Debug\FrameProfiler.h" />
     <ClInclude Include="Source\Engine\Engine.h" />
     <ClInclude Include="Source\Engine\EngineState.h" />
     <ClInclude Include="Source\Engine\Input\InputManager.h" />
@@ -584,6 +616,20 @@
     <ClInclude Include="Source\Engine\Interface\ImGuiExtensions.h" />
     <ClInclude Include="Source\Engine\Interface\ImTransformControl.h" />
     <ClInclude Include="Source\Engine\Physics\Buoyancy.h" />
+    <ClInclude Include="Source\Engine\Physics\ImpactEvents.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothMesh.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothDef.h" />
+    <ClInclude Include="Source\Engine\World\Systems\ClothSystem.h" />
+    <ClInclude Include="Source\Engine\World\Components\ClothComponent.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothColliders.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothPhysX.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothMath.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothSolver.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothDamageMask.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothInstance.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothManager.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothJobs.h" />
+    <ClInclude Include="Source\Engine\Physics\Cloth\ClothTests.h" />
     <ClInclude Include="Source\Engine\Physics\Constraints\ConstraintManager.h" />
     <ClInclude Include="Source\Engine\Physics\Constraints\ConstraintTypes.h" />
     <ClInclude Include="Source\Engine\Physics\Constraints\RopeVisual.h" />
@@ -591,6 +637,11 @@
     <ClInclude Include="Source\Engine\Physics\Constraints\ConstraintSettingsUI.h" />
     <ClInclude Include="Source\Game\ConstraintAuthoringSystem.h" />
     <ClInclude Include="Source\Game\ConstraintTests.h" />
+    <ClInclude Include="Source\Game\ImpactTests.h" />
+    <ClInclude Include="Source\Game\Physics\ImpactDamage.h" />
+    <ClInclude Include="Source\Game\Physics\ImpactScript.h" />
+    <ClInclude Include="Source\Game\Physics\ImpactSounds.h" />
+    <ClInclude Include="Source\Game\Physics\PhysicsSurfaces.h" />
     <ClInclude Include="Source\Game\Components\ConstraintComponent.h" />
     <ClInclude Include="Source\Editor\ConstraintTool.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_ToolGun.h" />
@@ -603,13 +654,17 @@
     <ClInclude Include="Source\Engine\World\Systems\RagdollSystem.h" />
     <ClInclude Include="Source\Game\Components\RagdollHitFromDamage.h" />
     <ClInclude Include="Source\Engine\Physics\PhysicsManager.h" />
+    <ClInclude Include="Source\Engine\Renderer\BitmapFont.h" />
     <ClInclude Include="Source\Engine\Renderer\DecalManager.h" />
     <ClInclude Include="Source\Engine\Renderer\ClusteredLightManager.h" />
     <ClInclude Include="Source\Engine\Renderer\GLExt.h" />
     <ClInclude Include="Source\Engine\Renderer\DxgiPresenter.h" />
+    <ClInclude Include="Source\Engine\Renderer\FoliagePrep.h" />
     <ClInclude Include="Source\Engine\Renderer\RenderManager.h" />
     <ClInclude Include="Source\Engine\Resource\FilePaths.h" />
     <ClInclude Include="Source\Engine\Resource\MaterialBuilder.h" />
+    <ClInclude Include="Source\Engine\Resource\MaterialLibrary.h" />
+    <ClInclude Include="Source\Engine\Resource\HeightFromNormal.h" />
     <ClInclude Include="Source\Engine\Script\Bindings.h" />
     <ClInclude Include="Source\Engine\Script\ScriptExceptions.h" />
     <ClInclude Include="Source\Engine\Script\ScriptManager.h" />
@@ -659,6 +714,7 @@
     <ClInclude Include="Source\Game\Gore\GoreManager.h" />
     <ClInclude Include="Source\Game\Gore\FractureManager.h" />
     <ClInclude Include="Source\Game\Gore\FractureGeometry.h" />
+    <ClInclude Include="Source\Game\EntityRefs.h" />
     <ClInclude Include="Source\Game\LogicLinks.h" />
     <ClInclude Include="Source\Game\GameState.h" />
     <ClInclude Include="Source\Game\Interface\MainMenuGUI.h" />
@@ -798,7 +854,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\freetype\include;$(ProjectDir)Include\soloud\include;$(ProjectDir)Source\Engine\Navigation\Recast\Include;$(ProjectDir)Source\Engine\Navigation\Detour\Include;$(ProjectDir)Source\Engine\Navigation\DetourCrowd\Include;$(ProjectDir)Source\Engine\Navigation\DetourTileCache\Include;$(ProjectDir)Source\Engine\Renderer\Spark\include;$(ProjectDir)Include\irrimgui\dependency\;$(ProjectDir)Include\tinyxml2\;$(ProjectDir)Include\physx\pxshared\include\;$(ProjectDir)Include\physx\physx\include\;$(ProjectDir)Include\assimp\include\;$(ProjectDir)Include\assimp\include\assimp\;$(ProjectDir)Include\anax\include\;$(ProjectDir)Include\irrimgui\includes\IrrIMGUI\;$(ProjectDir)Include\cereal\include\;$(ProjectDir)Include\irrlicht\include;$(ProjectDir)Include\angelscript\sdk\angelscript\include\;$(ProjectDir)Include\boost\;$(ProjectDir)Include\glm\;$(ProjectDir)Include\spdlog\include\;$(ProjectDir)Source\;$(ProjectDir)Include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;CEREAL_RAPIDJSON_NAMESPACE=cereal_rapidjson;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -818,7 +874,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\freetype\include;$(ProjectDir)Include\soloud\include;$(ProjectDir)Source\Engine\Navigation\Recast\Include;$(ProjectDir)Source\Engine\Navigation\Detour\Include;$(ProjectDir)Source\Engine\Navigation\DetourCrowd\Include;$(ProjectDir)Source\Engine\Navigation\DetourTileCache\Include;$(ProjectDir)Source\Engine\Renderer\Spark\include;$(ProjectDir)Include\tinyxml2\;$(ProjectDir)Include\physx\pxshared\include\;$(ProjectDir)Include\physx\physx\include\;$(ProjectDir)Include\assimp\include\;$(ProjectDir)Include\assimp\include\assimp\;$(ProjectDir)Include\anax\include\;$(ProjectDir)Include\imgui;$(ProjectDir)Include\cereal\include\;$(ProjectDir)Include\irrlicht\include;$(ProjectDir)Include\angelscript\sdk\angelscript\include\;$(ProjectDir)Include\boost\;$(ProjectDir)Include\glm\;$(ProjectDir)Include\spdlog\include\;$(ProjectDir)Source\;$(ProjectDir)Include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;PX_PHYSX_STATIC_LIB;_IRR_STATIC_LIB_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;CEREAL_RAPIDJSON_NAMESPACE=cereal_rapidjson;PX_PHYSX_STATIC_LIB;_IRR_STATIC_LIB_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <LanguageStandard>stdcpp14</LanguageStandard>
@@ -841,7 +897,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\freetype\include;$(ProjectDir)Include\soloud\include;$(ProjectDir)Source\Engine\Navigation\Recast\Include;$(ProjectDir)Source\Engine\Navigation\Detour\Include;$(ProjectDir)Source\Engine\Navigation\DetourCrowd\Include;$(ProjectDir)Source\Engine\Navigation\DetourTileCache\Include;$(ProjectDir)Source\Engine\Renderer\Spark\include;$(ProjectDir)Include\irrimgui\dependency\;$(ProjectDir)Include\tinyxml2\;$(ProjectDir)Include\physx\pxshared\include\;$(ProjectDir)Include\physx\physx\include\;$(ProjectDir)Include\assimp\include\;$(ProjectDir)Include\assimp\include\assimp\;$(ProjectDir)Include\anax\include\;$(ProjectDir)Include\irrimgui\includes\IrrIMGUI\;$(ProjectDir)Include\cereal\include\;$(ProjectDir)Include\irrlicht\include;$(ProjectDir)Include\angelscript\sdk\angelscript\include\;$(ProjectDir)Include\boost\;$(ProjectDir)Include\glm\;$(ProjectDir)Include\spdlog\include\;$(ProjectDir)Source\;$(ProjectDir)Include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;CEREAL_RAPIDJSON_NAMESPACE=cereal_rapidjson;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -865,7 +921,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\freetype\include;$(ProjectDir)Include\soloud\include;$(ProjectDir)Source\Engine\Navigation\Recast\Include;$(ProjectDir)Source\Engine\Navigation\Detour\Include;$(ProjectDir)Source\Engine\Navigation\DetourCrowd\Include;$(ProjectDir)Source\Engine\Navigation\DetourTileCache\Include;$(ProjectDir)Source\Engine\Renderer\Spark\include;$(ProjectDir)Include\irrimgui\dependency\;$(ProjectDir)Include\tinyxml2\;$(ProjectDir)Include\physx\pxshared\include\;$(ProjectDir)Include\physx\physx\include\;$(ProjectDir)Include\assimp\include\;$(ProjectDir)Include\assimp\include\assimp\;$(ProjectDir)Include\anax\include\;$(ProjectDir)Include\irrimgui\includes\IrrIMGUI\;$(ProjectDir)Include\cereal\include\;$(ProjectDir)Include\irrlicht\include;$(ProjectDir)Include\angelscript\sdk\angelscript\include\;$(ProjectDir)Include\boost\;$(ProjectDir)Include\glm\;$(ProjectDir)Include\spdlog\include\;$(ProjectDir)Source\;$(ProjectDir)Include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;CEREAL_RAPIDJSON_NAMESPACE=cereal_rapidjson;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -889,7 +945,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\freetype\include;$(ProjectDir)Include\soloud\include;$(ProjectDir)Source\Engine\Navigation\Recast\Include;$(ProjectDir)Source\Engine\Navigation\Detour\Include;$(ProjectDir)Source\Engine\Navigation\DetourCrowd\Include;$(ProjectDir)Source\Engine\Navigation\DetourTileCache\Include;$(ProjectDir)Source\Engine\Renderer\Spark\include;$(ProjectDir)Include\tinyxml2\;$(ProjectDir)Include\physx\pxshared\include\;$(ProjectDir)Include\physx\physx\include\;$(ProjectDir)Include\assimp\include\;$(ProjectDir)Include\assimp\include\assimp\;$(ProjectDir)Include\anax\include\;$(ProjectDir)Include\imgui;$(ProjectDir)Include\cereal\include\;$(ProjectDir)Include\irrlicht\include;$(ProjectDir)Include\angelscript\sdk\angelscript\include\;$(ProjectDir)Include\boost\;$(ProjectDir)Include\glm\;$(ProjectDir)Include\spdlog\include\;$(ProjectDir)Source\;$(ProjectDir)Include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NDEBUG;ENGINE_RELEASE;PX_PHYSX_STATIC_LIB;_IRR_STATIC_LIB_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;CEREAL_RAPIDJSON_NAMESPACE=cereal_rapidjson;NDEBUG;ENGINE_RELEASE;PX_PHYSX_STATIC_LIB;_IRR_STATIC_LIB_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <LanguageStandard>stdcpp14</LanguageStandard>
@@ -915,7 +971,7 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\freetype\include;$(ProjectDir)Include\soloud\include;$(ProjectDir)Source\Engine\Navigation\Recast\Include;$(ProjectDir)Source\Engine\Navigation\Detour\Include;$(ProjectDir)Source\Engine\Navigation\DetourCrowd\Include;$(ProjectDir)Source\Engine\Navigation\DetourTileCache\Include;$(ProjectDir)Source\Engine\Renderer\Spark\include;$(ProjectDir)Include\tinyxml2\;$(ProjectDir)Include\physx\pxshared\include\;$(ProjectDir)Include\physx\physx\include\;$(ProjectDir)Include\assimp\include\;$(ProjectDir)Include\assimp\include\assimp\;$(ProjectDir)Include\anax\include\;$(ProjectDir)Include\imgui;$(ProjectDir)Include\cereal\include\;$(ProjectDir)Include\irrlicht\include;$(ProjectDir)Include\angelscript\sdk\angelscript\include\;$(ProjectDir)Include\boost\;$(ProjectDir)Include\glm\;$(ProjectDir)Include\spdlog\include\;$(ProjectDir)Source\;$(ProjectDir)Include\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NDEBUG;PX_PHYSX_STATIC_LIB;_IRR_STATIC_LIB_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;CEREAL_RAPIDJSON_NAMESPACE=cereal_rapidjson;NDEBUG;PX_PHYSX_STATIC_LIB;_IRR_STATIC_LIB_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <LanguageStandard>stdcpp14</LanguageStandard>

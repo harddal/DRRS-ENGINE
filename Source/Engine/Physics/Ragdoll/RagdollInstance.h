@@ -104,6 +104,7 @@ public:
 
     // World capsule of each body, for the debug draw.
     size_t bodyCount() const { return m_links.size(); }
+    physx::PxArticulationLink* body(size_t i) const { return i < m_links.size() ? m_links[i] : nullptr; }
     bool   bodyCapsule(size_t i, irr::core::vector3df& a, irr::core::vector3df& b, float& radius) const;
 
     // Joint frames of body i's inbound joint, world space: [0] parent side,

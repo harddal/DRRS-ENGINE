@@ -119,6 +119,16 @@ namespace SPK
 		void setFlow(float flow);
 
 		/**
+		* @brief [ENGINE PATCH] Sets the emission accumulator.
+		*
+		* SPARK seeds it with random(0,1), so a flow emitter's first particle
+		* lands anywhere within one flow interval and two groups cannot be kept
+		* in phase. 1.0 makes the first particle spawn on the first update; a
+		* clone (SPK_Copy) copies the value from the template it came from.
+		*/
+		void setFraction(float fraction) { this->fraction = fraction; }
+
+		/**
 		* @brief Changes the flow of particles of this Emitter
 		*
 		* The new flow is equal to : <i>flow of the Emitter + deltaFlow</i>.<br>

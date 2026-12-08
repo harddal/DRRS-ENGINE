@@ -18,6 +18,7 @@
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/World/Components/MeshComponent.h"
 #include "Game/Components.h"
+#include "Game/EntityRefs.h"
 #include "Game/LogicLinks.h"
 // PlayerController.h is no longer needed for the spawn: the profile table
 // resolves the controller class, and PLAYER_HEIGHT moved onto it.
@@ -31,6 +32,10 @@
 #include "Game/Item/ItemDatabase.h"
 #include "Game/Gore/GoreManager.h"
 #include "Game/Gore/FractureManager.h"
+#include "Game/Physics/ImpactDamage.h"
+#include "Game/Physics/ImpactScript.h"
+#include "Game/Physics/ImpactSounds.h"
+#include "Game/Physics/PhysicsSurfaces.h"
 #include "Game/Components/RagdollHitFromDamage.h"
 #include "Game/Player/Weapon/WaterBallistics.h"
 #include "Engine/Sound/ReverbPresets.h"
@@ -187,6 +192,14 @@ void GameplaySystem::init()
 
 	FractureManager::create();
 
+	// Physics impacts: surface table + sound sets (content/physics/surfaces.xml,
+	// content/sound/physics/), the entity surface resolver, and the sound
+	// listener. load() is re-runnable (phys_surfaces_reload); init() subscribes once.
+	PhysicsSurfaces::load();
+	ImpactSounds::init();   // sounds + hard-impact particles
+	ImpactDamage::init();   // CRUSH damage (phase 3)
+	ImpactScript::init();   // onImpact(int) script hook
+
 	// Particle effects are NOT registered here -- ParticleManager does not exist
 	// yet at this point (see ensureEffects). update() drives that instead.
 	ensureEffects();
@@ -286,10 +299,16 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
         if (bc.behavior)
             bc.behavior->onLogicSignal(entity);
     }
-    else if (entity.hasComponent<LightComponent>())
+    // Particle and light both answer, so a torch (light + fire on one entity)
+    // goes out as a whole.
+    else if (entity.hasComponent<ParticleComponent>() || entity.hasComponent<LightComponent>())
     {
-        entity.getComponent<RenderComponent>().isVisible =
-            !entity.getComponent<RenderComponent>().isVisible;
+        if (entity.hasComponent<ParticleComponent>())
+            ParticleSystem::onLogicSignal(entity);
+
+        if (entity.hasComponent<LightComponent>())
+            entity.getComponent<RenderComponent>().isVisible =
+                !entity.getComponent<RenderComponent>().isVisible;
     }
 }
 
@@ -585,59 +604,9 @@ void GameplaySystem::drawEntityLinkDebug()
 	if (!Engine::Get()->isEditorMode() && !WorldManager::Get()->renderSystem()->isDebugSpriteVisible())
 		return;
 
-	const irr::video::SColor colorLogic(255, 0, 200, 255);      // LogicComponent::receiver
-	const irr::video::SColor colorTriggered(255, 0, 255, 100);  // TriggerZoneComponent::triggered_entity
-	const irr::video::SColor colorDetect(255, 255, 0, 255);     // TriggerZoneComponent::entity
-	const irr::video::SColor colorBroken(255, 255, 40, 40);     // unresolved target name
-
-	struct LinkSource
-	{
-		irr::core::vector3df pos;
-		std::vector<std::string> tokens;
-		irr::video::SColor color;
-	};
-
-	// Single pass over all entities: name lookup map + link sources
 	std::unordered_map<std::string, std::vector<irr::core::vector3df>> nameToPositions;
-	std::vector<LinkSource> sources;
-
-	for (auto entity : WorldManager::Get()->world()->getEntities())
-	{
-		if (!entity.hasComponent<TransformComponent>() || !entity.hasComponent<DescriptorComponent>())
-			continue;
-
-		auto pos = entity.getComponent<TransformComponent>().getPosition();
-
-		nameToPositions[entity.getComponent<DescriptorComponent>().name].push_back(pos);
-
-		if (entity.hasComponent<LogicComponent>())
-		{
-			auto& logic = entity.getComponent<LogicComponent>();
-			if (!logic.receiver.empty())
-				sources.push_back({ pos, LogicLinks::splitNameList(logic.receiver), colorLogic });
-		}
-
-		if (entity.hasComponent<TriggerZoneComponent>())
-		{
-			auto& zone = entity.getComponent<TriggerZoneComponent>();
-			if (!zone.triggered_entity.empty() && zone.triggered_entity != "null")
-				sources.push_back({ pos, LogicLinks::splitNameList(zone.triggered_entity), colorTriggered });
-			if (!zone.entity.empty() && zone.entity != "null")
-				sources.push_back({ pos, std::vector<std::string>{ zone.entity }, colorDetect });
-		}
-	}
-
-	// Trigger brushes fire into entities the same way — arrows from the
-	// brush volume's center
-	if (BrushManager::Get())
-	{
-		const irr::video::SColor colorBrush(255, 255, 150, 0);   // Brush::receiver
-		for (const auto& brush : BrushManager::Get()->getAllBrushes())
-		{
-			if ((brush.contentFlags & CONTENT_TRIGGER) && brush.geometryValid && !brush.receiver.empty())
-				sources.push_back({ brush.bounds.getCenter(), LogicLinks::splitNameList(brush.receiver), colorBrush });
-		}
-	}
+	std::vector<EntityLinkSource> sources;
+	collectEntityLinkSources(sources, &nameToPositions);
 
 	for (auto& src : sources)
 	{
@@ -646,13 +615,69 @@ void GameplaySystem::drawEntityLinkDebug()
 			auto it = nameToPositions.find(token);
 			if (it == nameToPositions.end())
 			{
-				s_drawBrokenLinkMarker(src.pos, colorBroken);
+				s_drawBrokenLinkMarker(src.pos, EntityLinkColors::broken);
 				continue;
 			}
 
 			// Duplicate names fan out at runtime, so draw an arrow to every match
 			for (auto& target : it->second)
 				s_drawLinkArrow(src.pos, target, src.color);
+		}
+	}
+}
+
+void GameplaySystem::collectEntityLinkSources(std::vector<EntityLinkSource>& sources,
+                                              std::unordered_map<std::string, std::vector<irr::core::vector3df>>* nameToPositions)
+{
+	// Single pass over all entities: name lookup map + link sources
+	for (auto entity : WorldManager::Get()->world()->getEntities())
+	{
+		if (!entity.hasComponent<TransformComponent>() || !entity.hasComponent<DescriptorComponent>())
+			continue;
+
+		auto pos = entity.getComponent<TransformComponent>().getPosition();
+
+		if (nameToPositions)
+			(*nameToPositions)[entity.getComponent<DescriptorComponent>().name].push_back(pos);
+
+		// Field list comes from EntityRefs. Constraint ends and cloth anchors are
+		// deliberately not arrowed: both already draw their own rope/anchor visuals.
+		EntityRefs::forEachRef(entity, [&](EntityRefs::Ref& ref)
+		{
+			const irr::video::SColor* color = nullptr;
+			switch (ref.category)
+			{
+			case EntityRefs::Category::LOGIC_RECEIVER: color = &EntityLinkColors::logic;     break;
+			case EntityRefs::Category::ZONE_TRIGGERED: color = &EntityLinkColors::triggered; break;
+			case EntityRefs::Category::ZONE_DETECT:    color = &EntityLinkColors::detect;    break;
+			case EntityRefs::Category::BEHAVIOR:       color = &EntityLinkColors::behavior;  break;
+			default: return;
+			}
+
+			auto tokens = EntityRefs::targets(ref);
+			if (!tokens.empty())
+				sources.push_back({ pos, std::move(tokens), *color });
+		});
+	}
+
+	// Trigger brushes fire into entities the same way — arrows from the
+	// brush volume's center
+	if (BrushManager::Get())
+	{
+		for (auto& brush : BrushManager::Get()->getAllBrushesMutable())
+		{
+			if (!(brush.contentFlags & CONTENT_TRIGGER) || !brush.geometryValid)
+				continue;
+
+			const auto center = brush.bounds.getCenter();
+			EntityRefs::forEachBrushRef(brush, [&](EntityRefs::Ref& ref)
+			{
+				if (ref.category != EntityRefs::Category::BRUSH_RECEIVER)
+					return;
+				auto tokens = EntityRefs::targets(ref);
+				if (!tokens.empty())
+					sources.push_back({ center, std::move(tokens), EntityLinkColors::brush });
+			});
 		}
 	}
 }
@@ -1497,6 +1522,13 @@ void GameplaySystem::endVolley()
 HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE_TYPE type,
                                         const DamageContext& ctx)
 {
+	// The bullet-style surface particle + decal (playSurfaceImpact) are for
+	// shots. A physics impact has its own feedback (ImpactSounds: sound + the
+	// surface's fx), so it hands playSurfaceImpact an invalid context, which
+	// draws nothing. Gore and the ragdoll still get the real one.
+	static const DamageContext k_noSurfaceFx;
+	const DamageContext& surfaceFxCtx = (type == DAMAGE_TYPE::CRUSH) ? k_noSurfaceFx : ctx;
+
 	auto& entities = getEntities();
 	for (auto i = 0U; i < entities.size(); i++)
 	{
@@ -1519,7 +1551,7 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 						resolveImpactSurface(entities[i], dcomp.impactSurface);
 
 					if (weakSurf != IMPACT_FLESH)
-						playSurfaceImpact(weakSurf, ctx, false);
+						playSurfaceImpact(weakSurf, surfaceFxCtx, false);
 
 					return HIT_RESULT::NONE;
 				}
@@ -1650,7 +1682,7 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 					{
 						// A non-fracturing prop that keeps eating fire after it "died"
 						// — pockmark it, don't bleed it.
-						playSurfaceImpact(impactSurf, ctx, false);
+						playSurfaceImpact(impactSurf, surfaceFxCtx, false);
 					}
 
 					return HIT_RESULT::NONE; // no hitmarker for a corpse
@@ -1710,7 +1742,7 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 					if (willDie)
 						dcomp.deathResolved = true;
 
-					playSurfaceImpact(impactSurf, ctx, willDie);
+					playSurfaceImpact(impactSurf, surfaceFxCtx, willDie);
 				}
 
 				return willDie ? HIT_RESULT::KILL : HIT_RESULT::HIT;

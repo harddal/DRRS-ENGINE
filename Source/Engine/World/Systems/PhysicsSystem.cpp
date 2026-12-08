@@ -4,6 +4,7 @@
 #include "Engine/Physics/Buoyancy.h"
 #include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Engine/Physics/ImpactEvents.h"
 
 #undef max
 
@@ -310,6 +311,19 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
 				"Invalid PHYSICS_COLLIDER_TYPE in entity \'" + entity.getComponent<DescriptorComponent>().name + "\' PhysicsSystem::onEntityAdded()");
             return;
     }
+
+    // Contact events: every entity body names its entity; free-moving ones also
+    // ask for reports. Kinematic movers and PCT_CONVEX statics don't need to --
+    // whatever hits them reports for both. PCT_CONVEX shapes are shared (not
+    // writable) and stay untagged; they read as WORLD. Runs before the actor's
+    // first simulate(), so no refilter.
+    if (auto* body = reinterpret_cast<PxRigidActor*>(entity.getComponent<PhysicsComponent>().actor))
+    {
+        const bool freeBody = body->is<PxRigidDynamic>() && !entity.getComponent<PhysicsComponent>().kinematic;
+        ImpactEvents::tagActor(body, BodyKind::ENTITY,
+                               static_cast<int>(entity.getComponent<DescriptorComponent>().id),
+                               freeBody ? IMPACT_REPORT : 0u);
+    }
 }
 
 void PhysicsSystem::onEntityRemoved(anax::Entity& entity)
@@ -320,7 +334,9 @@ void PhysicsSystem::onEntityRemoved(anax::Entity& entity)
     ConstraintManager::get().forgetActor(
         reinterpret_cast<PxRigidActor*>(entity.getComponent<PhysicsComponent>().actor));
 
-    if (entity.getComponent<PhysicsComponent>().type != PCT_TRIANGLE) {
+    // No actor for PCT_PLANE: onEntityAdded only logs it as unimplemented.
+    if (entity.getComponent<PhysicsComponent>().type != PCT_TRIANGLE &&
+        entity.getComponent<PhysicsComponent>().actor) {
         // Before release: a new actor can reuse the address.
         Buoyancy::forget(entity.getComponent<PhysicsComponent>().actor);
         PhysicsManager::Get()->scene()->removeActor(*entity.getComponent<PhysicsComponent>().actor);
@@ -352,7 +368,11 @@ void PhysicsSystem::update(float dt)
 
         	auto& actor = physics.actor;
 
-			if (!physics.active) 
+			// PCT_PLANE never builds an actor (unimplemented, see onEntityAdded).
+			if (!actor)
+				continue;
+
+			if (!physics.active)
 			{ 
 				physics.actor->setActorFlag(PxActorFlag::eDISABLE_SIMULATION, true);
 				continue; 
@@ -633,6 +653,13 @@ void PhysicsSystem::setKinematicActorPosition(std::string name, vector3df positi
 void CCTSubsystem::onEntityAdded(anax::Entity& entity)
 {
     entity.getComponent<CCTComponent>().controller = PhysicsManager::Get()->createCCT(m_capsuleDesc);
+
+    // Contact events: the capsule names its entity but does not report itself
+    // -- a prop that hits it reports for both, and walking into walls is not an
+    // impact. Kinematic, so it always reads as infinite mass.
+    if (auto* cct = entity.getComponent<CCTComponent>().controller)
+        ImpactEvents::tagActor(cct->getActor(), BodyKind::CHARACTER,
+                               static_cast<int>(entity.getComponent<DescriptorComponent>().id), 0u);
 
     auto pos = entity.getComponent<TransformComponent>().getPosition();
 

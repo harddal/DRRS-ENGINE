@@ -319,6 +319,8 @@ public:
 	NavigationSystem* navigationSystem() { return &m_navigationSystem; }
 	GameplaySystem*   gameplaySystem()   { return &m_gameplaySystem; }
 	ParticleSystem*   particleSystem()   { return &m_particleSystem; }
+	// Entity effects (reconcile) + ParticleManager tick; game AND editor.
+	void updateParticles(irr::f32 dt);
 	BehaviorSystem*   behaviorSystem()   { return &m_behaviorSystem; }
 	AnimationSystem*  animationSystem()  { return &m_animationSystem; }
 	RagdollSystem*    ragdollSystem()    { return &m_ragdollSystem; }

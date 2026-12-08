@@ -19,6 +19,7 @@
 #include "Engine/Physics/Constraints/ConstraintRules.h"
 #include "Game/Components.h"
 #include "Game/ConstraintAuthoringSystem.h"
+#include "Game/EntityRefs.h"
 #include "Game/LogicLinks.h"
 #include "Utility/Utility.h"
 
@@ -58,69 +59,12 @@ namespace
 		g_currentSelectedObjectType = static_cast<unsigned int>(SELECTED_OBJECT_TYPE::ENTITY);
 	}
 
-	// CSV token rename; returns how many tokens changed.
-	int renameInList(std::string& csv, const std::string& from, const std::string& to, bool apply)
-	{
-		if (csv.empty() || csv == "null")
-			return 0;
-
-		auto tokens = LogicLinks::splitNameList(csv);
-		int  n = 0;
-		for (auto& t : tokens)
-		{
-			if (t == from)
-			{
-				++n;
-				if (apply)
-					t = to;
-			}
-		}
-		if (apply && n > 0)
-			csv = LogicLinks::joinNameList(tokens);
-		return n;
-	}
-
-	int renameSingle(std::string& field, const std::string& from, const std::string& to, bool apply)
-	{
-		if (field != from)
-			return 0;
-		if (apply)
-			field = to;
-		return 1;
-	}
-
-	// Every by-name reference to 'from': constraint ends and OnBreak lists,
-	// logic receivers, trigger zones, trigger brushes. Counts, or rewrites.
+	// Every by-name reference to 'from' -- the field list lives in EntityRefs
+	// (constraint ends + OnBreak, logic receivers, trigger zones, cloth anchors,
+	// behaviour entity props, trigger brushes). Counts, or rewrites.
 	int renameReferences(const std::string& from, const std::string& to, bool apply)
 	{
-		if (from.empty())
-			return 0;
-
-		int n = 0;
-		for (auto entity : WorldManager::Get()->world()->getEntities())
-		{
-			if (entity.hasComponent<ConstraintComponent>())
-			{
-				auto& cc = entity.getComponent<ConstraintComponent>();
-				n += renameSingle(cc.attachA, from, to, apply);
-				n += renameSingle(cc.attachB, from, to, apply);
-				n += renameInList(cc.receiver, from, to, apply);
-			}
-			if (entity.hasComponent<LogicComponent>())
-				n += renameInList(entity.getComponent<LogicComponent>().receiver, from, to, apply);
-			if (entity.hasComponent<TriggerZoneComponent>())
-			{
-				auto& zone = entity.getComponent<TriggerZoneComponent>();
-				n += renameSingle(zone.entity, from, to, apply);
-				n += renameInList(zone.triggered_entity, from, to, apply);
-			}
-		}
-
-		if (BrushManager::Get())
-			for (Brush& brush : BrushManager::Get()->getAllBrushesMutable())
-				n += renameInList(brush.receiver, from, to, apply);
-
-		return n;
+		return EntityRefs::renameEverywhere(from, to, apply);
 	}
 
 	void drawCheckWindow()
@@ -174,7 +118,7 @@ namespace
 
 		if (ImGui::BeginPopupModal("Update references?##constraint_rename", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
-			ImGui::Text("%d reference(s) to '%s' (constraint ends, receivers, trigger zones, brushes).",
+			ImGui::Text("%d reference(s) to '%s' (receivers, trigger zones, constraint ends, cloth anchors, behaviour props, brushes).",
 				s_renameCount, s_renameFrom.c_str());
 
 			const size_t others = WorldManager::Get()->managerSystem()->getEntitiesByName(s_renameFrom).size();

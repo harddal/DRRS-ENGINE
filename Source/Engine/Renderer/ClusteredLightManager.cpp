@@ -143,11 +143,30 @@ void ClusteredLightManager::update(video::IVideoDriver* driver,
         video::SColorf color;
         scene::ILightSceneNode* node;
         int shadowSlot;              // -1 = none
+        bool castsShadows;           // SLight::CastShadows, set from LM_DYNAMIC_SHADOW
+        float importance;            // budget ranking, see below
     };
     static std::vector<LightRec> recs;   // persistent scratch
     recs.clear();
 
-    for (u32 i = 0; i < lightNodes.size() && (int)recs.size() < MAX_LIGHTS; ++i)
+    // Frustum planes through the camera (view space, left-handed, z forward),
+    // as unit normals: a light whose radius sphere lies wholly outside any of
+    // them lights no visible pixel — and, since a spotlight's shadow only ever
+    // darkens its own light, casts no visible shadow either. Such lights used to
+    // take budget slots anyway.
+    const float sideX = 1.0f / std::sqrt(1.0f + tanX * tanX);
+    const float sideY = 1.0f / std::sqrt(1.0f + tanY * tanY);
+    auto outsideFrustum = [&](const core::vector3df& p, float r)
+    {
+        if (p.Z + r <= zn || p.Z - r >= zf)                       return true;
+        if ((p.X - tanX * p.Z) * sideX > r)                       return true;
+        if ((-p.X - tanX * p.Z) * sideX > r)                      return true;
+        if ((p.Y - tanY * p.Z) * sideY > r)                       return true;
+        if ((-p.Y - tanY * p.Z) * sideY > r)                      return true;
+        return false;
+    };
+
+    for (u32 i = 0; i < lightNodes.size(); ++i)
     {
         auto* ln = static_cast<scene::ILightSceneNode*>(lightNodes[i]);
         if (!ln->isTrulyVisible())
@@ -161,11 +180,14 @@ void ClusteredLightManager::update(video::IVideoDriver* driver,
         r.pos  = ln->getAbsolutePosition();
         view.transformVect(r.pos);
         r.radius     = ld.Radius > 0.0f ? ld.Radius : 1000.0f;
+        if (outsideFrustum(r.pos, r.radius))
+            continue;
         r.color      = ld.DiffuseColor;
         r.dir        = core::vector3df(0.f, 0.f, 1.f);
         r.cosOuter   = -2.0f; // sentinel: not a spot
         r.cosInner   = 0.0f;
         r.shadowSlot = -1;
+        r.castsShadows = ld.CastShadows;
         if (ld.Type == video::ELT_SPOT)
         {
             // Same derivation as drawShadowPass: rotate local +Z to world, then to view.
@@ -176,10 +198,52 @@ void ClusteredLightManager::update(video::IVideoDriver* driver,
             r.cosOuter = std::cos(ld.OuterCone * core::DEGTORAD);
             r.cosInner = std::cos(ld.InnerCone * core::DEGTORAD);
         }
+        // Importance: brightness times how big the light's reach looks from
+        // here — a large light far away can outrank a small one nearby, and a
+        // light the camera stands inside is always near the top.
+        const float lum = 0.2126f * r.color.r + 0.7152f * r.color.g + 0.0722f * r.color.b;
+        r.importance = std::max(lum, 0.05f) * r.radius / std::max(r.pos.getLength(), 0.1f);
         recs.push_back(r);
     }
 
-    // ---- Shadow slot assignment: nearest spotlights to the camera win.
+    // ---- Budget: keep the MAX_LIGHTS most important lights in view.
+    // They used to be taken in scene-graph order, so past the cap the lights
+    // that vanished were simply whichever came last — possibly the one in front
+    // of the player. The tail of the budget fades by rank (the last kept light
+    // is at 1/FADE_BAND brightness, the first dropped one at zero), so a light
+    // crossing the cut-off as the camera moves dims out instead of popping.
+    // Below MAX_LIGHTS - FADE_BAND lights in view nothing changes at all.
+    {
+        constexpr int FADE_BAND = 32;
+        const int inView = static_cast<int>(recs.size());
+        if (inView > MAX_LIGHTS - FADE_BAND)
+        {
+            std::sort(recs.begin(), recs.end(), [](const LightRec& a, const LightRec& b) {
+                return a.importance > b.importance;
+            });
+            if (inView > MAX_LIGHTS)
+            {
+                recs.resize(MAX_LIGHTS);
+                if (!m_lightCapWarned)
+                {
+                    spdlog::warn("ClusteredLightManager: {} lights in view, budget is {} - keeping the "
+                                 "most important, fading the rest out (warned once)", inView, MAX_LIGHTS);
+                    m_lightCapWarned = true;
+                }
+            }
+            for (int i = MAX_LIGHTS - FADE_BAND; i < static_cast<int>(recs.size()); ++i)
+            {
+                const float fade = static_cast<float>(MAX_LIGHTS - i) / FADE_BAND;
+                recs[i].color.r *= fade;
+                recs[i].color.g *= fade;
+                recs[i].color.b *= fade;
+            }
+        }
+    }
+
+    // ---- Shadow slot assignment: nearest shadow-casting spotlights to the
+    // camera win. Only lights with CastShadows (LM_DYNAMIC_SHADOW — the
+    // spotlight_shadow entity) qualify; plain dynamic spots never cast.
     // The camera sits at the view-space origin, so distance = |pos|.
     m_shadowCasterCount = 0;
     for (int s = 0; s < MAX_SHADOW_CASTERS; ++s)
@@ -188,7 +252,7 @@ void ClusteredLightManager::update(video::IVideoDriver* driver,
         static std::vector<int> spotIdx;
         spotIdx.clear();
         for (int i = 0; i < (int)recs.size(); ++i)
-            if (recs[i].cosOuter > -1.5f)
+            if (recs[i].cosOuter > -1.5f && recs[i].castsShadows)
                 spotIdx.push_back(i);
         std::sort(spotIdx.begin(), spotIdx.end(), [&](int a, int b) {
             return recs[a].pos.getLengthSQ() < recs[b].pos.getLengthSQ();

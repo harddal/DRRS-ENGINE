@@ -47,5 +47,6 @@ enum class ENTITY_COMPONENT
 	PARTICLE,
 	BEHAVIOR,
 	SKYBOX,
-	CONSTRAINT // append only: lines up by index with the Add Component combo
+	CONSTRAINT, // append only: lines up by index with the Add Component combo
+	CLOTH
 };

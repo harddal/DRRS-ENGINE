@@ -4,10 +4,12 @@
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <boost/filesystem.hpp>
 #include <cereal/archives/xml.hpp>
 
 #include "angelscript/sdk/add_on/scripthelper/scripthelper.h"
@@ -20,7 +22,13 @@
 #include "Engine/Physics/Constraints/ConstraintRules.h"
 #include "Engine/Resource/FilePaths.h"
 #include "Engine/Script/ScriptManager.h"
+#include "Engine/Brush/BrushManager.h"
+#include "Game/Behavior/BehaviorFactory.h"
+#include "Game/Components.h"
 #include "Game/ConstraintAuthoringSystem.h"
+#include "Game/EntityRefs.h"
+#include "Game/GameplaySystem.h"
+#include "Game/LogicLinks.h"
 #include "Utility/Utility.h"
 
 #undef min
@@ -1198,16 +1206,399 @@ namespace
 		R.check(CC(ropeA).attachA == "t_pp", "original rope untouched", CC(ropeA).attachA);
 		resetWorld();
 	}
+
+	// =============================================================================
+	// 7. Entity links (EntityRefs): paste, cut + paste, rename, F8 sources
+	// =============================================================================
+
+	std::set<entityid> liveIds()
+	{
+		std::set<entityid> ids;
+		for (auto e : WorldManager::Get()->world()->getEntities())
+			if (e.hasComponent<DescriptorComponent>())
+				ids.insert(e.getComponent<DescriptorComponent>().id);
+		return ids;
+	}
+
+	void track(entityid id)
+	{
+		if (std::find(s_spawned.begin(), s_spawned.end(), id) == s_spawned.end())
+			s_spawned.push_back(id);
+	}
+
+	std::string nameOf(entityid id) { return E(id).getComponent<DescriptorComponent>().name; }
+	size_t      countNamed(const std::string& n) { return WorldManager::Get()->managerSystem()->getEntitiesByName(n).size(); }
+	std::string& receiverOf(entityid id) { return E(id).getComponent<LogicComponent>().receiver; }
+
+	void select(const std::vector<entityid>& ids)
+	{
+		g_sceneInteractor.clearSelectedEntities();
+		for (entityid id : ids)
+			g_sceneInteractor.addAnotherSelectedEntity(id);
+	}
+
+	// The real editor clipboard path: exportEntity to temp files, spawnEntity
+	// back, then the paste remap the constraint tool applies once they land.
+	std::vector<entityid> pasteClipboard()
+	{
+		const auto before = liveIds();
+		g_sceneInteractor.pasteEntity();
+		WorldManager::Get()->updateEntityQueues();
+		g_sceneInteractor.getConstraintTool().update(0.0f);
+
+		std::vector<entityid> pasted;
+		for (entityid id : liveIds())
+			if (!before.count(id))
+			{
+				pasted.push_back(id);
+				track(id);
+			}
+		return pasted;
+	}
+
+	entityid pastedNamed(const std::vector<entityid>& pasted, const std::string& stem)
+	{
+		for (entityid id : pasted)
+			if (nameOf(id).compare(0, stem.size(), stem) == 0)
+				return id;
+		return _entity_null_value;
+	}
+
+	entityid relay(const std::string& name, const std::string& receiver, const core::vector3df& at)
+	{
+		const entityid id = spawn("logic/relay_gate", name, at);
+		receiverOf(id) = receiver;
+		return id;
+	}
+
+	// A plain cube carrying a SuicideBomber BehaviorComponent, added WITHOUT
+	// activate() so BehaviorSystem never sees it (no NPC init, no AI). 'live'
+	// gives it a behaviour object as in game mode; otherwise only the serialized
+	// blob exists, as in the editor.
+	BehaviorComponent& bomber(const std::string& name, const std::string& route, bool live, const core::vector3df& at)
+	{
+		const entityid id = cube(name, at);
+		auto& bc = E(id).addComponent<BehaviorComponent>();
+		bc.behaviorType = "SuicideBomber";
+		if (live)
+		{
+			bc.behavior = BehaviorFactory::Get().create("SuicideBomber");
+			for (auto& p : bc.behavior->getProperties())
+				if (p.name == "Patrol Route")
+				{
+					*static_cast<std::string*>(p.ptr) = route;
+					bc.syncPropertyToMap(p);
+				}
+		}
+		else
+		{
+			bc.setSerializedProp("Chain Fuse", "220.000000");
+			bc.setSerializedProp("Patrol Route", route);
+		}
+		return bc;
+	}
+
+	ClothDef& clothHost(const std::string& name, const std::string& anchorA, const std::string& anchorB, const core::vector3df& at)
+	{
+		const entityid id = cube(name, at);
+		auto& cloth = E(id).addComponent<ClothComponent>(); // not activated: no simulation
+		cloth.def.anchorA = anchorA;
+		cloth.def.anchorB = anchorB;
+		return cloth.def;
+	}
+
+	// drawEntityLinkDebug's source collection as it was before EntityRefs
+	// (verbatim field list and filters), to prove the port changed nothing.
+	std::vector<EntityLinkSource> legacyLinkSources()
+	{
+		std::vector<EntityLinkSource> out;
+		for (auto entity : WorldManager::Get()->world()->getEntities())
+		{
+			if (!entity.hasComponent<TransformComponent>() || !entity.hasComponent<DescriptorComponent>())
+				continue;
+			const auto pos = entity.getComponent<TransformComponent>().getPosition();
+
+			if (entity.hasComponent<LogicComponent>())
+			{
+				auto& logic = entity.getComponent<LogicComponent>();
+				if (!logic.receiver.empty())
+					out.push_back({ pos, LogicLinks::splitNameList(logic.receiver), EntityLinkColors::logic });
+			}
+			if (entity.hasComponent<TriggerZoneComponent>())
+			{
+				auto& zone = entity.getComponent<TriggerZoneComponent>();
+				if (!zone.triggered_entity.empty() && zone.triggered_entity != "null")
+					out.push_back({ pos, LogicLinks::splitNameList(zone.triggered_entity), EntityLinkColors::triggered });
+				if (!zone.entity.empty() && zone.entity != "null")
+					out.push_back({ pos, std::vector<std::string>{ zone.entity }, EntityLinkColors::detect });
+			}
+		}
+		if (BrushManager::Get())
+			for (const auto& brush : BrushManager::Get()->getAllBrushes())
+				if ((brush.contentFlags & CONTENT_TRIGGER) && brush.geometryValid && !brush.receiver.empty())
+					out.push_back({ brush.bounds.getCenter(), LogicLinks::splitNameList(brush.receiver), EntityLinkColors::brush });
+		return out;
+	}
+
+	std::string joinTokens(const std::vector<std::string>& t)
+	{
+		std::string s;
+		for (size_t i = 0; i < t.size(); ++i)
+			s += (i ? "," : "") + t[i];
+		return s;
+	}
+
+	// Every legacy F8 source must reappear unchanged (minus empty list tokens,
+	// which used to draw a bogus broken marker). Anything new must be a
+	// behaviour-ref source. Returns the number of behaviour sources added.
+	int compareLinkSources(const std::string& scene)
+	{
+		std::vector<EntityLinkSource> now;
+		GameplaySystem::collectEntityLinkSources(now);
+		const auto legacy = legacyLinkSources();
+
+		std::vector<bool> used(now.size(), false);
+		int missing = 0;
+		for (const auto& L : legacy)
+		{
+			std::vector<std::string> want;
+			for (const auto& t : L.tokens)
+				if (!t.empty())
+					want.push_back(t);
+			if (want.empty())
+				continue; // e.g. receiver "," -- nothing to draw now, only a bogus marker before
+
+			bool found = false;
+			for (size_t i = 0; i < now.size() && !found; ++i)
+			{
+				if (!used[i] && now[i].color == L.color && now[i].pos == L.pos && now[i].tokens == want)
+					used[i] = found = true;
+			}
+			if (!found)
+			{
+				++missing;
+				R.check(false, scene + ": legacy arrow source still drawn", "[" + joinTokens(L.tokens) + "]");
+			}
+		}
+
+		int behaviour = 0, otherExtra = 0;
+		for (size_t i = 0; i < now.size(); ++i)
+		{
+			if (used[i])
+				continue;
+			if (now[i].color == EntityLinkColors::behavior)
+				++behaviour;
+			else
+			{
+				++otherExtra;
+				R.check(false, scene + ": no unexpected new arrow source", "[" + joinTokens(now[i].tokens) + "]");
+			}
+		}
+
+		R.check(missing == 0 && otherExtra == 0, scene + ": F8 sources match pre-EntityRefs",
+			std::to_string(legacy.size()) + " legacy, " + std::to_string(now.size()) + " now, " +
+			std::to_string(behaviour) + " behaviour");
+		return behaviour;
+	}
+
+	void testEntityLinks()
+	{
+		R.group = "links";
+		auto* ms = WorldManager::Get()->managerSystem();
+
+		// --- Logic-link paste ------------------------------------------------------
+		{
+			const entityid btn  = relay("t_btn", "t_door", core::vector3df(0, 100, 0));
+			const entityid door = cube("t_door", core::vector3df(2, 100, 0));
+
+			select({ btn, door });
+			g_sceneInteractor.copyEntity();
+			const auto pasted = pasteClipboard();
+
+			R.check(pasted.size() == 2, "copy+paste made two entities", std::to_string(pasted.size()));
+			const entityid pDoor = pastedNamed(pasted, "t_door");
+			const entityid pBtn  = pastedNamed(pasted, "t_btn");
+			if (pDoor < _entity_null_value && pBtn < _entity_null_value)
+			{
+				R.check(nameOf(pDoor) == "t_door_2", "pasted door renamed", nameOf(pDoor));
+				R.check(receiverOf(pBtn) == nameOf(pDoor), "pasted button points at pasted door", receiverOf(pBtn));
+				R.check(nameOf(pBtn) == "t_btn", "pasted button (unreferenced) keeps its name", nameOf(pBtn));
+			}
+			else
+				R.check(false, "pasted door and button found");
+			R.check(nameOf(door) == "t_door" && receiverOf(btn) == "t_door", "original pair untouched",
+				nameOf(door) + " <- " + receiverOf(btn));
+			R.check(countNamed("t_door") == 1 && countNamed("t_door_2") == 1, "one of each door name");
+			resetWorld();
+		}
+
+		// --- Cut + paste -------------------------------------------------------------
+		{
+			const entityid outside = relay("t_outside", "t_door", core::vector3df(-3, 100, 0));
+			const entityid btn     = relay("t_btn", "t_door", core::vector3df(0, 100, 0));
+			const entityid door    = cube("t_door", core::vector3df(2, 100, 0));
+
+			select({ btn, door });
+			g_sceneInteractor.cutEntity();
+			WorldManager::Get()->updateEntityQueues();
+			R.check(countNamed("t_door") == 0 && countNamed("t_btn") == 0, "cut removed the pair");
+
+			const auto pasted = pasteClipboard();
+			R.check(pasted.size() == 2, "cut+paste made two entities", std::to_string(pasted.size()));
+			const entityid pDoor = pastedNamed(pasted, "t_door");
+			const entityid pBtn  = pastedNamed(pasted, "t_btn");
+			if (pDoor < _entity_null_value && pBtn < _entity_null_value)
+			{
+				R.check(nameOf(pDoor) == "t_door", "cut+paste keeps the door's name", nameOf(pDoor));
+				R.check(receiverOf(pBtn) == "t_door", "pasted button still points at it", receiverOf(pBtn));
+				R.check(countNamed("t_door") == 1 && ms->getEntitiesByName("t_door")[0]->getComponent<DescriptorComponent>().id == pDoor,
+					"outside link resolves to the pasted door");
+			}
+			else
+				R.check(false, "pasted door and button found");
+			R.check(receiverOf(outside) == "t_door", "outside link left alone", receiverOf(outside));
+			(void)door;
+			resetWorld();
+		}
+
+		// --- Rename: cloth anchors -------------------------------------------------------
+		{
+			cube("t_anchor", core::vector3df(0, 100, 0));
+			ClothDef& def = clothHost("t_flag", "t_anchor", "t_anchor", core::vector3df(0, 103, 0));
+			const entityid other = relay("t_relay", "t_anchor,t_x", core::vector3df(3, 100, 0));
+
+			const int counted = EntityRefs::renameEverywhere("t_anchor", "t_anchor_b", false);
+			R.check(counted == 3, "rename prompt counts cloth anchors + receiver", std::to_string(counted));
+			R.check(def.anchorA == "t_anchor", "counting does not rewrite");
+			const int applied = EntityRefs::renameEverywhere("t_anchor", "t_anchor_b", true);
+			R.check(applied == 3 && def.anchorA == "t_anchor_b" && def.anchorB == "t_anchor_b",
+				"cloth anchors rewritten", def.anchorA + "/" + def.anchorB);
+			R.check(receiverOf(other) == "t_anchor_b,t_x", "receiver list rewritten, other token kept", receiverOf(other));
+			R.check(EntityRefs::renameEverywhere("t_anchor", "zzz", false) == 0, "nothing left on the old name");
+			resetWorld();
+		}
+
+		// --- Rename: patrol markers (editor blob + live behaviour) ---------------------
+		{
+			spawn("marker/waypoint", "t_wp1", core::vector3df(0, 100, 0));
+			spawn("marker/waypoint", "t_wp2", core::vector3df(4, 100, 0));
+			BehaviorComponent& ed   = bomber("t_bomber_ed",   "t_wp1, t_wp2", false, core::vector3df(0, 100, 4));
+			BehaviorComponent& live = bomber("t_bomber_live", "t_wp2,t_wp1",  true,  core::vector3df(4, 100, 4));
+
+			const int counted = EntityRefs::renameEverywhere("t_wp2", "t_wp2x", false);
+			R.check(counted == 2, "rename prompt counts both patrol routes", std::to_string(counted));
+			EntityRefs::renameEverywhere("t_wp2", "t_wp2x", true);
+
+			R.check(ed.getSerializedProp("Patrol Route") == "t_wp1,t_wp2x", "editor (serialized) route rewritten, trimmed match",
+				ed.getSerializedProp("Patrol Route"));
+			R.check(ed.getSerializedProp("Chain Fuse") == "220.000000", "other serialized props untouched", ed.getSerializedProp("Chain Fuse"));
+
+			std::string liveRoute;
+			for (auto& p : live.behavior->getProperties())
+				if (p.name == "Patrol Route")
+					liveRoute = *static_cast<std::string*>(p.ptr);
+			R.check(liveRoute == "t_wp2x,t_wp1", "live behaviour member rewritten", liveRoute);
+			R.check(live.getSerializedProp("Patrol Route") == "t_wp2x,t_wp1", "live change synced to the save blob",
+				live.getSerializedProp("Patrol Route"));
+			resetWorld();
+		}
+
+		// --- Serialized-prop keys match exactly ------------------------------------------
+		{
+			BehaviorComponent bc;
+			bc.setSerializedProp("Route", "zzz");
+			bc.setSerializedProp("Patrol Route", "a,b");
+			bc.setSerializedProp("Route", "yyy");
+			bool found = false;
+			R.check(bc.getSerializedProp("Route", &found) == "yyy" && found, "key 'Route' not confused with 'Patrol Route'");
+			R.check(bc.getSerializedProp("Patrol Route") == "a,b", "'Patrol Route' intact after setting 'Route'");
+			bc.getSerializedProp("Missing", &found);
+			R.check(!found, "absent key reports not found");
+		}
+
+		// --- F8 sources ----------------------------------------------------------------
+		{
+			relay("t_btn", "t_door,,t_missing", core::vector3df(0, 100, 0));
+			cube("t_door", core::vector3df(2, 100, 0));
+			const entityid zone = spawn("zone/triggerzone", "t_zone", core::vector3df(0, 100, 6));
+			E(zone).getComponent<TriggerZoneComponent>().entity           = "player";
+			E(zone).getComponent<TriggerZoneComponent>().triggered_entity = "t_door";
+			spawn("marker/waypoint", "t_wp1", core::vector3df(0, 100, 9));
+			spawn("marker/waypoint", "t_wp2", core::vector3df(4, 100, 9));
+			bomber("t_bomber", "t_wp1, t_wp2", false, core::vector3df(2, 100, 9));
+			clothHost("t_flag", "t_door", "", core::vector3df(0, 104, 0));
+			const entityid rope = marker("t_rope", core::vector3df(2, 104, 0));
+			CC(rope).attachA = "t_door";
+
+			R.check(compareLinkSources("test scene") == 1, "exactly one new (behaviour) source: the bomber");
+
+			std::vector<EntityLinkSource> now;
+			GameplaySystem::collectEntityLinkSources(now);
+			bool route = false, ropeOrCloth = false;
+			for (const auto& s : now)
+			{
+				if (s.color == EntityLinkColors::behavior && s.tokens == std::vector<std::string>{ "t_wp1", "t_wp2" })
+					route = true;
+				if (s.tokens.size() == 1 && s.tokens[0] == "t_door" && s.color != EntityLinkColors::triggered)
+					ropeOrCloth = true;
+			}
+			R.check(route, "violet source from bomber to t_wp1, t_wp2 (trimmed)");
+			R.check(!ropeOrCloth, "constraint ends / cloth anchors not arrowed");
+			resetWorld();
+		}
+
+		g_sceneInteractor.clearSelectedEntities();
+	}
 }
 
 namespace ConstraintTests
 {
-	int run()
+	int run(bool withScenes)
 	{
 		R = Report();
 		s_spawned.clear();
 
 		spdlog::info("[constraint_test] START (clearing the scene; it is not restored)");
+
+		// F8 port check against REAL content, before the scene is cleared:
+		// whatever level is loaded must produce the same arrows as before.
+		R.group = "links";
+		compareLinkSources("loaded scene");
+
+		// ...and, opt-in, every shipped level, loaded the way the editor's Open
+		// Scene loads one. Editor mode, so behaviours exist only as serialized
+		// blobs -- the same path the editor's arrows take.
+		if (withScenes)
+		{
+			std::vector<std::string> paks;
+			try
+			{
+				for (boost::filesystem::directory_iterator it(g_scene_path), end; it != end; ++it)
+					if (it->path().extension() == ".pak")
+						paks.push_back(it->path().filename().string());
+			}
+			catch (const std::exception& ex)
+			{
+				R.check(false, "list content/scene", ex.what());
+			}
+			std::sort(paks.begin(), paks.end());
+
+			for (const auto& pak : paks)
+			{
+				try
+				{
+					WorldManager::Get()->killAllEntities();
+					g_sceneInteractor.clearSelectedEntities();
+					g_sceneInteractor.clearSelectedProp();
+					WorldManager::Get()->importScene(g_scene_path + pak);
+					compareLinkSources(pak);
+				}
+				catch (const std::exception& ex)
+				{
+					R.check(false, pak + ": load threw", ex.what());
+				}
+			}
+		}
 
 		// An isolated, empty scene: nothing in the level can interfere.
 		Engine::Get()->clearScene();
@@ -1227,6 +1618,7 @@ namespace ConstraintTests
 			{ "authoring", testAuthoring },
 			{ "script",    testScripts },
 			{ "editor",    testEditorHelpers },
+			{ "links",     testEntityLinks },
 		};
 
 		for (const Group& g : groups)

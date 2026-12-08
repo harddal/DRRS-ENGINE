@@ -73,24 +73,43 @@ void EditorInterface::draw_toolbar()
 		snprintf(snap_val_str, sizeof(snap_val_str), "%.4g", g_sceneInteractor.getSnapUnit());
 	float snap_text_w = ImGui::CalcTextSize(snap_val_str).x;
 	const float lm_res_w   = 70.0f;
-	const float lm_bias_w  = 55.0f;
+	const float lm_bias_w  = 100.0f;
 	const float lm_prog_w  = 100.0f;
+	auto textW = [](const char* text) { return ImGui::CalcTextSize(text).x; };
+
+	// "Only Affect Locations" shows with the Rotate gizmo only.
+	static constexpr const char* k_only_loc_label = "Only Affect Locations";
+	const bool  showOnlyLoc = rotateSnap;
+	const float only_loc_w  = sp + btnW(k_only_loc_label);
+
+	// First-frame estimate only; must mirror the widgets drawn below.
+	// Excludes the Only Affect Locations button, added below when shown.
 	float total_w =
 		btnW("Translate") + sp + btnW("Rotate") + sp + btnW("Scale") +
 		gap + sep_w + gap +
 		btnW("Local") + sp + btnW("World") +
 		gap + sep_w + gap +
-		btnW("Snap  ON") + sp + btnW("-") + sp + snap_text_w + sp + btnW("+") +
+		btnW(snap ? "Snap  ON" : "Snap OFF") + sp + btnW("-") + sp + snap_text_w + sp + btnW("+") +
 		gap + sep_w + gap +
-		btnW("Res:") + sp + lm_res_w + gap + btnW("Bias:") + sp + lm_bias_w + sp + btnW("Bake") +
+		btnW("Entity") + sp + btnW("Brush") + sp + btnW("Constraint") +
 		gap + sep_w + gap +
-		ImGui::CalcTextSize("NavMesh:").x + sp + ImGui::CalcTextSize("Invalidated").x + sp + btnW("Bake NavMesh") +
+		textW("Res:") + sp + lm_res_w + gap + textW("Bias:") + sp + lm_bias_w + sp + btnW("Bake Shadows") + sp + btnW("Clear") +
+		gap + sep_w + gap +
+		textW("NavMesh:") + sp + textW("Not baked") + sp + btnW("Bake NavMesh") +
 		gap + sep_w + gap +
 		btnW("Play");
 
-	float center_x = (ImGui::GetContentRegionAvail().x - total_w) * 0.5f;
+	// Centre on the row's real width from the last frame: the NavMesh status
+	// text and the bake progress bar change it, and no estimate stays exact.
+	// Stored without the Only Affect Locations button, which comes and goes
+	// with the gizmo mode, so switching modes never draws an off-centre frame.
+	static float s_row_w = 0.0f;
+	const float row_w = ((s_row_w > 0.0f) ? s_row_w : total_w) + (showOnlyLoc ? only_loc_w : 0.0f);
+
+	float center_x = (ImGui::GetContentRegionAvail().x - row_w) * 0.5f;
 	if (center_x > 0.0f)
 		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + center_x);
+	const float row_start_x = ImGui::GetCursorScreenPos().x;
 
 	// -- Operation buttons --
 	bool tActive = (mode == ImTransformControl::TRANSLATE);
@@ -130,6 +149,18 @@ void EditorInterface::draw_toolbar()
 	if (ImGui::Button("World")) g_sceneInteractor.setTransformWidgetMode(TRANSFORM_WIDGET_MODE::WORLD);
 	if (wActive) ImGui::PopStyleColor();
 	ImGui::SetItemTooltip("Gizmo axes stay aligned to the world grid.");
+
+	// It only changes how a multi-object ROTATE drag behaves, so it shows with
+	// the Rotate gizmo only. The setting keeps its value while hidden.
+	if (showOnlyLoc)
+	{
+		ImGui::SameLine();
+		const bool onlyLoc = g_sceneInteractor.getAffectOnlyLocations();
+		if (onlyLoc) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (ImGui::Button(k_only_loc_label)) g_sceneInteractor.setAffectOnlyLocations(!onlyLoc);
+		if (onlyLoc) ImGui::PopStyleColor();
+		ImGui::SetItemTooltip("Rotating several objects moves them around the centre\nbut keeps each one facing the way it was.\nOff: the group turns as one rigid piece.");
+	}
 
 	// -- Separator --
 	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
@@ -175,14 +206,28 @@ void EditorInterface::draw_toolbar()
 	// -- Separator --
 	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
 
-	// -- Brush editor toggle --
+	// -- Entity / Brush / Constraint toggles --
+	// Exactly one of the three is on; clicking the lit one does nothing (see showExclusivePanel).
+
+	// -- Entity properties toggle --
 	ImGui::SameLine(0.0f, gap);
 	{
-		const bool brushOn = m_windowData.draw_window_brush_editor ||
+		const bool on = isExclusivePanelOpen(ExclusivePanel::ENTITY);
+		if (on) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (ImGui::Button("Entity"))
+			showExclusivePanel(ExclusivePanel::ENTITY);
+		if (on) ImGui::PopStyleColor();
+		ImGui::SetItemTooltip("Show the Entity Properties window (Ctrl+P).");
+	}
+
+	// -- Brush editor toggle --
+	ImGui::SameLine();
+	{
+		const bool brushOn = isExclusivePanelOpen(ExclusivePanel::BRUSH) ||
 		                     g_sceneInteractor.getBrushTool().isActive();
 		if (brushOn) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
 		if (ImGui::Button("Brush"))
-			m_windowData.draw_window_brush_editor = !m_windowData.draw_window_brush_editor;
+			showExclusivePanel(ExclusivePanel::BRUSH);
 		if (brushOn) ImGui::PopStyleColor();
 		ImGui::SetItemTooltip("Open the CSG brush editor - block out level geometry\nwith boxes, wedges and cylinders.");
 	}
@@ -190,11 +235,10 @@ void EditorInterface::draw_toolbar()
 	// -- Constraint tool toggle --
 	ImGui::SameLine();
 	{
-		auto& tool = g_sceneInteractor.getConstraintTool();
-		const bool on = tool.isActive();
+		const bool on = isExclusivePanelOpen(ExclusivePanel::CONSTRAINT);
 		if (on) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
 		if (ImGui::Button("Constraint"))
-			tool.setActive(!on);
+			showExclusivePanel(ExclusivePanel::CONSTRAINT);
 		if (on) ImGui::PopStyleColor();
 		ImGui::SetItemTooltip("Constraint Tool (Shift+C): Shift+Click two surfaces to rope, weld or hinge them,\nlike the tool gun. The result is an editable constraint entity.");
 	}
@@ -223,7 +267,7 @@ void EditorInterface::draw_toolbar()
 	ImGui::SameLine(0.0f, gap);
 	ImGui::TextUnformatted("Bias:");
 	ImGui::SameLine();
-	ImGui::SetNextItemWidth(lm_prog_w);
+	ImGui::SetNextItemWidth(lm_bias_w);
 	ImGui::PushID("BakeShadowBias");
 	ImGui::InputFloat("##bias", &s_bakeSettings.shadowBias, 0.0f, 0.0f, "%.3f");
 	ImGui::SetItemTooltip("Offset applied to bake shadow rays.\nRaise if surfaces show speckled self-shadowing (acne);\nlower if shadows visibly detach from objects.");
@@ -245,6 +289,8 @@ void EditorInterface::draw_toolbar()
 		ImGui::BeginDisabled();
 		ImGui::SameLine();
 		ImGui::Button("Bake Shadows");
+		ImGui::SameLine();
+		ImGui::Button("Clear");
 		ImGui::EndDisabled();
 	}
 	else
@@ -254,7 +300,27 @@ void EditorInterface::draw_toolbar()
 			spdlog::info("EditorInterface: starting lightmap bake...");
 			LightmapBaker::bakeSceneAsync(s_bakeSettings);
 		}
-		ImGui::SetItemTooltip("Bake static lighting into lightmap textures.\nUses STATIC entities and STATIC lights only; replaces any previous bake.");
+		ImGui::SetItemTooltip("Bake static lighting into lightmap textures.\nUses STATIC entities and STATIC lights only; replaces any previous bake.\nBrush chunks no static light reaches get no lightmap.");
+
+		ImGui::SameLine();
+		if (ImGui::Button("Clear"))
+			ImGui::OpenPopup("Clear Lightmaps?");
+		ImGui::SetItemTooltip("Remove every baked lightmap in the scene\n(entities, props and brushes).");
+
+		if (ImGui::BeginPopupModal("Clear Lightmaps?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::TextUnformatted("Remove every baked lightmap in the scene?");
+			ImGui::TextDisabled("The map file keeps them until you save.");
+			if (ImGui::Button("Clear"))
+			{
+				LightmapBaker::clearAllLightmaps(RenderManager::Get()->driver());
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Cancel"))
+				ImGui::CloseCurrentPopup();
+			ImGui::EndPopup();
+		}
 	}
 
 	// -- Separator --
@@ -335,6 +401,8 @@ void EditorInterface::draw_toolbar()
 	if (ImGui::Button("Play")) function_play_scene();
 	ImGui::PopStyleColor();
 	ImGui::SetItemTooltip("Play the scene in-editor from the player start marker.");
+
+	s_row_w = ImGui::GetItemRectMax().x - row_start_x - (showOnlyLoc ? only_loc_w : 0.0f);
 
 	ImGui::End();
 }

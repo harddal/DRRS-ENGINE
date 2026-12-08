@@ -415,7 +415,7 @@ void EditorInterface::draw_menubar_main()
 
 		if (ImGui::BeginMenu("Entity"))
 		{
-			if (ImGui::MenuItem("Entity Properties Menu", "CTRL+P")) { m_windowData.draw_window_prop_ent = true; }
+			if (ImGui::MenuItem("Entity Properties Menu", "CTRL+P")) { showExclusivePanel(ExclusivePanel::ENTITY); }
 			if (ImGui::MenuItem("Entity Spawn Menu", "CTRL+E")) { m_windowData.draw_window_spawn_entity = true; }
 			if (ImGui::MenuItem("Entity Builder", "CTRL+B")) { m_windowData.draw_window_entity_builder = true; }
 			ImGui::SetItemTooltip("Author a new entity type (.ent file) with a live 3D preview.");
@@ -483,7 +483,7 @@ void EditorInterface::draw_menubar_main()
 		{
 			//if (ImGui::MenuItem("Prefab Spawn Menu", "CTRL+R")) { m_windowData.draw_window_spawn_prefab = true; }
 			//if (ImGui::MenuItem("Mesh Spawn Menu", "")) { m_windowData.draw_window_spawn_mesh = true; }
-			//if (ImGui::MenuItem("Texture Browser", "CTRL+T")) { draw_window_texture_browser(); }
+			if (ImGui::MenuItem("Texture Browser", "CTRL+T")) { show_window_texture_browser(""); }
 
 			if (ImGui::MenuItem("Editor Settings")) { m_windowData.draw_window_editor_settings = true; }
 
@@ -495,13 +495,12 @@ void EditorInterface::draw_menubar_main()
 
 			ImGui::Separator();
 
-			if (ImGui::MenuItem("Brush Editor", "")) { m_windowData.draw_window_brush_editor = true; }
+			if (ImGui::MenuItem("Brush Editor", "")) { showExclusivePanel(ExclusivePanel::BRUSH); }
 
 			{
-				auto& tool = g_sceneInteractor.getConstraintTool();
-				bool on = tool.isActive();
-				if (ImGui::MenuItem("Constraint Tool", "SHIFT+C", &on))
-					tool.setActive(on);
+				const bool on = isExclusivePanelOpen(ExclusivePanel::CONSTRAINT);
+				if (ImGui::MenuItem("Constraint Tool", "SHIFT+C", on))
+					showExclusivePanel(ExclusivePanel::CONSTRAINT);
 				ImGui::SetItemTooltip("Place physics constraints the way the tool gun does:\nShift+Click two surfaces.");
 			}
 			if (ImGui::MenuItem("Check Constraints", ""))

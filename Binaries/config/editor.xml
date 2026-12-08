@@ -2,12 +2,13 @@
 <cereal>
 	<value0>
 		<drawPointLightBounds>false</drawPointLightBounds>
-		<useSnap>false</useSnap>
+		<useSnap>true</useSnap>
 		<snapX>1</snapX>
 		<snapY>1</snapY>
 		<snapZ>1</snapZ>
-		<snapAngle>90</snapAngle>
+		<snapAngle>15</snapAngle>
 		<startupScenePath>D:\Projects\Game Engine\Binaries\content\scene\swimming_pool.pak</startupScenePath>
+		<animateParticles>true</animateParticles>
 	</value0>
 </cereal>
 

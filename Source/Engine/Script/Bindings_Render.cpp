@@ -1,6 +1,9 @@
 #include "Bindings.h"
 
 #include "Engine/Engine.h"
+#include "Engine/Resource/FilePaths.h"
+#include "Engine/Renderer/Particle/ParticleManager.h"
+#include "Engine/World/Systems/ParticleSystem.h"
 
 #include "ScriptExceptions.h"
 
@@ -386,6 +389,68 @@ static void  AS_Engine_SetTimeScale(float scale) { Engine::Get()->setTimeScale(s
 static float AS_Engine_GetTimeScale()            { return Engine::Get()->getTimeScale(); }
 static void  AS_Engine_HitStop(float durationMs) { Engine::Get()->requestHitStop(durationMs); }
 
+// PARTICLES
+// An effect is named either like the C++ callers do ("fire" -> content/particle/
+// fire.psys, cached as "fire") or by a path containing a '/' or ending .psys,
+// cached under the same normalised key ParticleSystem uses for entities.
+static bool AS_Particle_Resolve(const std::string& effect, std::string& key, std::string& path)
+{
+	const bool isPath = effect.find_first_of("/\\") != std::string::npos ||
+		(effect.size() > 5 && effect.compare(effect.size() - 5, 5, ".psys") == 0);
+	if (isPath)
+	{
+		ParticleComponent tmp;
+		tmp.effectPath = effect;
+		key  = ParticleSystem::effectKey(tmp);
+		path = effect;
+	}
+	else
+	{
+		key  = effect;
+		path = _asset_psys(effect);
+	}
+	return ParticleManager::Get() && ParticleManager::Get()->precache(key, path);
+}
+
+static int AS_Particle_SpawnImpl(const std::string& effect, const irr::core::vector3df& pos, bool loop)
+{
+	std::string key, path;
+	if (!AS_Particle_Resolve(effect, key, path))
+		return 0;
+	return static_cast<int>(ParticleManager::Get()->spawn(key, SPK::Vector3D(pos.X, pos.Y, pos.Z), loop));
+}
+
+static int  AS_Particle_Spawn(std::string effect, irr::core::vector3df pos)        { return AS_Particle_SpawnImpl(effect, pos, false); }
+static int  AS_Particle_SpawnLooping(std::string effect, irr::core::vector3df pos) { return AS_Particle_SpawnImpl(effect, pos, true); }
+static bool AS_Particle_Precache(std::string effect)                              { std::string k, p; return AS_Particle_Resolve(effect, k, p); }
+
+static void AS_Particle_Stop(int h)    { if (auto* pm = ParticleManager::Get()) pm->stopEmitting(static_cast<uint32_t>(h)); }
+static void AS_Particle_Destroy(int h) { if (auto* pm = ParticleManager::Get()) pm->destroy(static_cast<uint32_t>(h)); }
+static bool AS_Particle_Alive(int h)   { auto* pm = ParticleManager::Get(); return pm && pm->isAlive(static_cast<uint32_t>(h)); }
+
+static void AS_Particle_SetPosition(int h, irr::core::vector3df p)  { if (auto* pm = ParticleManager::Get()) pm->setPosition(static_cast<uint32_t>(h), p); }
+static void AS_Particle_SetRotation(int h, irr::core::vector3df r)  { if (auto* pm = ParticleManager::Get()) pm->setRotation(static_cast<uint32_t>(h), r); }
+static void AS_Particle_SetDirection(int h, irr::core::vector3df d) { if (auto* pm = ParticleManager::Get()) pm->setEmitterDirection(static_cast<uint32_t>(h), d); }
+static void AS_Particle_SetScale(int h, float s)                    { if (auto* pm = ParticleManager::Get()) pm->setScale(static_cast<uint32_t>(h), s); }
+
+// Particle-emitter ENTITIES: drive the entity, ParticleSystem reconciles.
+static void AS_Particle_EntityFire(entityid e)
+{
+	auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+	ParticleSystem::fire(entity);
+}
+static void AS_Particle_EntitySetActive(entityid e, bool active)
+{
+	auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+	ParticleSystem::setActive(entity, active);
+}
+static bool AS_Particle_EntityIsActive(entityid e)
+{
+	auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+	return entity.isValid() && entity.hasComponent<ParticleComponent>() &&
+		entity.getComponent<ParticleComponent>().active;
+}
+
 void ScriptBindings::RegisterRender(asIScriptEngine* engine)
 {
     engine->SetDefaultNamespace("render");
@@ -469,6 +534,26 @@ void ScriptBindings::RegisterRender(asIScriptEngine* engine)
 
 		engine->RegisterGlobalFunction("void saveDefaults()",    asFUNCTION(AS_SavePostProcessDefaults),    asCALL_CDECL);
 		engine->RegisterGlobalFunction("void restoreDefaults()", asFUNCTION(AS_RestorePostProcessDefaults), asCALL_CDECL);
+	}
+
+	engine->SetDefaultNamespace("particle");
+	{
+		// Free-standing effects, by handle (0 = failed).
+		engine->RegisterGlobalFunction("bool precache(string effect)",                    asFUNCTION(AS_Particle_Precache),     asCALL_CDECL);
+		engine->RegisterGlobalFunction("int  spawn(string effect, vector3d pos)",         asFUNCTION(AS_Particle_Spawn),        asCALL_CDECL);
+		engine->RegisterGlobalFunction("int  spawnLooping(string effect, vector3d pos)",  asFUNCTION(AS_Particle_SpawnLooping), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void stop(int handle)",                           asFUNCTION(AS_Particle_Stop),         asCALL_CDECL);
+		engine->RegisterGlobalFunction("void destroy(int handle)",                        asFUNCTION(AS_Particle_Destroy),      asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool alive(int handle)",                          asFUNCTION(AS_Particle_Alive),        asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setPosition(int handle, vector3d pos)",      asFUNCTION(AS_Particle_SetPosition),  asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setRotation(int handle, vector3d rot)",      asFUNCTION(AS_Particle_SetRotation),  asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setDirection(int handle, vector3d dir)",     asFUNCTION(AS_Particle_SetDirection), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setScale(int handle, float scale)",          asFUNCTION(AS_Particle_SetScale),     asCALL_CDECL);
+
+		// Particle-emitter entities.
+		engine->RegisterGlobalFunction("void fireEntity(int entityId)",                   asFUNCTION(AS_Particle_EntityFire),      asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setEntityActive(int entityId, bool active)", asFUNCTION(AS_Particle_EntitySetActive), asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool isEntityActive(int entityId)",               asFUNCTION(AS_Particle_EntityIsActive),  asCALL_CDECL);
 	}
 
 	engine->SetDefaultNamespace("engine");

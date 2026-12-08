@@ -176,7 +176,13 @@ public:
             fastgltf::Extensions::KHR_texture_transform |
             fastgltf::Extensions::KHR_materials_unlit |
             fastgltf::Extensions::KHR_materials_specular |
-            fastgltf::Extensions::KHR_materials_ior;
+            fastgltf::Extensions::KHR_materials_ior |
+            // Archived, but Sketchfab and older exporters still write it, and
+            // as a REQUIRED extension: without the flag such a file fails to
+            // parse and falls back to Assimp, which reads it at a different
+            // scale and axis convention. Needs FASTGLTF_ENABLE_DEPRECATED_EXT,
+            // defined on all four fastgltf translation units in the .vcxproj.
+            fastgltf::Extensions::KHR_materials_pbrSpecularGlossiness;
 
         fastgltf::Parser parser(extensions);
         auto asset = parser.loadGltf(data.get(), directory,
@@ -558,6 +564,9 @@ private:
     // uniforms RenderSystem is going to overwrite.
     video::ITexture* buildOrmTexture(const fastgltf::Material& mat)
     {
+        if (mat.specularGlossiness)
+            return buildOrmFromSpecGloss(mat);
+
         video::IVideoDriver* driver = m_sceneManager->getVideoDriver();
 
         const float rf = core::clamp((float)mat.pbrData.roughnessFactor, 0.f, 1.f);
@@ -663,6 +672,66 @@ private:
         return texture;
     }
 
+    // KHR_materials_pbrSpecularGlossiness, approximated into the same packed
+    // ORM: roughness = 1 - glossiness (the specularGlossiness map's ALPHA times
+    // glossinessFactor), metallic 0, occlusion white. Specular colour is
+    // dropped -- a dielectric's F0 is what the shader assumes anyway, and the
+    // models still carrying this extension are overwhelmingly non-metals.
+    video::ITexture* buildOrmFromSpecGloss(const fastgltf::Material& mat)
+    {
+        video::IVideoDriver* driver = m_sceneManager->getVideoDriver();
+        const fastgltf::MaterialSpecularGlossiness& sg = *mat.specularGlossiness;
+
+        const float gf     = core::clamp((float)sg.glossinessFactor, 0.f, 1.f);
+        const bool  hasTex = sg.specularGlossinessTexture.has_value();
+        const size_t ti    = hasTex ? sg.specularGlossinessTexture.value().textureIndex : 0;
+
+        core::stringc name(m_filePath);
+        name += "_sgorm_";
+        name += hasTex ? (int)ti : -1;
+        name += "_";
+        name += (int)(gf * 1000.f);
+
+        if (video::ITexture* cached = driver->findTexture(name.c_str()))
+            return cached;
+
+        video::IImage* src = hasTex ? loadTextureImage(ti) : nullptr;
+        video::IImage* img = nullptr;
+        if (src)
+        {
+            img = driver->createImage(video::ECF_A8R8G8B8, src->getDimension());
+            if (img)
+                src->copyTo(img);
+            src->drop();
+        }
+
+        if (!img)
+        {
+            img = driver->createImage(video::ECF_A8R8G8B8, core::dimension2d<u32>(1, 1));
+            if (!img)
+                return nullptr;
+            img->setPixel(0, 0, video::SColor(255, 255, (u32)((1.f - gf) * 255.f), 0));
+        }
+        else
+        {
+            u32* pixels = static_cast<u32*>(img->lock());
+            if (pixels)
+            {
+                const u32 count = img->getDimension().Width * img->getDimension().Height;
+                for (u32 i = 0; i < count; ++i)
+                {
+                    const u32 gloss = (u32)(((pixels[i] >> 24) & 0xFF) * gf);
+                    pixels[i] = 0xFF000000u | (255u << 16) | ((255u - gloss) << 8);
+                }
+            }
+            img->unlock();
+        }
+
+        video::ITexture* texture = driver->addTexture(name.c_str(), img);
+        img->drop();
+        return texture;
+    }
+
     // -----------------------------------------------------------------------
     // Materials
     // -----------------------------------------------------------------------
@@ -739,6 +808,22 @@ private:
                 const size_t ti = mat.pbrData.baseColorTexture.value().textureIndex;
                 irrMaterial.TextureLayer[SLOT_DIFFUSE_].Texture = resolveTexture(ti);
                 applySampler(irrMaterial, SLOT_DIFFUSE_, ti);
+            }
+
+            // Spec/gloss material: its diffuse IS the base colour (metallic is
+            // taken as 0, see buildOrmFromSpecGloss), and pbrData holds only
+            // defaults, so it replaces both.
+            if (mat.specularGlossiness)
+            {
+                const fastgltf::MaterialSpecularGlossiness& sg = *mat.specularGlossiness;
+                const auto& d = sg.diffuseFactor;
+                irrMaterial.DiffuseColor = toIrrColor(d.x(), d.y(), d.z(), d.w());
+                if (sg.diffuseTexture.has_value())
+                {
+                    const size_t ti = sg.diffuseTexture.value().textureIndex;
+                    irrMaterial.TextureLayer[SLOT_DIFFUSE_].Texture = resolveTexture(ti);
+                    applySampler(irrMaterial, SLOT_DIFFUSE_, ti);
+                }
             }
 
             // Slot 1 stays free — it is reserved for baked lightmaps

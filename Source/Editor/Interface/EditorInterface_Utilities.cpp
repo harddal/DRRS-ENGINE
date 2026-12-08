@@ -90,6 +90,9 @@ void EditorInterface::draw_window_editor_settings()
 		ImGui::Checkbox("Draw Light Range Sphere", &config.drawPointLightBounds);
 		ImGui::SetItemTooltip("Show a wireframe sphere around the selected light\nvisualizing its Radius (reach).");
 
+		ImGui::Checkbox("Animate Particle Effects", &config.animateParticles);
+		ImGui::SetItemTooltip("Particle-emitter entities play in the editor viewport.\nConsole: fx_editor_preview 0/1 (this session only).");
+
 		ImGui::Separator();
 
 		ImGui::Text("Startup Scene");
@@ -204,7 +207,7 @@ void EditorInterface::draw_window_entity_debug_info()
 
 					static const char* k_hookNames[] = {
 						"init", "update", "destroy", "onInteraction", "onKill", "onUse",
-						"canUse", "onLogicEvent", "onPlayerCollide", "npcUpdate" };
+						"canUse", "onLogicEvent", "onPlayerCollide", "npcUpdate", "onImpact" };
 					static_assert(sizeof(k_hookNames) / sizeof(k_hookNames[0]) == size_t(ScriptHook::Count),
 						"k_hookNames must match ScriptHook");
 

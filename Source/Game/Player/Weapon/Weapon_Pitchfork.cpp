@@ -9,6 +9,7 @@
 #undef max
 
 #include "Engine/Engine.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 
 #undef MB_RIGHT
 
@@ -360,6 +361,20 @@ void Weapon_Pitchfork::performStrike()
 	// from one edge of the arc to the other, so the middle of a five-ray fan is
 	// dead ahead and the outer pair mark the extremes of the swing.
 	const int rays = m_attack.rays < 1 ? 1 : m_attack.rays;
+
+	// Cloth is not in the world raycast (Phase 4b): the sweep's arc cuts it,
+	// a thrust's prongs punch through like a round.
+	if (rays > 1)
+	{
+		const float half = m_attack.arcDegrees * 0.5f * 3.14159265f / 180.0f;
+		ClothManager::get().slashArc(cameraPos,
+			forward * std::cos(half) - right * std::sin(half),
+			forward * std::cos(half) + right * std::sin(half), m_attack.reach);
+	}
+	else
+	{
+		ClothManager::get().shoot(cameraPos, cameraPos + forward * m_attack.reach, 0.08f);
+	}
 
 	for (int i = 0; i < rays; ++i)
 	{

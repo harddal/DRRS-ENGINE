@@ -93,7 +93,16 @@ DecalManager::~DecalManager()
 
     if (m_boxMesh)
         m_boxMesh->drop();
-    delete m_callback;
+
+    // Reference-counted, not owned: the decal material's GLSL renderer
+    // grab()bed it and drop()s it when the driver is destroyed, which happens
+    // AFTER this (RenderManager drops the device last). A delete here freed it
+    // under that renderer -- see the matching note in ~RenderManager.
+    if (m_callback)
+    {
+        m_callback->drop();
+        m_callback = nullptr;
+    }
 }
 
 void DecalManager::clear()

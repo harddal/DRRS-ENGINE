@@ -9,6 +9,7 @@
 #include <spdlog/spdlog.h>
 
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Renderer/Lightmapper/LightmapBaker.h"
 #include "Engine/Renderer/SplatMap.h"
 #include "Engine/Physics/PhysicsManager.h"
@@ -220,10 +221,22 @@ void PropManager::spawnNode(StaticProp& prop)
         return;
     }
 
+    // Upload once into VBOs. The importers' skinned buffers default to
+    // EHM_NEVER, which makes the GL driver re-send every vertex from system
+    // memory on EVERY draw of EVERY pass — with ~2,600 7-9k-vertex trees that
+    // was most of the frame. Entities get the same hint in RenderSystem.
+    // FoliagePrep edits these vertices later and marks them dirty itself.
+    prop.trimesh->setHardwareMappingHint(EHM_STATIC);
+
     // Leave node ID at -1 (Irrlicht default) — props are selected by node pointer,
     // not by numeric ID, so they never conflict with ECS entity IDs.
     prop.node = smgr->addAnimatedMeshSceneNode(prop.trimesh);
     if (!prop.node) return;
+
+    // Real frustum-plane test. Irrlicht's default EAC_BOX tests against the
+    // frustum's own AABB, which for a long perspective frustum spans most of
+    // the level, so drawAll() drew trees behind the camera.
+    prop.node->setAutomaticCulling(EAC_FRUSTUM_BOX);
 
     // Apply textures
     for (auto i = 0U; i < prop.textures.size(); ++i)
@@ -315,6 +328,12 @@ void PropManager::applyNodeShaders(StaticProp& prop)
             m.BackfaceCulling           = false;
         }
     }
+
+    // Canopy normals + canopy AO on leaf buffers (see FoliagePrep.h). Runs on
+    // the shared mesh at spawn, so rebuildVegetationBatches() — which copies
+    // these vertices — always sees the prepared data.
+    if (prop.trimesh && FoliagePrep::usesFoliageShader(prop.node))
+        FoliagePrep::prepareMesh(prop.trimesh, prop.node);
 }
 
 // ---------------------------------------------------------------------------
@@ -331,9 +350,22 @@ void PropManager::update()
     for (auto& prop : m_props)
     {
         if (!prop.node || prop.cullDistance <= 0.0f) continue;
-        if (m_batchedMode && prop.isVegetation) continue;
+        if (m_batchedMode && prop.inBatch) continue;
         const float dist = (prop.node->getAbsolutePosition() - camPos).getLength();
         prop.node->setVisible(dist <= prop.cullDistance);
+    }
+
+    // Batches sit at the origin with world-space vertices, so the mesh box is
+    // the world box. Cull on the distance to its nearest point.
+    for (auto& batch : m_vegetationBatches)
+    {
+        if (!batch.node || batch.cullDistance <= 0.0f) continue;
+        const aabbox3df& bb = batch.node->getBoundingBox();
+        const vector3df nearest(core::clamp(camPos.X, bb.MinEdge.X, bb.MaxEdge.X),
+                                core::clamp(camPos.Y, bb.MinEdge.Y, bb.MaxEdge.Y),
+                                core::clamp(camPos.Z, bb.MinEdge.Z, bb.MaxEdge.Z));
+        batch.node->setVisible(nearest.getDistanceFromSQ(camPos) <=
+                               batch.cullDistance * batch.cullDistance);
     }
 }
 
@@ -351,10 +383,15 @@ void PropManager::rebuildVegetationBatches()
         }
     m_vegetationBatches.clear();
 
-    std::map<std::string, std::vector<StaticProp*>> groups;
+    // Keyed by (mesh, castShadows): the shadow pass can only skip a whole batch
+    // node, so casting and non-casting props must not share one.
+    std::map<std::pair<std::string, bool>, std::vector<StaticProp*>> groups;
     for (auto& prop : m_props)
+    {
+        prop.inBatch = false;
         if (prop.isVegetation && prop.trimesh && prop.node)
-            groups[prop.mesh].push_back(&prop);
+            groups[{ prop.mesh, prop.castShadows }].push_back(&prop);
+    }
 
     if (groups.empty()) return;
 
@@ -365,9 +402,16 @@ void PropManager::rebuildVegetationBatches()
     // u16 indices cap out at 65535; 60000 gives a small safety margin.
     const u32 MAX_VERTS = 60000u;
 
+    // Merging copies every instance's vertices. A full tree (7-9k verts) fits
+    // only ~8 to a batch, so merging saves few draw calls and costs a copy of
+    // each tree. Heavy meshes stay as individual nodes that share one mesh
+    // and keep their per-prop cullDistance.
+    const u32 MAX_BATCHED_VERTS_PER_PROP = 2048u;
+
     for (auto it = groups.begin(); it != groups.end(); ++it)
     {
-        const std::string& meshPath            = it->first;
+        const std::string& meshPath            = it->first.first;
+        const bool         castShadows         = it->first.second;
         std::vector<StaticProp*>& propList     = it->second;
 
         if (propList.empty()) continue;
@@ -382,7 +426,7 @@ void PropManager::rebuildVegetationBatches()
         u32 vertsPerProp = 0;
         for (u32 b = 0; b < bufCount; ++b)
             vertsPerProp += templateMesh->getMeshBuffer(b)->getVertexCount();
-        if (vertsPerProp == 0) continue;
+        if (vertsPerProp == 0 || vertsPerProp > MAX_BATCHED_VERTS_PER_PROP) continue;
 
         const u32 propsPerBatch = std::max(1u, MAX_VERTS / vertsPerProp);
         const u32 totalProps    = static_cast<u32>(propList.size());
@@ -500,11 +544,24 @@ void PropManager::rebuildVegetationBatches()
             }
 
             mergedMesh->recalculateBoundingBox();
+            // Never edited after the merge, so upload it once.
+            mergedMesh->setHardwareMappingHint(EHM_STATIC);
 
             IMeshSceneNode* batchNode = smgr->addMeshSceneNode(mergedMesh);
             mergedMesh->drop();
+            if (batchNode)
+                batchNode->setAutomaticCulling(EAC_FRUSTUM_BOX);   // see spawnNode
 
             if (!batchNode) continue;
+
+            float batchCull = 0.0f;
+            bool  neverCulled = false;
+            for (u32 pi = start; pi < end; ++pi)
+            {
+                propList[pi]->inBatch = true;
+                neverCulled = neverCulled || propList[pi]->cullDistance <= 0.0f;
+                batchCull   = std::max(batchCull, propList[pi]->cullDistance);
+            }
 
             batchNode->setMaterialFlag(EMF_ANTI_ALIASING,     true);
             batchNode->setMaterialFlag(EMF_GOURAUD_SHADING,   false);
@@ -546,13 +603,25 @@ void PropManager::rebuildVegetationBatches()
             }
 
             VegetationBatch batch;
-            batch.meshPath = meshPath;
-            batch.node     = batchNode;
+            batch.meshPath    = meshPath;
+            batch.node        = batchNode;
+            batch.castShadows = castShadows;
+            batch.cullDistance = neverCulled ? 0.0f : batchCull;
             m_vegetationBatches.push_back(std::move(batch));
         }
     }
 
     spdlog::info("PropManager: built {} vegetation batch node(s)", m_vegetationBatches.size());
+}
+
+void PropManager::collectNonShadowCasters(std::unordered_set<irr::scene::ISceneNode*>& out) const
+{
+    for (const auto& prop : m_props)
+        if (!prop.castShadows && prop.node)
+            out.insert(prop.node);
+    for (const auto& batch : m_vegetationBatches)
+        if (!batch.castShadows && batch.node)
+            out.insert(batch.node);
 }
 
 void PropManager::setVegetationBatched(bool batched)
@@ -563,7 +632,7 @@ void PropManager::setVegetationBatched(bool batched)
     {
         rebuildVegetationBatches();
         for (auto& prop : m_props)
-            if (prop.isVegetation && prop.node)
+            if (prop.inBatch && prop.node)
                 prop.node->setVisible(false);
     }
     else
@@ -573,8 +642,11 @@ void PropManager::setVegetationBatched(bool batched)
         m_vegetationBatches.clear();
 
         for (auto& prop : m_props)
+        {
+            prop.inBatch = false;
             if (prop.isVegetation && prop.node)
                 prop.node->setVisible(true);
+        }
     }
 }
 

@@ -1,0 +1,904 @@
+<?xml version="1.0" encoding="utf-8"?>
+<cereal>
+	<ParticleSystem>
+		<updateRate>1</updateRate>
+		<groups size="dynamic">
+			<value0>
+				<name>halo</name>
+				<capacity>6</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>0</friction>
+				<model>
+					<lifetimeMin>0.11999999731779099</lifetimeMin>
+					<lifetimeMax>0.11999999731779099</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+						<value5>ANGLE</value5>
+					</enabledFlags>
+					<mutableFlags size="dynamic"/>
+					<randomFlags size="dynamic">
+						<value0>ALPHA</value0>
+						<value1>SIZE</value1>
+						<value2>ANGLE</value2>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.34999999403953552</value0>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.55000001192092896</value0>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>0.079999998211860657</value0>
+								<value1>0.15999999642372131</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.89999997615814209</value0>
+								<value1>1.1499999761581421</value1>
+							</values>
+						</value4>
+						<value5>
+							<name>ANGLE</name>
+							<values size="dynamic">
+								<value0>0</value0>
+								<value1>6.2831897735595703</value1>
+							</values>
+						</value5>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/jro_512/JRO_Parasitic22.png</texturePath>
+					<blending>add</blending>
+					<orientation>camera_plane</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>1</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>static</type>
+						<zone>
+							<type>point</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>true</fullZone>
+						<tank>-1</tank>
+						<flow>40</flow>
+						<forceMin>0</forceMin>
+						<forceMax>0</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>false</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value0>
+			<value1>
+				<name>plasma</name>
+				<capacity>8</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>0</friction>
+				<model>
+					<lifetimeMin>0.10000000149011612</lifetimeMin>
+					<lifetimeMax>0.15999999642372131</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+						<value5>ANGLE</value5>
+						<value6>ROTATION_SPEED</value6>
+					</enabledFlags>
+					<mutableFlags size="dynamic">
+						<value0>ALPHA</value0>
+					</mutableFlags>
+					<randomFlags size="dynamic">
+						<value0>SIZE</value0>
+						<value1>ANGLE</value1>
+						<value2>ROTATION_SPEED</value2>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.30000001192092896</value0>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.5</value0>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>0.55000001192092896</value0>
+								<value1>0</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.55000001192092896</value0>
+								<value1>0.80000001192092896</value1>
+							</values>
+						</value4>
+						<value5>
+							<name>ANGLE</name>
+							<values size="dynamic">
+								<value0>0</value0>
+								<value1>6.2831897735595703</value1>
+							</values>
+						</value5>
+						<value6>
+							<name>ROTATION_SPEED</name>
+							<values size="dynamic">
+								<value0>-8</value0>
+								<value1>8</value1>
+							</values>
+						</value6>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/jro_512/JRO_Parasitic28.png</texturePath>
+					<blending>add</blending>
+					<orientation>camera_plane</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>1</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>static</type>
+						<zone>
+							<type>point</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>true</fullZone>
+						<tank>-1</tank>
+						<flow>40</flow>
+						<forceMin>0</forceMin>
+						<forceMax>0</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>true</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value1>
+			<value2>
+				<name>crackle_a</name>
+				<capacity>4</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>0</friction>
+				<model>
+					<lifetimeMin>0.05000000074505806</lifetimeMin>
+					<lifetimeMax>0.090000003576278687</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+						<value5>ANGLE</value5>
+					</enabledFlags>
+					<mutableFlags size="dynamic"/>
+					<randomFlags size="dynamic">
+						<value0>ALPHA</value0>
+						<value1>SIZE</value1>
+						<value2>ANGLE</value2>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.60000002384185791</value0>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.80000001192092896</value0>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>0.69999998807907104</value0>
+								<value1>1</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.80000001192092896</value0>
+								<value1>1.2000000476837158</value1>
+							</values>
+						</value4>
+						<value5>
+							<name>ANGLE</name>
+							<values size="dynamic">
+								<value0>0</value0>
+								<value1>6.2831897735595703</value1>
+							</values>
+						</value5>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/spark_01.png</texturePath>
+					<blending>add</blending>
+					<orientation>camera_plane</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>1</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>static</type>
+						<zone>
+							<type>point</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>true</fullZone>
+						<tank>-1</tank>
+						<flow>22</flow>
+						<forceMin>0</forceMin>
+						<forceMax>0</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>false</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value2>
+			<value3>
+				<name>crackle_b</name>
+				<capacity>4</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>0</friction>
+				<model>
+					<lifetimeMin>0.05000000074505806</lifetimeMin>
+					<lifetimeMax>0.090000003576278687</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+						<value5>ANGLE</value5>
+					</enabledFlags>
+					<mutableFlags size="dynamic"/>
+					<randomFlags size="dynamic">
+						<value0>ALPHA</value0>
+						<value1>SIZE</value1>
+						<value2>ANGLE</value2>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.60000002384185791</value0>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.80000001192092896</value0>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>0.69999998807907104</value0>
+								<value1>1</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.80000001192092896</value0>
+								<value1>1.2000000476837158</value1>
+							</values>
+						</value4>
+						<value5>
+							<name>ANGLE</name>
+							<values size="dynamic">
+								<value0>0</value0>
+								<value1>6.2831897735595703</value1>
+							</values>
+						</value5>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/spark_03.png</texturePath>
+					<blending>add</blending>
+					<orientation>camera_plane</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>1</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>static</type>
+						<zone>
+							<type>point</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>true</fullZone>
+						<tank>-1</tank>
+						<flow>22</flow>
+						<forceMin>0</forceMin>
+						<forceMax>0</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>false</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value3>
+			<value4>
+				<name>arcs</name>
+				<capacity>10</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>0</friction>
+				<model>
+					<lifetimeMin>0.05000000074505806</lifetimeMin>
+					<lifetimeMax>0.079999998211860657</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+					</enabledFlags>
+					<mutableFlags size="dynamic"/>
+					<randomFlags size="dynamic">
+						<value0>ALPHA</value0>
+						<value1>SIZE</value1>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.64999997615814209</value0>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.85000002384185791</value0>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>0.69999998807907104</value0>
+								<value1>1</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.69999998807907104</value0>
+								<value1>1.2000000476837158</value1>
+							</values>
+						</value4>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/trace_03.png</texturePath>
+					<blending>add</blending>
+					<orientation>direction_aligned</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>0.60000002384185791</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>normal</type>
+						<zone>
+							<type>sphere</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0.30000001192092896</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>false</fullZone>
+						<tank>-1</tank>
+						<flow>60</flow>
+						<forceMin>0.20000000298023224</forceMin>
+						<forceMax>0.40000000596046448</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>false</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value4>
+			<value5>
+				<name>core</name>
+				<capacity>6</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>0</friction>
+				<model>
+					<lifetimeMin>0.039999999105930328</lifetimeMin>
+					<lifetimeMax>0.070000000298023224</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+						<value5>ANGLE</value5>
+					</enabledFlags>
+					<mutableFlags size="dynamic"/>
+					<randomFlags size="dynamic">
+						<value0>ALPHA</value0>
+						<value1>SIZE</value1>
+						<value2>ANGLE</value2>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.85000002384185791</value0>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.93000000715255737</value0>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>0.5</value0>
+								<value1>0.89999997615814209</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.20000000298023224</value0>
+								<value1>0.31999999284744263</value1>
+							</values>
+						</value4>
+						<value5>
+							<name>ANGLE</name>
+							<values size="dynamic">
+								<value0>0</value0>
+								<value1>6.2831897735595703</value1>
+							</values>
+						</value5>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/jro_512/JRO_JP.Ornament19_3_out.png</texturePath>
+					<blending>add</blending>
+					<orientation>camera_plane</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>1</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>static</type>
+						<zone>
+							<type>point</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>true</fullZone>
+						<tank>-1</tank>
+						<flow>70</flow>
+						<forceMin>0</forceMin>
+						<forceMax>0</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>false</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value5>
+			<value6>
+				<name>sparks</name>
+				<capacity>16</capacity>
+				<gravityX>0</gravityX>
+				<gravityY>0</gravityY>
+				<gravityZ>0</gravityZ>
+				<friction>2</friction>
+				<model>
+					<lifetimeMin>0.20000000298023224</lifetimeMin>
+					<lifetimeMax>0.40000000596046448</lifetimeMax>
+					<enabledFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+						<value4>SIZE</value4>
+					</enabledFlags>
+					<mutableFlags size="dynamic">
+						<value0>RED</value0>
+						<value1>GREEN</value1>
+						<value2>BLUE</value2>
+						<value3>ALPHA</value3>
+					</mutableFlags>
+					<randomFlags size="dynamic">
+						<value0>SIZE</value0>
+					</randomFlags>
+					<interpolatedFlags size="dynamic"/>
+					<params size="dynamic">
+						<value0>
+							<name>RED</name>
+							<values size="dynamic">
+								<value0>0.80000001192092896</value0>
+								<value1>0.30000001192092896</value1>
+							</values>
+						</value0>
+						<value1>
+							<name>GREEN</name>
+							<values size="dynamic">
+								<value0>0.89999997615814209</value0>
+								<value1>0.5</value1>
+							</values>
+						</value1>
+						<value2>
+							<name>BLUE</name>
+							<values size="dynamic">
+								<value0>1</value0>
+								<value1>1</value1>
+							</values>
+						</value2>
+						<value3>
+							<name>ALPHA</name>
+							<values size="dynamic">
+								<value0>1</value0>
+								<value1>0</value1>
+							</values>
+						</value3>
+						<value4>
+							<name>SIZE</name>
+							<values size="dynamic">
+								<value0>0.15000000596046448</value0>
+								<value1>0.30000001192092896</value1>
+							</values>
+						</value4>
+					</params>
+					<interpolators size="dynamic"/>
+				</model>
+				<renderer>
+					<texturePath>content/texture/particle/trace_03.png</texturePath>
+					<blending>add</blending>
+					<orientation>direction_aligned</orientation>
+					<atlasW>1</atlasW>
+					<atlasH>1</atlasH>
+					<scaleX>0.25</scaleX>
+					<scaleY>1</scaleY>
+					<depthWrite>false</depthWrite>
+					<alphaTest>false</alphaTest>
+					<alphaTestThreshold>0</alphaTestThreshold>
+					<lookX>0</lookX>
+					<lookY>0</lookY>
+					<lookZ>-1</lookZ>
+					<upX>0</upX>
+					<upY>1</upY>
+					<upZ>0</upZ>
+					<softParticles>true</softParticles>
+				</renderer>
+				<emitters size="dynamic">
+					<value0>
+						<type>random</type>
+						<zone>
+							<type>sphere</type>
+							<cx>0</cx>
+							<cy>0</cy>
+							<cz>0</cz>
+							<radius>0.10000000149011612</radius>
+							<hx>0</hx>
+							<hy>0</hy>
+							<hz>0</hz>
+						</zone>
+						<fullZone>true</fullZone>
+						<tank>-1</tank>
+						<flow>30</flow>
+						<forceMin>1</forceMin>
+						<forceMax>3</forceMax>
+						<dirX>0</dirX>
+						<dirY>1</dirY>
+						<dirZ>0</dirZ>
+						<angleMin>0</angleMin>
+						<angleMax>0</angleMax>
+						<startFraction>1</startFraction>
+					</value0>
+				</emitters>
+				<useRotator>false</useRotator>
+				<vortex>
+					<enabled>false</enabled>
+					<x>0</x>
+					<y>0</y>
+					<z>0</z>
+					<dirX>0</dirX>
+					<dirY>1</dirY>
+					<dirZ>0</dirZ>
+					<rotation>0</rotation>
+					<attraction>0</attraction>
+					<eyeRadius>0</eyeRadius>
+					<killInEye>false</killInEye>
+				</vortex>
+			</value6>
+		</groups>
+	</ParticleSystem>
+</cereal>
+

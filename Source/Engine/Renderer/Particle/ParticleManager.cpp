@@ -226,6 +226,8 @@ void ParticleManager::setSoftParticleShader(bool enabled)
             auto* renderer = dynamic_cast<SPK::IRR::IRRRenderer*>(group->getRenderer());
             if (!renderer) continue;
             auto& mat = renderer->getMaterialRW();
+            if (mat.MaterialTypeParam2 == ParticleSystemLoader::kHardEdgeMark)
+                continue; // .psys opted this group out (ground decals)
             if (enabled && mat.MaterialType == irr::video::EMT_ONETEXTURE_BLEND)
                 mat.MaterialType = softType;
             else if (!enabled && mat.MaterialType == softType)
@@ -291,6 +293,7 @@ void ParticleManager::update(float dt)
                 {
                     irrFresh->setVisible(true);
                     irrFresh->setPosition(pos);
+                    irrFresh->setRotation(inst.rotation);
                     irrFresh->updateAbsolutePosition();
                 }
                 else
@@ -298,6 +301,13 @@ void ParticleManager::update(float dt)
                     fresh->setTransformPosition(Vector3D(pos.X, pos.Y, pos.Z));
                     fresh->updateTransform();
                 }
+
+                // The copy came from the untouched template: put this
+                // instance's overrides back on it.
+                if (inst.hasDirection)
+                    directSystem(fresh, inst.direction);
+                if (inst.appliedScale != 1.0f)
+                    scaleSystem(fresh, inst.appliedScale);
 
                 inst.system = fresh;
                 ++it;
@@ -332,13 +342,8 @@ void ParticleManager::clear()
     m_effects.clear();
 }
 
-void ParticleManager::setEmitterDirection(uint32_t handle, const irr::core::vector3df& dir)
+void ParticleManager::directSystem(SPK::System* sys, const irr::core::vector3df& dir)
 {
-    if (handle == 0) return;
-    auto it = m_instances.find(handle);
-    if (it == m_instances.end()) return;
-
-    SPK::System* sys = it->second.system;
     if (!sys) return;
 
     SPK::Vector3D spkDir(dir.X, dir.Y, dir.Z);
@@ -359,37 +364,20 @@ void ParticleManager::setEmitterDirection(uint32_t handle, const irr::core::vect
     }
 }
 
-void ParticleManager::setScale(uint32_t handle, float scale)
+void ParticleManager::setEmitterDirection(uint32_t handle, const irr::core::vector3df& dir)
 {
     if (handle == 0) return;
     auto it = m_instances.find(handle);
-    if (it == m_instances.end()) return;
+    if (it == m_instances.end() || !it->second.system) return;
 
-    SPK::System* sys = it->second.system;
+    it->second.hasDirection = true;
+    it->second.direction    = dir;
+    directSystem(it->second.system, dir);
+}
+
+void ParticleManager::scaleSystem(SPK::System* sys, float delta)
+{
     if (!sys) return;
-
-    if (scale <= 0.0f) return;
-
-    // The renderer, zones and emitters below are SHARED with the base template
-    // and every other live clone (SPARK's Group copy ctor copies the pointers).
-    // So the only safe contract is an absolute scale relative to the authored
-    // .psys — convert the request into the delta needed to get there from
-    // whatever is currently baked in, or repeated spawns compound the multiply
-    // and the effect shrinks to nothing.
-    auto effIt = m_effects.find(it->second.effectName);
-    if (effIt == m_effects.end()) return;
-
-    float& applied = effIt->second.appliedScale;
-    if (applied <= 0.0f) applied = 1.0f;
-
-    const float delta = scale / applied;
-
-    // Already there — nothing to do. Also stops float drift from thousands of
-    // no-op calls on a rapid-fire weapon.
-    if (delta > 0.9999f && delta < 1.0001f)
-        return;
-
-    applied = scale;
 
     for (size_t g = 0; g < sys->getNbGroups(); ++g)
     {
@@ -421,6 +409,68 @@ void ParticleManager::setScale(uint32_t handle, float scale)
 
             emitter->setForce(emitter->getForceMin() * delta, emitter->getForceMax() * delta);
         }
+    }
+}
+
+void ParticleManager::setScale(uint32_t handle, float scale)
+{
+    if (handle == 0 || scale <= 0.0f) return;
+    auto it = m_instances.find(handle);
+    if (it == m_instances.end() || !it->second.system) return;
+
+    // Everything scaleSystem() touches belongs to this instance alone: the
+    // renderer is non-shared (copied per SPK_Copy) and emitters/zones are
+    // deep-cloned. The clone starts at the authored values, so track what has
+    // been applied to it and multiply by the difference.
+    float& applied = it->second.appliedScale;
+    if (applied <= 0.0f) applied = 1.0f;
+
+    const float delta = scale / applied;
+
+    // Already there -- nothing to do. Also stops float drift from thousands of
+    // no-op calls on a rapid-fire weapon.
+    if (delta > 0.9999f && delta < 1.0001f)
+        return;
+
+    applied = scale;
+    scaleSystem(it->second.system, delta);
+}
+
+void ParticleManager::setRotation(uint32_t handle, const irr::core::vector3df& eulerDeg)
+{
+    if (handle == 0) return;
+    auto it = m_instances.find(handle);
+    if (it == m_instances.end() || !it->second.system) return;
+
+    auto& inst = it->second;
+    inst.rotation = eulerDeg;
+
+    if (IRRSystem* irrSystem = dynamic_cast<IRRSystem*>(inst.system))
+    {
+        irrSystem->setRotation(eulerDeg);
+        irrSystem->updateAbsolutePosition();
+    }
+}
+
+void ParticleManager::stopEmitting(uint32_t handle)
+{
+    if (handle == 0) return;
+    auto it = m_instances.find(handle);
+    if (it == m_instances.end() || !it->second.system) return;
+
+    auto& inst = it->second;
+    inst.loop       = false; // let update() reap it instead of re-copying
+    inst.persistent = false;
+
+    // Emitters are deep-cloned per instance, so emptying these tanks touches
+    // nothing but this instance. An emitter with an empty tank counts as
+    // asleep; once the last live particle dies System::update() returns false.
+    for (auto* group : inst.system->getGroups())
+    {
+        if (!group) continue;
+        for (size_t e = 0; e < group->getNbEmitters(); ++e)
+            if (SPK::Emitter* emitter = group->getEmitter(e))
+                emitter->setTank(0);
     }
 }
 

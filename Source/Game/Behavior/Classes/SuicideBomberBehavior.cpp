@@ -1,12 +1,15 @@
 #include "Game/Behavior/Classes/SuicideBomberBehavior.h"
+#include "Game/Behavior/HeldProp.h"
 
 #include "Engine/Engine.h"
 #include "Engine/Navigation/NavigationManager.h"
 #include "Engine/Physics/PhysicsManager.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 #include "Engine/Renderer/DecalManager.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/Resource/FilePaths.h"
+#include "Engine/Resource/MaterialBuilder.h"
 #include "Engine/Sound/SoundManager.h"
 #include "Engine/World/WorldManager.h"
 #include "Engine/World/Components/DescriptorComponent.h"
@@ -64,6 +67,8 @@ void SuicideBomberBehavior::init(anax::Entity& entity)
     SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/effect/explosion1.wav", true);
     SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/effect/explosion2.wav", true);
     ParticleManager::Get()->precache("explosion", _asset_psys("explosion"));
+    if (!m_fuseEffect.empty())
+        ParticleManager::Get()->precache(m_fuseEffect, _asset_psys(m_fuseEffect));
 
     m_state     = State::IDLE;
     m_isDead    = false;
@@ -71,6 +76,179 @@ void SuicideBomberBehavior::init(anax::Entity& entity)
 
     if (!entity.hasComponent<MeshComponent>()) return;
     playAnim(entity.getComponent<MeshComponent>(), "Idle");
+
+    // Built here as well as lazily from persist(), so a cultist placed in the
+    // editor -- where behaviours never tick -- is visibly holding the stick.
+    // A no-op if RenderSystem has not made the mesh node yet.
+    ensureDynamite(entity);
+}
+
+void SuicideBomberBehavior::destroy(anax::Entity& entity)
+{
+    // Killed without going off, but persist() never saw it (a non-explosive
+    // gib removes the entity at the end of the frame that killed it): the
+    // stick falls out of the mess instead of vanishing with the body.
+    if (!m_dynamiteDropped && m_dynamite && HeldProp::carrierDied(entity))
+        dropDynamite(entity);
+
+    stopFuse(true);
+
+    if (m_dynamiteDropped)
+    {
+        // Dropped: the scene owns the stick now. Only our reference goes.
+        if (m_dynamite)
+        {
+            m_dynamite->drop();
+            m_dynamite = nullptr;
+        }
+    }
+    else
+    {
+        releaseDynamite();
+    }
+
+    // Crowd agent + squad slot. Not optional -- see CharacterBehavior.h.
+    CharacterBehavior::destroy(entity);
+}
+
+// ---------------------------------------------------------------------------
+// The dynamite
+// ---------------------------------------------------------------------------
+
+void SuicideBomberBehavior::ensureDynamite(anax::Entity& entity)
+{
+    if (m_dynamiteDropped || m_dynamiteFailed) return;
+    if (!entity.hasComponent<MeshComponent>()) return;
+
+    MeshComponent& mc = entity.getComponent<MeshComponent>();
+    if (!mc.node) return;
+
+    // Healthy. Compared through the PARENT: if the body node was replaced
+    // (mesh swap, scene teardown) our reference kept the stick alive and the
+    // dying parent unlinked it, so its parent is null.
+    if (m_dynamite && m_dynamite->getParent() == mc.node) return;
+
+    releaseDynamite();
+
+    m_dynamite = HeldProp::createPropNode(m_dynamiteMesh, mc.node, "SuicideBomberBehavior");
+    if (!m_dynamite)
+    {
+        m_dynamiteFailed = true;
+        return;
+    }
+    m_dynamite->setScale(vector3df(m_dynamiteScale));
+
+    HeldProp::OneHandAnimator::Params p;
+    p.joint    = m_handJoint;
+    p.handGrip = m_handGrip;
+    p.handAxis = m_handAxis;
+    p.handRef  = m_handRef;
+    p.propGrip = m_dynamiteGrip;
+    p.propAxis = m_dynamiteAxis;
+    p.propRef  = m_dynamiteRef;
+
+    HeldProp::OneHandAnimator* anim = new HeldProp::OneHandAnimator(p);
+    m_dynamite->addAnimator(anim);
+    anim->drop();
+
+    // Place it once now, so the first frame -- and the editor -- is not a
+    // stick at his feet. Harmless if the mesh is not posed yet.
+    anim->animateNode(m_dynamite, 0);
+    m_dynamiteFrames = 0;
+}
+
+void SuicideBomberBehavior::releaseDynamite()
+{
+    if (!m_dynamite) return;
+    m_dynamite->removeAnimators();
+    m_dynamite->remove();   // no-op if a dying parent already unlinked it
+    m_dynamite->drop();
+    m_dynamite = nullptr;
+}
+
+// Out of his hand, the fuse snuffed: a dead man's dud. Called on the frame he
+// dies, before handleDeath() makes the body limp, while the stick is still
+// where the hand was. From here on the SCENE owns it (HeldProp::addDropBody).
+void SuicideBomberBehavior::dropDynamite(anax::Entity& entity)
+{
+    if (m_dynamiteDropped || !m_dynamite) return;
+    m_dynamiteDropped = true;
+
+    stopFuse(false);
+    HeldProp::detachToRoot(m_dynamite);
+
+    if (!m_dropDynamite)
+    {
+        m_dynamite->remove();
+        return;
+    }
+
+    const float headingRad = deg2rad(m_heading);
+    const DamageReceiverComponent* drc = entity.hasComponent<DamageReceiverComponent>()
+        ? &entity.getComponent<DamageReceiverComponent>() : nullptr;
+
+    HeldProp::DropParams dp;
+    dp.mass            = 0.25f;                              // kg; one stick
+    dp.material        = static_cast<uint16_t>(MAT_WOOD);    // closest to card and paper
+    dp.velocity        = HeldProp::tossVelocity(
+        vector3df(sinf(headingRad), 0.0f, cosf(headingRad)) * m_currentSpeed, drc);
+    dp.angularVelocity = HeldProp::tossSpin(6.0f);
+    HeldProp::addDropBody(m_dynamite, dp);
+}
+
+// The looping effect on the fuse tip, following the hand.
+void SuicideBomberBehavior::updateFuse()
+{
+    if (!m_dynamite || m_dynamiteDropped || m_fuseFailed || m_fuseEffect.empty()) return;
+
+    ParticleManager* pm = ParticleManager::Get();
+    if (!pm) return;
+
+    // The stick's absolute transform is only right once it has been drawn:
+    // until then the effect would start at the world origin.
+    if (m_dynamiteFrames < 2)
+    {
+        ++m_dynamiteFrames;
+        return;
+    }
+
+    // The transform it was last DRAWN with: the hand animator runs inside
+    // drawAll(), after behaviours, so the tip trails the hand by one frame.
+    vector3df tip = m_fusePoint;
+    m_dynamite->getAbsoluteTransformation().transformVect(tip);
+
+    // clear() on every editor<->game switch kills every handle.
+    if (m_fuseFx && !pm->isAlive(m_fuseFx))
+        m_fuseFx = 0;
+
+    if (!m_fuseFx)
+    {
+        // loop = true: the burst is re-armed each time it burns out.
+        m_fuseFx = pm->spawn(m_fuseEffect, SPK::IRR::irr2spk(tip), true);
+        if (!m_fuseFx)
+        {
+            spdlog::warn("SuicideBomberBehavior: fuse effect '{}' would not spawn", m_fuseEffect);
+            m_fuseFailed = true;
+            return;
+        }
+        pm->setScale(m_fuseFx, m_fuseEffectScale);
+    }
+    else
+    {
+        pm->setPosition(m_fuseFx, tip);
+    }
+}
+
+void SuicideBomberBehavior::stopFuse(bool immediate)
+{
+    if (!m_fuseFx) return;
+    if (ParticleManager* pm = ParticleManager::Get())
+    {
+        // Graceful: the sparks already in the air finish their lives.
+        if (immediate) pm->destroy(m_fuseFx);
+        else           pm->stopEmitting(m_fuseFx);
+    }
+    m_fuseFx = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -276,6 +454,11 @@ void SuicideBomberBehavior::detonate(anax::Entity& entity)
     m_state     = State::DEAD;
     resetMovement();
 
+    // The stick goes up with him.
+    m_dynamiteDropped = true;
+    stopFuse(true);
+    releaseDynamite();
+
     // Chest height, not the feet — the blast should read as coming from the
     // charge he is carrying.
     const vector3df epicentre =
@@ -288,6 +471,7 @@ void SuicideBomberBehavior::detonate(anax::Entity& entity)
     // --- Theatre -------------------------------------------------------------
     SoundManager::Get()->sound()->playRandomized3D("content/sound/effect/explosion", epicentre, 0.06f);
     ParticleManager::Get()->spawn("explosion", SPK::IRR::irr2spk(epicentre));
+    ClothManager::get().explode(epicentre, m_blastRadius);
 
     {
         RaycastResultData ground = RenderManager::Get()->raycastWorldPosition(
@@ -380,6 +564,13 @@ void SuicideBomberBehavior::persist(anax::Entity& entity, float dt)
 {
     if (m_detonated) return;
 
+    // Alive and armed: keep the stick in his hand and the fuse burning.
+    if (!m_isDead)
+    {
+        ensureDynamite(entity);
+        updateFuse();
+    }
+
     if (!entity.hasComponent<DamageReceiverComponent>()) return;
     auto& drc = entity.getComponent<DamageReceiverComponent>();
 
@@ -402,6 +593,11 @@ void SuicideBomberBehavior::persist(anax::Entity& entity, float dt)
         detonate(entity);
         return;
     }
+
+    // Killed before he got there: the stick falls out of his hand, fuse out,
+    // before handleDeath() makes the body limp.
+    if (drc.health <= 0)
+        dropDynamite(entity);
 
     if (handleDeath(entity, (rand() % 2) ? "Die1" : "Die2"))
         m_state = State::DEAD;

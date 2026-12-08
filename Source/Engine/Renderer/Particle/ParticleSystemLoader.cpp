@@ -146,6 +146,8 @@ static Emitter* buildEmitter(const ParticleEmitterDef& def)
     emitter->setZone(zone, def.fullZone);
     emitter->setFlow(def.flow);
     emitter->setTank(def.tank);
+    if (def.startFraction >= 0.0f)
+        emitter->setFraction(def.startFraction);
 
     if (def.forceMin != 0.0f || def.forceMax != 0.0f)
         emitter->setForce(def.forceMin, def.forceMax);
@@ -159,7 +161,11 @@ static IRRQuadRenderer* buildRenderer(const ParticleRendererDef& def,
 {
     IRRQuadRenderer* renderer = IRRQuadRenderer::create(device);
     renderer->setTexturingMode(TEXTURE_2D);
-    renderer->setShared(true);
+    // NOT shared: SPK_Copy then clones the renderer into every spawned instance,
+    // which is what makes ParticleManager::setScale()/setDepthTest() per
+    // instance. The vertex buffers live on the Group (already per instance), so
+    // the clone costs one renderer object -- material, scale, hints.
+    renderer->setShared(false);
 
     if (!def.texturePath.empty())
         renderer->setTexture(driver->getTexture(def.texturePath.c_str()));
@@ -173,7 +179,9 @@ static IRRQuadRenderer* buildRenderer(const ParticleRendererDef& def,
     // setBlending() just configured — so the packed blend factors it left in
     // MaterialTypeParam keep driving the blend; only the shading changes.
     // "none" blending keeps fixed-function (opaque particles are rare/odd).
-    if (def.blending != "none" && RenderManager::Get()->softParticleShaderEnabled())
+    if (!def.softParticles)
+        renderer->getMaterialRW().MaterialTypeParam2 = ParticleSystemLoader::kHardEdgeMark;
+    else if (def.blending != "none" && RenderManager::Get()->softParticleShaderEnabled())
     {
         auto soft = ShaderMaterialManager::get("soft_particle");
         if (soft != irr::video::EMT_SOLID)
@@ -228,6 +236,20 @@ static Group* buildGroup(const ParticleGroupDef& def,
 
     if (def.useRotator)
         group->addModifier(Rotator::create());
+
+    if (def.vortex.enabled)
+    {
+        const ParticleVortexDef& v = def.vortex;
+        Vortex* vortex = Vortex::create(Vector3D(v.x, v.y, v.z),
+                                        Vector3D(v.dirX, v.dirY, v.dirZ));
+        vortex->setRotationSpeed(v.rotation, true);     // rad/s at every radius
+        vortex->setAttractionSpeed(v.attraction, false); // units/s
+        vortex->setEyeRadius(v.eyeRadius);
+        vortex->enableParticleKilling(v.killInEye);
+        // Follow the system's transform: the axis rides along with setPosition().
+        vortex->setLocalToSystem(true);
+        group->addModifier(vortex);
+    }
 
     return group;
 }

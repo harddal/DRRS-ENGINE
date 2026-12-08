@@ -9,15 +9,17 @@
 #include <mutex>
 #include <numeric>
 #include <thread>
+#include <unordered_map>
 #include <spdlog/spdlog.h>
 
-// bakeScene() needs world access
+// bakeSceneAsync() needs world access
 #include "Engine/World/WorldManager.h"
 #include "Engine/World/Components/MeshComponent.h"
 #include "Engine/World/Components/LightComponent.h"
 #include "Engine/World/Components/TransformComponent.h"
 #include "Engine/World/Components/DescriptorComponent.h"
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Prop/PropManager.h"
 #include "Engine/Brush/BrushManager.h"
 
@@ -648,11 +650,14 @@ static vector3df getVertexWorldPos(IMeshBuffer* buf, u32 vi, const matrix4& worl
 
 // Möller–Trumbore ray-triangle intersection.
 // Returns true if the ray from `orig` along unit `dir` hits `tri` at distance (0, maxDist).
+// On a hit, outU / outV are the barycentric weights of pointB / pointC.
 static bool rayHitsTriangle(
     const vector3df&  orig,
     const vector3df&  dir,
     float             maxDist,
-    const triangle3df& tri)
+    const triangle3df& tri,
+    float&            outU,
+    float&            outV)
 {
     const vector3df edge1 = tri.pointB - tri.pointA;
     const vector3df edge2 = tri.pointC - tri.pointA;
@@ -671,6 +676,8 @@ static bool rayHitsTriangle(
     if (v < 0.0f || u + v > 1.0f) return false;
 
     const float t = f * edge2.dotProduct(q);
+    outU = u;
+    outV = v;
     return t > 1e-4f && t < maxDist;
 }
 
@@ -691,7 +698,7 @@ struct BvhNode
 struct BvhAccel
 {
     std::vector<BvhNode> nodes;
-    std::vector<int>     triIdx; // reordered indices into sceneTriangles
+    std::vector<int>     triIdx; // reordered indices into Occluders::tris
 };
 
 static int buildBvhNode(
@@ -792,14 +799,143 @@ static bool rayHitsAABB(
     return tmin <= tmax;
 }
 
-// BVH traversal — returns true if any triangle occludes the path orig→light.
-static bool rayHitsScene(
-    const vector3df&                orig,
-    const vector3df&                dir,
-    float                           maxDist,
-    const BvhAccel&                 accel,
-    const std::vector<triangle3df>& tris)
+// ---------------------------------------------------------------------------
+// Occluders — everything that blocks light, with alpha cut-outs
+// ---------------------------------------------------------------------------
+
+// A cut-out texture's alpha, copied to the CPU on the main thread so worker
+// threads can test shadow-ray hits against it (leaf cards, grass).
+struct AlphaMask
 {
+    uint32_t             width  = 0;
+    uint32_t             height = 0;
+    uint8_t              cutoff = 128;  // texels below this let light through
+    std::vector<uint8_t> alpha;         // row 0 = top (Irrlicht UV v = 0)
+};
+
+// Per-triangle alpha lookup, parallel to Occluders::tris.
+struct TriAlpha
+{
+    int       mask = -1;                // index into Occluders::masks; -1 = opaque
+    vector2df uvA, uvB, uvC;            // diffuse UVs, only set when mask >= 0
+};
+
+struct LightmapBaker::Occluders
+{
+    std::vector<triangle3df> tris;
+    std::vector<TriAlpha>    triAlpha;  // same size as tris
+    std::vector<AlphaMask>   masks;
+    BvhAccel                 bvh;       // build with buildBvh(tris) once collection is done
+
+    // Collection-time cache (main thread): mask index per texture, -1 = opaque.
+    std::unordered_map<const ITexture*, int> maskByTexture;
+};
+
+// True when the hit point (barycentrics u, v) lands on an opaque texel.
+static bool alphaBlocks(const AlphaMask& m, const TriAlpha& ta, float u, float v)
+{
+    const float w = 1.0f - u - v;
+    float x = ta.uvA.X * w + ta.uvB.X * u + ta.uvC.X * v;
+    float y = ta.uvA.Y * w + ta.uvB.Y * u + ta.uvC.Y * v;
+    x -= std::floor(x);   // repeat wrap, like the material samplers
+    y -= std::floor(y);
+    const uint32_t px = std::min(static_cast<uint32_t>(x * static_cast<float>(m.width)),  m.width  - 1);
+    const uint32_t py = std::min(static_cast<uint32_t>(y * static_cast<float>(m.height)), m.height - 1);
+    return m.alpha[static_cast<size_t>(py) * m.width + px] >= m.cutoff;
+}
+
+// Mask index for a material, or -1 when it is opaque. Only materials that
+// render as cut-outs (ShaderMaterialManager::cutoutRef > 0) get one, and only
+// when their texture really has texels below the cut-off: bark on the foliage
+// shader is RGB and costs nothing. Main thread only (reads texture memory).
+static int alphaMaskFor(LightmapBaker::Occluders& occ, const SMaterial& material)
+{
+    const float ref = ShaderMaterialManager::cutoutRef(material);
+    ITexture*   tex = material.getTexture(0);
+    if (ref <= 0.0f || !tex)
+        return -1;
+
+    auto cached = occ.maskByTexture.find(tex);
+    if (cached != occ.maskByTexture.end())
+        return cached->second;
+
+    int index = -1;
+    AlphaMask m;
+    // 1024 is plenty for a shadow: a lightmap texel covers far more than one
+    // texel of a leaf texture.
+    if (FoliagePrep::readAlpha(tex, 1024, m.alpha, m.width, m.height) && !m.alpha.empty())
+    {
+        m.cutoff = static_cast<uint8_t>(core::clamp(ref * 255.0f + 0.5f, 1.0f, 255.0f));
+        const uint8_t cutoff = m.cutoff;
+        if (std::any_of(m.alpha.begin(), m.alpha.end(), [cutoff](uint8_t a) { return a < cutoff; }))
+        {
+            index = static_cast<int>(occ.masks.size());
+            occ.masks.push_back(std::move(m));
+        }
+    }
+    occ.maskByTexture[tex] = index;
+    return index;
+}
+
+// Appends every triangle of `mesh` (transformed by worldT) as an occluder.
+// `materialNode` supplies per-buffer materials — node materials are what is
+// rendered (props can override textures); null falls back to the buffer's own.
+static void appendOccluderMesh(
+    LightmapBaker::Occluders& occ,
+    IMesh*                    mesh,
+    const matrix4&            worldT,
+    ISceneNode*               materialNode)
+{
+    if (!mesh)
+        return;
+
+    for (u32 b = 0; b < mesh->getMeshBufferCount(); b++)
+    {
+        IMeshBuffer* buf = mesh->getMeshBuffer(b);
+        const u32 indexCount = buf->getIndexCount();
+        const SMaterial& mat = (materialNode && b < materialNode->getMaterialCount())
+            ? materialNode->getMaterial(b) : buf->getMaterial();
+        const int mask = alphaMaskFor(occ, mat);
+
+        auto addTri = [&](u32 i0, u32 i1, u32 i2)
+        {
+            occ.tris.push_back({
+                getVertexWorldPos(buf, i0, worldT),
+                getVertexWorldPos(buf, i1, worldT),
+                getVertexWorldPos(buf, i2, worldT) });
+            TriAlpha ta;
+            if (mask >= 0)
+            {
+                ta.mask = mask;
+                ta.uvA  = buf->getTCoords(i0);
+                ta.uvB  = buf->getTCoords(i1);
+                ta.uvC  = buf->getTCoords(i2);
+            }
+            occ.triAlpha.push_back(ta);
+        };
+
+        if (buf->getIndexType() == EIT_16BIT)
+        {
+            const u16* idx = static_cast<const u16*>(buf->getIndices());
+            for (u32 i = 0; i + 2 < indexCount; i += 3) addTri(idx[i], idx[i+1], idx[i+2]);
+        }
+        else
+        {
+            const u32* idx = reinterpret_cast<const u32*>(buf->getIndices());
+            for (u32 i = 0; i + 2 < indexCount; i += 3) addTri(idx[i], idx[i+1], idx[i+2]);
+        }
+    }
+}
+
+// BVH traversal — returns true if any triangle occludes the path orig→light.
+// A hit on a cut-out triangle only counts where its texture is opaque.
+static bool rayHitsScene(
+    const vector3df&                  orig,
+    const vector3df&                  dir,
+    float                             maxDist,
+    const LightmapBaker::Occluders&   occ)
+{
+    const BvhAccel& accel = occ.bvh;
     if (accel.nodes.empty()) return false;
 
     const vector3df invDir(
@@ -820,8 +956,16 @@ static bool rayHitsScene(
         if (node.triCount > 0) // leaf
         {
             for (int i = 0; i < node.triCount; i++)
-                if (rayHitsTriangle(orig, dir, maxDist, tris[accel.triIdx[node.triFirst + i]]))
-                    return true;
+            {
+                const int ti = accel.triIdx[node.triFirst + i];
+                float u, v;
+                if (!rayHitsTriangle(orig, dir, maxDist, occ.tris[ti], u, v))
+                    continue;
+                const TriAlpha& ta = occ.triAlpha[ti];
+                if (ta.mask >= 0 && !alphaBlocks(occ.masks[ta.mask], ta, u, v))
+                    continue;   // passed through a transparent texel
+                return true;
+            }
         }
         else // internal
         {
@@ -838,17 +982,15 @@ static bool rayHitsScene(
 void LightmapBaker::bake(
     MeshLightmap&                              lightmap,
     const std::vector<BakeLight>&              lights,
-    const std::vector<triangle3df>&            sceneTriangles,
+    const Occluders&                           occluders,
     const BakeSettings&                        settings)
 {
     const uint32_t texelCount = static_cast<uint32_t>(lightmap.texels.size());
 
-    // Build BVH once before spawning threads; all threads share it read-only.
-    const BvhAccel bvh = buildBvh(sceneTriangles);
-
     // Split texels evenly across hardware threads.
     // Each thread writes to a disjoint slice of lightmap.pixels (indices [begin*3, end*3))
-    // and only reads bvh/sceneTriangles/lights — no locks needed.
+    // and only reads occluders/lights — no locks needed. The BVH is built once
+    // per bake by the caller, not once per lightmap.
     const uint32_t threadCount = std::max(1u, std::thread::hardware_concurrency());
     const uint32_t chunk       = (texelCount + threadCount - 1) / threadCount;
 
@@ -874,7 +1016,7 @@ void LightmapBaker::bake(
                     const float NdotL = texel.worldNormal.dotProduct(L);
                     if (NdotL <= 0.0f)
                         continue;
-                    if (rayHitsScene(rayOrigin, L, 1e6f, bvh, sceneTriangles))
+                    if (rayHitsScene(rayOrigin, L, 1e6f, occluders))
                         continue;
                     accumR += light.color.r * NdotL;
                     accumG += light.color.g * NdotL;
@@ -907,7 +1049,7 @@ void LightmapBaker::bake(
                         continue;
                 }
 
-                if (rayHitsScene(rayOrigin, L, dist, bvh, sceneTriangles))
+                if (rayHitsScene(rayOrigin, L, dist, occluders))
                     continue; // texel is in shadow for this light
 
                 // Quadratic attenuation matching the dynamic shader
@@ -940,7 +1082,7 @@ void LightmapBaker::bake(
         th.join();
 
     spdlog::info("LightmapBaker::bake: {} texels, {} threads, BVH {} nodes / {} tris",
-                 texelCount, threads.size(), bvh.nodes.size(), sceneTriangles.size());
+                 texelCount, threads.size(), occluders.bvh.nodes.size(), occluders.tris.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -1284,8 +1426,9 @@ namespace {
 
 struct PendingUpload
 {
-    MeshComponent* mc = nullptr;    // entity target (null for brush chunks)
-    MeshLightmap*  lightmap = nullptr; // owned; transferred to the target on the main thread
+    MeshComponent* mc = nullptr;       // entity target (null for brush chunks / props)
+    MeshLightmap*  lightmap = nullptr; // owned; transferred to the target on the main thread.
+                                       // Null for a brush chunk that baked black: clear its lightmap.
     std::string    texName;
 
     // Brush-chunk target: resolved by key at upload time; discarded when the
@@ -1293,15 +1436,24 @@ struct PendingUpload
     bool     isBrushChunk = false;
     irr::s64 chunkKey = 0;
     irr::u32 chunkRevision = 0;
+
+    // Prop target: resolved by id at upload time. propMesh is the mesh that was
+    // baked — grabbed on the main thread before the bake and dropped there by
+    // flushPendingUploads(). The result is discarded when the prop was removed
+    // or no longer uses that mesh. lightmap is null when the unwrap failed; the
+    // entry then exists only so the mesh gets dropped on the main thread.
+    bool           isProp   = false;
+    uint32_t       propId   = 0;
+    IAnimatedMesh* propMesh = nullptr;
 };
 
 std::atomic<bool>          g_baking{false};
 std::mutex                 g_uploadMutex;
 std::vector<PendingUpload> g_pendingUploads;
 
-// CSG brush chunks block light like any other static geometry.  Chunk verts
+// CSG brush chunks block light like any other static geometry. Chunk verts
 // are world-space, so no transform is applied.
-void appendBrushChunkTriangles(std::vector<triangle3df>& sceneTriangles)
+void appendBrushChunkOccluders(LightmapBaker::Occluders& occ)
 {
     if (!BrushManager::Get())
         return;
@@ -1312,33 +1464,35 @@ void appendBrushChunkTriangles(std::vector<triangle3df>& sceneTriangles)
         IAnimatedMesh* animMesh = node->getMesh();
         if (!animMesh)
             continue;
-        IMesh* mesh = animMesh->getMesh(0);
-
-        for (u32 b = 0; b < mesh->getMeshBufferCount(); b++)
-        {
-            IMeshBuffer* buf = mesh->getMeshBuffer(b);
-            const u32 indexCount = buf->getIndexCount();
-
-            auto addTri = [&](u32 i0, u32 i1, u32 i2)
-            {
-                sceneTriangles.push_back({
-                    getVertexWorldPos(buf, i0, identity),
-                    getVertexWorldPos(buf, i1, identity),
-                    getVertexWorldPos(buf, i2, identity) });
-            };
-
-            if (buf->getIndexType() == EIT_16BIT)
-            {
-                const u16* idx = static_cast<const u16*>(buf->getIndices());
-                for (u32 i = 0; i + 2 < indexCount; i += 3) addTri(idx[i], idx[i+1], idx[i+2]);
-            }
-            else
-            {
-                const u32* idx = reinterpret_cast<const u32*>(buf->getIndices());
-                for (u32 i = 0; i + 2 < indexCount; i += 3) addTri(idx[i], idx[i+1], idx[i+2]);
-            }
-        }
+        appendOccluderMesh(occ, animMesh->getMesh(0), identity, node);
     }
+}
+
+// Unbinds a lightmap from the node's slot 1, removes its texture from the
+// driver (addTexture never replaces, so an orphan would leak) and frees it.
+void releaseLightmap(MeshLightmap*& lightmap, IAnimatedMeshSceneNode* node, IVideoDriver* driver)
+{
+    if (!lightmap)
+        return;
+    if (lightmap->texture)
+    {
+        if (node)
+            for (u32 m = 0; m < node->getMaterialCount(); m++)
+                if (node->getMaterial(m).TextureLayer[1].Texture == lightmap->texture)
+                    node->getMaterial(m).setTexture(1, nullptr);
+        driver->removeTexture(lightmap->texture);
+    }
+    delete lightmap;
+    lightmap = nullptr;
+}
+
+// The CPU-side intermediates are dead once the lightmap is on the GPU and the
+// node rebuilt (~3 MB per target).
+void freeBakeIntermediates(MeshLightmap& lightmap)
+{
+    { std::vector<MeshLightmap::BufferData>().swap(lightmap.buffers); }
+    { std::vector<MeshLightmap::Texel>().swap(lightmap.texels); }
+    { std::vector<float>().swap(lightmap.pixels); }
 }
 
 } // namespace
@@ -1347,6 +1501,46 @@ float LightmapBaker::getBakeProgress()
 {
     const int total = g_texelsTotal.load(std::memory_order_relaxed);
     return total > 0 ? static_cast<float>(g_texelsDone.load(std::memory_order_relaxed)) / static_cast<float>(total) : 0.0f;
+}
+
+void LightmapBaker::clearAllLightmaps(IVideoDriver* driver)
+{
+    if (isBaking() || hasPendingUploads())
+    {
+        spdlog::warn("LightmapBaker::clearAllLightmaps: a bake is in progress, ignoring");
+        return;
+    }
+
+    size_t entities = 0, props = 0, chunks = 0;
+
+    for (auto& ent : WorldManager::Get()->world()->getEntities())
+    {
+        if (!ent.hasComponent<MeshComponent>())
+            continue;
+        auto& mc = ent.getComponent<MeshComponent>();
+        if (!mc.lightmap)
+            continue;
+        releaseLightmap(mc.lightmap, mc.node, driver);
+        ++entities;
+    }
+
+    if (PropManager::Get())
+    {
+        for (const auto& p : PropManager::Get()->getAllProps())
+        {
+            StaticProp* prop = PropManager::Get()->getProp(p.id);
+            if (!prop || !prop->lightmap)
+                continue;
+            releaseLightmap(prop->lightmap, prop->node, driver);
+            ++props;
+        }
+    }
+
+    if (BrushManager::Get())
+        chunks = BrushManager::Get()->clearAllChunkLightmaps();
+
+    spdlog::info("LightmapBaker::clearAllLightmaps: cleared {} entity, {} prop and {} brush chunk lightmap(s)",
+                 entities, props, chunks);
 }
 
 bool LightmapBaker::isBaking()          { return g_baking.load(); }
@@ -1362,6 +1556,28 @@ void LightmapBaker::flushPendingUploads(IVideoDriver* driver)
 
     for (auto& upload : batch)
     {
+        // ---- prop target ----
+        if (upload.isProp)
+        {
+            StaticProp* prop = PropManager::Get() ? PropManager::Get()->getProp(upload.propId) : nullptr;
+            const bool valid = upload.lightmap && prop && prop->node && prop->trimesh == upload.propMesh;
+            if (upload.propMesh)
+                upload.propMesh->drop();
+            if (!valid)
+            {
+                delete upload.lightmap;
+                continue;
+            }
+
+            releaseLightmap(prop->lightmap, prop->node, driver);
+            prop->lightmap = upload.lightmap;
+
+            uploadLightmap(driver, *prop->lightmap, upload.texName);
+            applyLightmapUVsToNode(*prop->lightmap, prop->node);
+            freeBakeIntermediates(*prop->lightmap);
+            continue;
+        }
+
         // ---- brush chunk target ----
         if (upload.isBrushChunk)
         {
@@ -1376,41 +1592,28 @@ void LightmapBaker::flushPendingUploads(IVideoDriver* driver)
             }
 
             BrushManager::Get()->clearChunkLightmap(*chunk);
+
+            // Null = baked black: the chunk keeps no lightmap at all
+            if (!upload.lightmap)
+                continue;
+
             chunk->lightmap = upload.lightmap;
 
             uploadLightmap(driver, *chunk->lightmap, upload.texName);
             applyLightmapUVsToNode(*chunk->lightmap, chunk->node);
-
-            { std::vector<MeshLightmap::BufferData>().swap(chunk->lightmap->buffers); }
-            { std::vector<MeshLightmap::Texel>().swap(chunk->lightmap->texels); }
-            { std::vector<float>().swap(chunk->lightmap->pixels); }
+            freeBakeIntermediates(*chunk->lightmap);
             continue;
         }
 
+        // ---- entity target ----
         MeshComponent* mc = upload.mc;
-
-        // Remove old lightmap — GPU and CPU
-        if (mc->lightmap)
-        {
-            if (mc->lightmap->texture)
-            {
-                for (u32 m = 0; m < mc->node->getMaterialCount(); m++)
-                    if (mc->node->getMaterial(m).TextureLayer[1].Texture == mc->lightmap->texture)
-                        mc->node->getMaterial(m).setTexture(1, nullptr);
-                driver->removeTexture(mc->lightmap->texture);
-            }
-            delete mc->lightmap;
-        }
+        releaseLightmap(mc->lightmap, mc->node, driver);
         mc->lightmap = upload.lightmap;
 
         // GPU upload + scene node rebuild (must be main thread)
         uploadLightmap(driver, *mc->lightmap, upload.texName);
         applyLightmapUVsToNode(*mc->lightmap, mc->node);
-
-        // Free CPU-side intermediates — data is now on the GPU
-        { std::vector<MeshLightmap::BufferData>().swap(mc->lightmap->buffers); }
-        { std::vector<MeshLightmap::Texel>().swap(mc->lightmap->texels); }
-        { std::vector<float>().swap(mc->lightmap->pixels); }
+        freeBakeIntermediates(*mc->lightmap);
     }
 }
 
@@ -1423,16 +1626,16 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     }
 
     auto* world    = WorldManager::Get()->world();
-    auto* smgr     = RenderManager::Get()->sceneManager();
     auto  entities = world->getEntities();
 
     // ------------------------------------------------------------------
     // Collect everything we need from the main thread before launching.
-    // This avoids any concurrent access to Irrlicht scene objects.
+    // This avoids any concurrent access to Irrlicht scene objects — and the
+    // alpha masks read texture memory, which needs the GL context.
     // ------------------------------------------------------------------
 
-    // Scene triangles — only ET_STATIC entities cast shadows
-    std::vector<triangle3df> sceneTriangles;
+    // Occluders: ET_STATIC entities, castShadows props, brush chunks.
+    Occluders occluders;
     for (auto& ent : entities)
     {
         if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<TransformComponent>() || !ent.hasComponent<DescriptorComponent>())
@@ -1440,30 +1643,25 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         if (ent.getComponent<DescriptorComponent>().type != ET_STATIC) continue;
         auto& mc = ent.getComponent<MeshComponent>();
         if (!mc.trimesh || !mc.node) continue;
-        const matrix4& worldT = mc.node->getAbsoluteTransformation();
-        IMesh* mesh = mc.trimesh->getMesh(0);
-        for (u32 b = 0; b < mesh->getMeshBufferCount(); b++)
+        appendOccluderMesh(occluders, mc.trimesh->getMesh(0), mc.node->getAbsoluteTransformation(), mc.node);
+    }
+
+    // Props block light even when they are not baked themselves. Hidden props
+    // (vegetation culled by distance) still count — the bake is view-independent.
+    size_t propCasters = 0;
+    if (PropManager::Get())
+    {
+        for (const auto& prop : PropManager::Get()->getAllProps())
         {
-            IMeshBuffer* buf = mesh->getMeshBuffer(b);
-            const u32 indexCount = buf->getIndexCount();
-            auto addTri = [&](u32 i0, u32 i1, u32 i2) {
-                sceneTriangles.push_back({
-                    getVertexWorldPos(buf, i0, worldT),
-                    getVertexWorldPos(buf, i1, worldT),
-                    getVertexWorldPos(buf, i2, worldT) });
-            };
-            if (buf->getIndexType() == EIT_16BIT) {
-                const u16* idx = static_cast<const u16*>(buf->getIndices());
-                for (u32 i = 0; i + 2 < indexCount; i += 3) addTri(idx[i], idx[i+1], idx[i+2]);
-            } else {
-                const u32* idx = reinterpret_cast<const u32*>(buf->getIndices());
-                for (u32 i = 0; i + 2 < indexCount; i += 3) addTri(idx[i], idx[i+1], idx[i+2]);
-            }
+            if (!prop.castShadows || !prop.trimesh || !prop.node) continue;
+            appendOccluderMesh(occluders, prop.trimesh->getMesh(0),
+                               prop.node->getAbsoluteTransformation(), prop.node);
+            ++propCasters;
         }
     }
 
-    // CSG brush chunks block light too
-    appendBrushChunkTriangles(sceneTriangles);
+    appendBrushChunkOccluders(occluders);
+    occluders.maskByTexture.clear();   // texture pointers mean nothing on the worker
 
     // Static lights
     std::vector<BakeLight> lights;
@@ -1516,11 +1714,45 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         IAnimatedMesh* mesh;    // grabbed; dropped by the worker after unwrap
         std::string texName;
     };
+    // A chunk no static light can reach would bake solid black, which the
+    // shader treats exactly like no lightmap (it ADDS the lightmap to ambient)
+    // while still costing a full atlas to save, load and hold on the GPU. So
+    // such chunks are skipped, and any lightmap left from an earlier bake is
+    // dropped, since that bake's lights no longer reach them either. Area
+    // lights are directional with no range, so they reach everything. The
+    // spot cone is ignored here: this test only has to be conservative, and
+    // the post-bake black check below catches what it lets through.
+    auto chunkReachedByLight = [&lights](const aabbox3df& box)
+    {
+        for (const BakeLight& l : lights)
+        {
+            if (l.type == 2) // LT_AREA
+                return true;
+            const vector3df p = l.position;
+            const vector3df c(
+                irr::core::clamp(p.X, box.MinEdge.X, box.MaxEdge.X),
+                irr::core::clamp(p.Y, box.MinEdge.Y, box.MaxEdge.Y),
+                irr::core::clamp(p.Z, box.MinEdge.Z, box.MaxEdge.Z));
+            if (p.getDistanceFromSQ(c) < l.radius * l.radius)
+                return true;
+        }
+        return false;
+    };
+
     std::vector<ChunkToBake> chunksToBake;
+    size_t chunksUnlit = 0;
     if (BrushManager::Get())
     {
         for (const auto& target : BrushManager::Get()->getBakeTargets())
         {
+            if (!chunkReachedByLight(target.node->getTransformedBoundingBox()))
+            {
+                if (BrushChunk* chunk = BrushManager::Get()->getChunkByKey(target.chunkKey))
+                    BrushManager::Get()->clearChunkLightmap(*chunk);
+                ++chunksUnlit;
+                continue;
+            }
+
             IAnimatedMesh* animMesh = target.node->getMesh();
             if (!animMesh)
                 continue;
@@ -1530,24 +1762,60 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         }
     }
 
+    // Props to bake (receivesLightmap). Addressed by id, never by pointer: the
+    // prop vector may reallocate while the worker runs. The mesh is grabbed so
+    // it outlives the bake; flushPendingUploads() drops it on the main thread.
+    struct PropToBake
+    {
+        uint32_t       id;
+        IAnimatedMesh* mesh;    // grabbed
+        matrix4        worldTransform;
+        std::string    texName;
+    };
+    std::vector<PropToBake> propsToBake;
+    if (PropManager::Get())
+    {
+        for (auto& target : PropManager::Get()->getBakeTargets())
+        {
+            StaticProp* prop = target.prop;
+            if (!prop || !prop->trimesh || !prop->node) continue;
+            prop->trimesh->grab();
+            propsToBake.push_back({ prop->id, prop->trimesh, target.worldTransform,
+                                    "prop_lightmap_" + std::to_string(prop->id) });
+        }
+    }
+
     // Reset progress — texel totals are filled after Phase 1 in the background thread
     g_texelsDone  = 0;
     g_texelsTotal = 0;
     g_baking      = true;
     { std::lock_guard<std::mutex> lk(g_uploadMutex); g_pendingUploads.clear(); }
 
-    spdlog::info("LightmapBaker::bakeSceneAsync: {} entities, {} tris, {} lights",
-                 toBake.size(), sceneTriangles.size(), lights.size());
+    spdlog::info("LightmapBaker::bakeSceneAsync: {} entities + {} props + {} brush chunks to bake; "
+                 "{} occluder tris (incl. {} shadow-casting props), {} alpha mask(s), {} lights",
+                 toBake.size(), propsToBake.size(), chunksToBake.size(),
+                 occluders.tris.size(), propCasters, occluders.masks.size(), lights.size());
+
+    if (chunksUnlit > 0)
+        spdlog::info("LightmapBaker::bakeSceneAsync: skipped {} brush chunk(s) no static light reaches",
+                     chunksUnlit);
+    if (lights.empty())
+        spdlog::warn("LightmapBaker::bakeSceneAsync: no STATIC lights in the scene; only lights "
+                     "set to Static are baked, so every lightmap would be black");
 
     // ------------------------------------------------------------------
     // Background thread: all CPU work only
     // ------------------------------------------------------------------
     std::thread([settings,
-                 sceneTriangles = std::move(sceneTriangles),
+                 occluders      = std::move(occluders),
                  lights         = std::move(lights),
                  toBake         = std::move(toBake),
-                 chunksToBake   = std::move(chunksToBake)]()
+                 chunksToBake   = std::move(chunksToBake),
+                 propsToBake    = std::move(propsToBake)]() mutable
     {
+        // Phase 0: one BVH over every occluder, shared by all targets.
+        occluders.bvh = buildBvh(occluders.tris);
+
         // Phase 1: unwrap + rasterize all entities to discover total covered texels.
         struct ReadyEntity { MeshComponent* mc; MeshLightmap* lm; std::string texName; };
         std::vector<ReadyEntity> ready;
@@ -1593,6 +1861,33 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
             readyChunks.push_back({ cd.key, cd.revision, lm, cd.texName });
         }
 
+        // Phase 1c: unwrap + rasterize props. A failed unwrap still queues an
+        // (empty) upload so the grabbed mesh is dropped on the main thread.
+        struct ReadyProp { uint32_t id; IAnimatedMesh* mesh; MeshLightmap* lm; std::string texName; };
+        std::vector<ReadyProp> readyProps;
+        readyProps.reserve(propsToBake.size());
+
+        for (const auto& pd : propsToBake)
+        {
+            auto* lm = new MeshLightmap();
+            if (!unwrapMesh(pd.mesh, pd.worldTransform, settings, *lm))
+            {
+                spdlog::warn("LightmapBaker: unwrapMesh failed for '{}', skipping", pd.texName);
+                delete lm;
+                PendingUpload up;
+                up.isProp   = true;
+                up.propId   = pd.id;
+                up.propMesh = pd.mesh;
+                std::lock_guard<std::mutex> lk(g_uploadMutex);
+                g_pendingUploads.push_back(std::move(up));
+                continue;
+            }
+            rasterizeTexels(*lm);
+            for (const auto& t : lm->texels)
+                if (t.covered) totalCovered++;
+            readyProps.push_back({ pd.id, pd.mesh, lm, pd.texName });
+        }
+
         // Now we know total work; reset per-texel counters before baking.
         g_texelsDone.store(0, std::memory_order_relaxed);
         g_texelsTotal.store(totalCovered, std::memory_order_relaxed);
@@ -1601,7 +1896,7 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         for (auto& r : ready)
         {
             spdlog::info("LightmapBaker: baking '{}'...", r.texName);
-            bake(*r.lm, lights, sceneTriangles, settings);
+            bake(*r.lm, lights, occluders, settings);
             blurLightmap(*r.lm, settings.blurRadius);
             dilate(*r.lm, settings.dilationPasses);
 
@@ -1618,9 +1913,24 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         for (auto& r : readyChunks)
         {
             spdlog::info("LightmapBaker: baking '{}'...", r.texName);
-            bake(*r.lm, lights, sceneTriangles, settings);
+            bake(*r.lm, lights, occluders, settings);
             blurLightmap(*r.lm, settings.blurRadius);
             dilate(*r.lm, settings.dilationPasses);
+
+            // In range of a light but fully shadowed: every texel would store
+            // as 0 (uploadLightmap truncates x*255), so the result is the same
+            // as no lightmap. Send a null upload, which clears the chunk's old
+            // lightmap on the main thread.
+            float peak = 0.0f;
+            for (float v : r.lm->pixels)
+                peak = std::max(peak, v);
+            if (peak * 255.0f < 1.0f)
+            {
+                spdlog::info("LightmapBaker: '{}' baked black (no static light reaches it), not kept",
+                             r.texName);
+                delete r.lm;
+                r.lm = nullptr;
+            }
 
             {
                 std::lock_guard<std::mutex> lk(g_uploadMutex);
@@ -1634,309 +1944,26 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
             }
         }
 
+        for (auto& r : readyProps)
+        {
+            spdlog::info("LightmapBaker: baking '{}'...", r.texName);
+            bake(*r.lm, lights, occluders, settings);
+            blurLightmap(*r.lm, settings.blurRadius);
+            dilate(*r.lm, settings.dilationPasses);
+
+            {
+                std::lock_guard<std::mutex> lk(g_uploadMutex);
+                PendingUpload up;
+                up.lightmap = r.lm;
+                up.texName  = r.texName;
+                up.isProp   = true;
+                up.propId   = r.id;
+                up.propMesh = r.mesh;
+                g_pendingUploads.push_back(std::move(up));
+            }
+        }
+
         g_baking = false;
         spdlog::info("LightmapBaker::bakeSceneAsync: CPU bake complete");
     }).detach();
-}
-
-// ---------------------------------------------------------------------------
-// bakeScene — full pipeline orchestrator
-// ---------------------------------------------------------------------------
-void LightmapBaker::bakeScene(const BakeSettings& settings)
-{
-    auto* world  = WorldManager::Get()->world();
-    auto* driver = RenderManager::Get()->driver();
-
-    auto entities = world->getEntities();
-
-    // -----------------------------------------------------------------------
-    // 1. Extract all scene geometry into a flat world-space triangle array.
-    //    Only ET_STATIC entities cast shadows.
-    // -----------------------------------------------------------------------
-    std::vector<triangle3df> sceneTriangles;
-
-    for (auto& ent : entities)
-    {
-        if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<TransformComponent>() || !ent.hasComponent<DescriptorComponent>())
-            continue;
-
-        if (ent.getComponent<DescriptorComponent>().type != ET_STATIC)
-            continue;
-
-        auto& mc = ent.getComponent<MeshComponent>();
-        if (!mc.trimesh || !mc.node)
-            continue;
-
-        const matrix4& worldT = mc.node->getAbsoluteTransformation();
-        IMesh* mesh = mc.trimesh->getMesh(0);
-
-        for (u32 b = 0; b < mesh->getMeshBufferCount(); b++)
-        {
-            IMeshBuffer* buf = mesh->getMeshBuffer(b);
-            const u32 indexCount = buf->getIndexCount();
-
-            auto addTri = [&](u32 i0, u32 i1, u32 i2)
-            {
-                sceneTriangles.push_back({
-                    getVertexWorldPos(buf, i0, worldT),
-                    getVertexWorldPos(buf, i1, worldT),
-                    getVertexWorldPos(buf, i2, worldT)
-                });
-            };
-
-            if (buf->getIndexType() == EIT_16BIT)
-            {
-                const u16* idx = static_cast<const u16*>(buf->getIndices());
-                for (u32 i = 0; i + 2 < indexCount; i += 3)
-                    addTri(idx[i], idx[i+1], idx[i+2]);
-            }
-            else
-            {
-                const u32* idx = reinterpret_cast<const u32*>(buf->getIndices());
-                for (u32 i = 0; i + 2 < indexCount; i += 3)
-                    addTri(idx[i], idx[i+1], idx[i+2]);
-            }
-        }
-    }
-
-    // Also add prop geometry for shadow casting (castShadows==true props block light
-    // even if they are not themselves baked).
-    if (PropManager::Get())
-    {
-        for (auto& prop : PropManager::Get()->getAllProps())
-        {
-            if (!prop.castShadows || !prop.trimesh || !prop.node) continue;
-
-            const matrix4& worldT = prop.node->getAbsoluteTransformation();
-            IMesh* mesh = prop.trimesh->getMesh(0);
-
-            for (u32 b = 0; b < mesh->getMeshBufferCount(); b++)
-            {
-                IMeshBuffer* buf = mesh->getMeshBuffer(b);
-                const u32 indexCount = buf->getIndexCount();
-
-                auto addTri = [&](u32 i0, u32 i1, u32 i2)
-                {
-                    sceneTriangles.push_back({
-                        getVertexWorldPos(buf, i0, worldT),
-                        getVertexWorldPos(buf, i1, worldT),
-                        getVertexWorldPos(buf, i2, worldT)
-                    });
-                };
-
-                if (buf->getIndexType() == EIT_16BIT)
-                {
-                    const u16* idx = static_cast<const u16*>(buf->getIndices());
-                    for (u32 i = 0; i + 2 < indexCount; i += 3)
-                        addTri(idx[i], idx[i+1], idx[i+2]);
-                }
-                else
-                {
-                    const u32* idx = reinterpret_cast<const u32*>(buf->getIndices());
-                    for (u32 i = 0; i + 2 < indexCount; i += 3)
-                        addTri(idx[i], idx[i+1], idx[i+2]);
-                }
-            }
-        }
-    }
-
-    // CSG brush chunks block light too
-    appendBrushChunkTriangles(sceneTriangles);
-
-    spdlog::info("LightmapBaker: {} scene triangles extracted for shadow testing", sceneTriangles.size());
-
-    // -----------------------------------------------------------------------
-    // 2. Collect all static lights
-    // -----------------------------------------------------------------------
-    std::vector<BakeLight> lights;
-
-    for (auto& ent : entities)
-    {
-        if (!ent.hasComponent<LightComponent>() || !ent.hasComponent<TransformComponent>())
-            continue;
-
-        auto& lc = ent.getComponent<LightComponent>();
-        if (lc.mode != LM_STATIC || !lc.visible)
-            continue;
-
-        auto& tc = ent.getComponent<TransformComponent>();
-        if (!tc.node)
-            continue;
-
-        BakeLight bl;
-        bl.position = tc.node->getAbsolutePosition() + lc.offset;
-        bl.color    = lc.color_diffuse;
-        bl.radius   = lc.radius;
-        bl.type     = static_cast<int>(lc.type);
-        bl.outerCone = lc.outerCone;
-
-        // Spot/area direction: the node's local -Z axis in world space
-        if (lc.type == LT_SPOT || lc.type == LT_AREA)
-        {
-            matrix4 rotMat;
-            rotMat.setRotationDegrees(tc.node->getAbsoluteTransformation().getRotationDegrees());
-            vector3df dir(0.0f, 0.0f, -1.0f);
-            rotMat.rotateVect(dir);
-            bl.direction = dir.normalize();
-        }
-
-        lights.push_back(bl);
-    }
-
-    spdlog::info("LightmapBaker::bakeScene: {} static lights found", lights.size());
-
-    // -----------------------------------------------------------------------
-    // 3. Bake every mesh entity
-    // -----------------------------------------------------------------------
-    int bakeCount = 0;
-
-    for (auto& ent : entities)
-    {
-        if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<TransformComponent>())
-            continue;
-
-        // Only bake ET_STATIC entities — dynamic/player/marker entities are excluded.
-        auto& dc2 = ent.getComponent<DescriptorComponent>();
-        if (dc2.type != ET_STATIC)
-            continue;
-
-        auto& mc = ent.getComponent<MeshComponent>();
-        if (!mc.trimesh || !mc.node)
-            continue;
-
-        auto& tc = ent.getComponent<TransformComponent>();
-        if (!tc.node)
-            continue;
-
-        spdlog::info("LightmapBaker: baking '{}'...", dc2.name);
-
-        const matrix4 worldTransform = tc.node->getAbsoluteTransformation();
-
-        // Delete any previous lightmap for this entity.
-        // Must remove the GPU texture from the driver first — driver->addTexture()
-        // creates a new texture object every call and does not replace the old one,
-        // so the old ITexture would leak inside the driver forever otherwise.
-        if (mc.lightmap)
-        {
-            if (mc.lightmap->texture)
-            {
-                // Clear the texture from the node's material slots before removal so
-                // that the driver doesn't free memory that's still bound.
-                for (u32 m = 0; m < mc.node->getMaterialCount(); m++)
-                {
-                    if (mc.node->getMaterial(m).TextureLayer[1].Texture == mc.lightmap->texture)
-                        mc.node->getMaterial(m).setTexture(1, nullptr);
-                }
-                driver->removeTexture(mc.lightmap->texture);
-            }
-            delete mc.lightmap;
-            mc.lightmap = nullptr;
-        }
-
-        mc.lightmap = new MeshLightmap();
-
-        // Phase 1: UV unwrap
-        if (!unwrapMesh(mc.trimesh, worldTransform, settings, *mc.lightmap))
-        {
-            spdlog::warn("LightmapBaker: unwrapMesh failed for '{}', skipping", dc2.name);
-            delete mc.lightmap;
-            mc.lightmap = nullptr;
-            continue;
-        }
-
-        // Phase 3: Texel rasterization
-        rasterizeTexels(*mc.lightmap);
-
-        // Phase 4: Direct lighting
-        bake(*mc.lightmap, lights, sceneTriangles, settings);
-
-        // Phase 4b: Blur
-        blurLightmap(*mc.lightmap, settings.blurRadius);
-
-        // Phase 5a: Dilation
-        dilate(*mc.lightmap, settings.dilationPasses);
-
-        // Phase 5b: Upload to GPU
-        const std::string texName = "lightmap_" + std::to_string(dc2.id);
-        uploadLightmap(driver, *mc.lightmap, texName);
-
-        // Phase 5c: Rebuild node mesh with EVT_2TCOORDS and apply lightmap texture.
-        // This is what actually gets UV2 to the vertex shader via gl_MultiTexCoord1.
-        applyLightmapUVsToNode(*mc.lightmap, mc.node);
-
-        // Free the large CPU-side intermediate buffers — all data is now on the GPU.
-        // buffers  : vertex data copied into the new EVT_2TCOORDS mesh buffers
-        // texels   : world-space lookup table used only during bake()
-        // pixels   : float RGB values uploaded to the ITexture
-        // Keeping them would waste ~3 MB per baked entity until the next bake.
-        { std::vector<MeshLightmap::BufferData>().swap(mc.lightmap->buffers); }
-        { std::vector<MeshLightmap::Texel>().swap(mc.lightmap->texels); }
-        { std::vector<float>().swap(mc.lightmap->pixels); }
-
-        ++bakeCount;
-    }
-
-    spdlog::info("LightmapBaker::bakeScene: {} entity meshes baked.", bakeCount);
-
-    // -----------------------------------------------------------------------
-    // 4. Bake static props that have receivesLightmap == true
-    // -----------------------------------------------------------------------
-    int propBakeCount = 0;
-
-    if (PropManager::Get())
-    {
-        for (auto& bakeTarget : PropManager::Get()->getBakeTargets())
-        {
-            StaticProp* prop = bakeTarget.prop;
-            if (!prop->trimesh || !prop->node) continue;
-
-            spdlog::info("LightmapBaker: baking prop {}...", prop->id);
-
-            const matrix4 worldTransform = bakeTarget.worldTransform;
-
-            // Clean up any previous lightmap
-            if (prop->lightmap)
-            {
-                if (prop->lightmap->texture)
-                {
-                    for (u32 m = 0; m < prop->node->getMaterialCount(); m++)
-                    {
-                        if (prop->node->getMaterial(m).TextureLayer[1].Texture == prop->lightmap->texture)
-                            prop->node->getMaterial(m).setTexture(1, nullptr);
-                    }
-                    driver->removeTexture(prop->lightmap->texture);
-                }
-                delete prop->lightmap;
-                prop->lightmap = nullptr;
-            }
-
-            prop->lightmap = new MeshLightmap();
-
-            if (!unwrapMesh(prop->trimesh, worldTransform, settings, *prop->lightmap))
-            {
-                spdlog::warn("LightmapBaker: unwrapMesh failed for prop {}, skipping", prop->id);
-                delete prop->lightmap;
-                prop->lightmap = nullptr;
-                continue;
-            }
-
-            rasterizeTexels(*prop->lightmap);
-            bake(*prop->lightmap, lights, sceneTriangles, settings);
-            blurLightmap(*prop->lightmap, settings.blurRadius);
-            dilate(*prop->lightmap, settings.dilationPasses);
-
-            const std::string texName = "prop_lightmap_" + std::to_string(prop->id);
-            uploadLightmap(driver, *prop->lightmap, texName);
-            applyLightmapUVsToNode(*prop->lightmap, prop->node);
-
-            { std::vector<MeshLightmap::BufferData>().swap(prop->lightmap->buffers); }
-            { std::vector<MeshLightmap::Texel>().swap(prop->lightmap->texels); }
-            { std::vector<float>().swap(prop->lightmap->pixels); }
-
-            ++propBakeCount;
-        }
-    }
-
-    spdlog::info("LightmapBaker::bakeScene: complete. {} entity meshes + {} props baked.",
-        bakeCount, propBakeCount);
 }

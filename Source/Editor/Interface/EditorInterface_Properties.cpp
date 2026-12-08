@@ -17,6 +17,7 @@
 #include "Engine/Renderer/Lightmapper/LightmapBaker.h"
 #include "Engine/Prop/PropManager.h"
 
+#include <memory>
 #include <string>
 #include <sstream>
 
@@ -54,7 +55,9 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 		}
 	}*/
 
-	if (ImGui::Begin(label.c_str(), &m_windowData.draw_window_prop_ent))
+	// No close button: it closes only when Brush or Constraint is selected
+	// instead (showExclusivePanel), so one of the three is always open.
+	if (ImGui::Begin(label.c_str(), nullptr))
 	{
 		// PROP
 		if (g_sceneInteractor.isPropSelected() && PropManager::Get())
@@ -584,6 +587,12 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 				}
 
 				ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+				if (entity.hasComponent<ParticleComponent>() && ImGui::CollapsingHeader("Particle Effect"))
+				{
+					draw_component_properties(ENTITY_COMPONENT::PARTICLE, entity);
+				}
+
+				ImGui::SetNextItemOpen(true, ImGuiCond_Once);
 				if (entity.hasComponent<MarkerComponent>() && ImGui::CollapsingHeader("Marker"))
 				{
 					draw_component_properties(ENTITY_COMPONENT::MARKER, entity);
@@ -667,6 +676,12 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 					draw_component_properties(ENTITY_COMPONENT::CONSTRAINT, entity);
 				}
 
+				ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+				if (entity.hasComponent<ClothComponent>() && ImGui::CollapsingHeader("Cloth"))
+				{
+					draw_component_properties(ENTITY_COMPONENT::CLOTH, entity);
+				}
+
 				// "What's holding this crate?" without F8: constraint entities
 				// that name this body.
 				if (entity.hasComponent<PhysicsComponent>())
@@ -695,13 +710,177 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 	ImGui::End();
 }
 
+namespace
+{
+	// The Scene Properties sliders drive the renderer live. This is what they
+	// held when the window opened, so Cancel can put it all back.
+	struct SceneLiveSettings
+	{
+		irr::video::SColorf ambient;
+		float bloomThreshold = 0, bloomStrength = 0, exposure = 0, whitePoint = 0, sharpen = 0;
+		bool  pixelate = false;       float pixelSize = 0;
+		float fogColor[3] = {}, fogDensity = 0, fogStart = 0;
+		bool  colorGrade = false;     float saturation = 0, brightness = 0, tint[3] = {};
+		bool  posterize = false;      float posterizeLevels = 0, posterizeStrength = 0;
+		bool  filmGrain = false;      float filmGrainStrength = 0;
+		bool  clustered = false;
+		bool  ssao = false;           float ssaoRadius = 0, ssaoIntensity = 0;
+		bool  softParticles = false;  float softDistance = 0;
+
+		// Not on the sliders, but Reset forces these on (auto exposure off),
+		// so Cancel after a Reset must put them back too.
+		static constexpr const char* k_resetPasses[] = {
+			"fxaa", "bloom_bright", "bloom_blur_h", "bloom_blur_v", "bloom_composite", "tonemap", "sharpen" };
+		bool passEnabled[7] = {};
+		bool autoExposure = false;
+
+		void capture(bool softParticlesOn);
+		void apply() const;
+	};
+
+	// The window's working copy; Save commits it. A pointer, built when the
+	// window opens: SceneDescriptor's constructor reads RenderManager::Get(),
+	// which is null during static initialisation (a global crashed at launch).
+	std::unique_ptr<SceneDescriptor> s_sceneDesc;
+	SceneLiveSettings s_sceneRevert;
+	bool              s_scenePropsWasOpen = false;
+
+	// The soft particle toggle has no getter that tracks it (RenderManager
+	// only knows the startup value), so the window keeps the state itself.
+	bool s_softParticles     = true;
+	bool s_softParticlesInit = false;
+
+	void SceneLiveSettings::capture(bool softParticlesOn)
+	{
+		auto* rm = RenderManager::Get();
+		ambient        = rm->sceneManager()->getAmbientLight();
+		bloomThreshold = rm->bloomBrightCallback()->threshold;
+		bloomStrength  = rm->bloomCompositeCallback()->strength;
+		exposure       = rm->tonemapCallback()->exposure;
+		whitePoint     = rm->tonemapCallback()->whitePoint;
+		sharpen        = rm->sharpenCallback()->strength;
+		pixelate       = rm->isPixelateEnabled();
+		pixelSize      = rm->pixelateCallback()->pixelSize;
+
+		auto* cb = rm->mainShaderCallback();
+		for (int i = 0; i < 3; ++i) fogColor[i] = cb->fogColor[i];
+		fogDensity = cb->fogDensity;
+		fogStart   = cb->fogStart;
+
+		colorGrade = rm->isColorGradeEnabled();
+		saturation = rm->colorGradeCallback()->saturation;
+		brightness = rm->colorGradeCallback()->brightness;
+		for (int i = 0; i < 3; ++i) tint[i] = rm->colorGradeCallback()->colorTint[i];
+
+		posterize         = rm->isPosterizeEnabled();
+		posterizeLevels   = rm->posterizeCallback()->levels;
+		posterizeStrength = rm->posterizeCallback()->strength;
+		filmGrain         = rm->isFilmGrainEnabled();
+		filmGrainStrength = rm->filmGrainCallback()->strength;
+
+		if (auto* clm = rm->clusteredLights())
+			clustered = clm->isEnabled();
+
+		ssao = rm->isSSAOEnabled();
+		if (auto* s = rm->ssaoGenCallback())
+		{
+			ssaoRadius    = s->radius;
+			ssaoIntensity = s->intensity;
+		}
+
+		softParticles = softParticlesOn;
+		if (auto* spc = rm->softParticleCallback())
+			softDistance = spc->softDistance;
+
+		for (int i = 0; i < 7; ++i)
+			passEnabled[i] = rm->getPostProcessPassEnabled(k_resetPasses[i]);
+		autoExposure = rm->getAutoExposure();
+	}
+
+	void SceneLiveSettings::apply() const
+	{
+		auto* rm = RenderManager::Get();
+		rm->sceneManager()->setAmbientLight(ambient);
+		rm->bloomBrightCallback()->threshold   = bloomThreshold;
+		rm->bloomCompositeCallback()->strength = bloomStrength;
+		rm->tonemapCallback()->exposure        = exposure;
+		rm->tonemapCallback()->whitePoint      = whitePoint;
+		rm->sharpenCallback()->strength        = sharpen;
+		rm->setPixelateEnabled(pixelate);
+		rm->pixelateCallback()->pixelSize      = pixelSize;
+
+		auto* cb = rm->mainShaderCallback();
+		for (int i = 0; i < 3; ++i) cb->fogColor[i] = fogColor[i];
+		cb->fogDensity = fogDensity;
+		cb->fogStart   = fogStart;
+
+		rm->setColorGradeEnabled(colorGrade);
+		rm->colorGradeCallback()->saturation = saturation;
+		rm->colorGradeCallback()->brightness = brightness;
+		for (int i = 0; i < 3; ++i) rm->colorGradeCallback()->colorTint[i] = tint[i];
+
+		rm->setPosterizeEnabled(posterize);
+		rm->posterizeCallback()->levels   = posterizeLevels;
+		rm->posterizeCallback()->strength = posterizeStrength;
+		rm->setFilmGrainEnabled(filmGrain);
+		rm->filmGrainCallback()->strength = filmGrainStrength;
+
+		if (auto* clm = rm->clusteredLights())
+			if (clm->isEnabled() != clustered)
+				clm->setEnabled(clustered);
+
+		rm->setSSAOEnabled(ssao);
+		if (auto* s = rm->ssaoGenCallback())
+		{
+			s->radius    = ssaoRadius;
+			s->intensity = ssaoIntensity;
+		}
+
+		if (s_softParticles != softParticles)
+		{
+			s_softParticles = softParticles;
+			ParticleManager::Get()->setSoftParticleShader(softParticles);
+		}
+		if (auto* spc = rm->softParticleCallback())
+			spc->softDistance = softDistance;
+
+		for (int i = 0; i < 7; ++i)
+			rm->setPostProcessPassEnabled(k_resetPasses[i], passEnabled[i]);
+		if (rm->getAutoExposure() != autoExposure)
+			rm->setAutoExposure(autoExposure);
+	}
+}
+
+// Opened from Scene > Scene Properties (or Ctrl+Q); closed only by Save or
+// Cancel. Every open starts from the current scene: a fresh working copy of
+// its descriptor and a snapshot of the live renderer settings for Cancel.
 void EditorInterface::draw_window_prop_scene()
 {
-	if (!m_windowData.draw_window_prop_scene) { return; }
+	if (!m_windowData.draw_window_prop_scene)
+	{
+		s_scenePropsWasOpen = false;
+		return;
+	}
+
+	if (!s_softParticlesInit)
+	{
+		s_softParticles     = RenderManager::Get()->softParticleShaderEnabled();
+		s_softParticlesInit = true;
+	}
+
+	if (!s_scenePropsWasOpen)
+	{
+		s_scenePropsWasOpen = true;
+		s_sceneDesc = std::make_unique<SceneDescriptor>(WorldManager::Get()->getCurrentSceneDescriptor());
+		s_sceneRevert.capture(s_softParticles);
+		ImGui::SetNextWindowFocus();   // bring its tab forward if docked
+	}
+
+	bool closeWindow = false;
 
 	if (ImGui::Begin("Scene Properties", nullptr))
 	{
-		static auto scenedesc = WorldManager::Get()->getCurrentSceneDescriptor();
+		auto& scenedesc = *s_sceneDesc;
 
 		char buf_name[256];
 		memset(buf_name, 0, 256);
@@ -919,7 +1098,6 @@ void EditorInterface::draw_window_prop_scene()
 		// ---- Soft particles (checkbox = shader on/off; slider = fade distance) ----
 		if (auto* spc = RenderManager::Get()->softParticleCallback())
 		{
-			static bool s_softParticles = RenderManager::Get()->softParticleShaderEnabled();
 			if (ImGui::Checkbox("Soft Particles", &s_softParticles))
 				ParticleManager::Get()->setSoftParticleShader(s_softParticles);
 			ImGui::SetItemTooltip("Fade particles where they intersect world geometry,\navoiding hard clipping lines through smoke and fog sprites.");
@@ -1023,7 +1201,7 @@ void EditorInterface::draw_window_prop_scene()
 		ImGui::Spacing();
 
 		bool sceneSaveClicked = ImGui::Button("Save");
-		ImGui::SetItemTooltip("Apply the skydome and store all settings above into the scene descriptor,\nso they persist when the scene file is saved.");
+		ImGui::SetItemTooltip("Apply the skydome and store all settings above into the scene descriptor,\nso they persist when the scene file is saved. Closes the window.");
 		if (sceneSaveClicked)
 		{
 			RenderManager::Get()->swapSkyDomeTexture(scenedesc.skydome_texture);
@@ -1062,7 +1240,15 @@ void EditorInterface::draw_window_prop_scene()
 			}
 
 			WorldManager::Get()->setCurrentSceneDescriptor(scenedesc);
-			scenedesc = WorldManager::Get()->getCurrentSceneDescriptor();
+			closeWindow = true;
+		}
+		ImGui::SameLine();
+		bool sceneCancelClicked = ImGui::Button("Cancel");
+		ImGui::SetItemTooltip("Discard every change made since the window opened and close it.");
+		if (sceneCancelClicked)
+		{
+			s_sceneRevert.apply();
+			closeWindow = true;
 		}
 		ImGui::SameLine();
 		bool sceneResetClicked = ImGui::Button("Reset");
@@ -1114,6 +1300,9 @@ void EditorInterface::draw_window_prop_scene()
 		}
 	}
 	ImGui::End();
+
+	if (closeWindow)
+		m_windowData.draw_window_prop_scene = false;
 }
 
 void EditorInterface::draw_window_help_about()

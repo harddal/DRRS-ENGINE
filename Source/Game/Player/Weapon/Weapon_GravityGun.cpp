@@ -33,6 +33,10 @@ namespace
 	float s_maxSpeed    = 60.0f;  // units/s — also the fastest possible throw
 	float s_rotateSpeed = 0.2f;   // degrees per mouse count
 
+	// The entity in the beam right now, for ImpactDamage (held props deal and
+	// take no impact damage). Static: there is one player and one gun.
+	int s_heldEntity = -1;
+
 	// Rotation closes a little faster than position: a lagging orientation reads
 	// as the prop being loose in the beam, a lagging position as it being heavy.
 	constexpr float kAngularStiffness = 25.0f; // 1/s
@@ -209,6 +213,7 @@ float Weapon_GravityGun::stiffness()               { return s_stiffness; }
 void  Weapon_GravityGun::setStiffness(float rate)  { s_stiffness = std::max(0.5f, rate); }
 float Weapon_GravityGun::maxSpeed()                { return s_maxSpeed; }
 void  Weapon_GravityGun::setMaxSpeed(float speed)  { s_maxSpeed = std::max(1.0f, speed); }
+int   Weapon_GravityGun::heldEntity()              { return s_heldEntity; }
 float Weapon_GravityGun::rotateSpeed()             { return s_rotateSpeed; }
 void  Weapon_GravityGun::setRotateSpeed(float deg) { s_rotateSpeed = std::max(0.0f, deg); }
 
@@ -314,6 +319,7 @@ void Weapon_GravityGun::destroy()
 	// the scene the props live in is about to be cleared anyway.
 	m_heldActor = nullptr;
 	m_heldId    = _entity_null_value;
+	s_heldEntity = -1;
 
 	// The frozen list lives in ConstraintManager (it is saved with the
 	// constraints) and is cleared with the scene, not with the weapon.
@@ -638,6 +644,7 @@ void Weapon_GravityGun::grab(PxRigidDynamic* body, entityid id, const core::vect
 
 	m_heldActor       = body;
 	m_heldId          = id;
+	s_heldEntity      = static_cast<int>(id);
 	m_heldLocalGrab   = pose.transformInv(toPx(hitPoint));
 	m_heldRelRotation = (yawFrame(forward).getConjugate() * pose.q).getNormalized();
 	m_heldDistance    = core::clamp(hitPoint.getDistanceFrom(eye), kMinHoldDistance, s_range);
@@ -646,7 +653,7 @@ void Weapon_GravityGun::grab(PxRigidDynamic* body, entityid id, const core::vect
 
 	body->wakeUp();
 
-	SoundManager::Get()->sound()->play2D(kSndGrab, false, 0, 0.7f);
+	//SoundManager::Get()->sound()->play2D(kSndGrab, false, 0, 0.7f);
 
 	flash(hitPoint, 0.35f);
 
@@ -761,11 +768,12 @@ void Weapon_GravityGun::release(bool playSound)
 {
 	// Deliberately touches nothing on the actor: the body keeps the velocity the
 	// drive last gave it (that is the throw), and there is no flag to restore.
-	if (playSound && m_heldActor)
-		SoundManager::Get()->sound()->play2D(kSndRelease, false, 0, 0.6f);
+	//if (playSound && m_heldActor)
+		//SoundManager::Get()->sound()->play2D(kSndRelease, false, 0, 0.6f);
 
 	m_heldActor   = nullptr;
 	m_heldId      = _entity_null_value;
+	s_heldEntity  = -1;
 	m_pendingLook = core::vector2df(0.0f, 0.0f);
 	m_snapping    = false;
 }

@@ -1,4 +1,7 @@
 #include "Engine/Physics/PhysicsManager.h"
+#include "Engine/Physics/ImpactEvents.h"
+#include "Engine/Engine.h"
+#include "Engine/Resource/MaterialBuilder.h"
 
 #include <fstream>
 #include <thread>
@@ -278,7 +281,10 @@ void PhysicsManager::createScene()
 
             m_sceneDesc->gravity = m_gravity;
             m_sceneDesc->cpuDispatcher = m_dispatcher;
-            m_sceneDesc->filterShader = PxDefaultSimulationFilterShader;
+            // Same collisions as PxDefaultSimulationFilterShader, plus contact
+            // reports for bodies tagged IMPACT_REPORT. See ImpactEvents.h.
+            m_sceneDesc->filterShader = ImpactEvents::filterShader;
+            m_sceneDesc->simulationEventCallback = ImpactEvents::callback();
 
 			if (m_configuration.gpu)
 			{
@@ -327,6 +333,11 @@ void PhysicsManager::destroyScene()
         m_cctManager->release();
         m_cctManager = nullptr;
     }
+
+    // Pending impacts hold values only, but they describe this scene. The
+    // surface tables describe its meshes, which go with it.
+    ImpactEvents::clear();
+    ImpactEvents::forgetTriangleSurfaces();
 
     if (m_scene) 
     {
@@ -438,12 +449,26 @@ static irr::core::vector3df getVertexPos(void* verts, irr::video::E_VERTEX_TYPE 
     }
 }
 
+// Impact surface of one mesh buffer: its first texture through MaterialBuilder
+// (the footstep classifier), as an E_MANAGED_MATERIAL value. 0 = default.
+static uint16_t bufferSurface(irr::scene::IMeshBuffer* buffer)
+{
+	if (!buffer || !Engine::Get())
+		return 0;
+	irr::video::ITexture* tex = buffer->getMaterial().getTexture(0);
+	if (!tex)
+		return 0;
+	return static_cast<uint16_t>(Engine::Get()->getMaterialBuilder().getMaterialFromTexture(
+		Utility::FilenameFromPath(std::string(tex->getName().getPath().c_str()))));
+}
+
 void PhysicsManager::cookTriangleMeshFromMemory(irr::scene::IMesh* trimesh, PxRigidDynamic*& actor, PxVec3 pos, PxQuat rot, PxVec3 scale)
 {
 	// Collect ALL vertices and indices from ALL mesh buffers into single arrays
 	// This merges fragmented geometry (e.g., TrenchBroom brushes) into one continuous mesh
 	std::vector<PxVec3> allVertices;
 	std::vector<PxU32> allIndices;
+	std::vector<ImpactEvents::SurfaceRun> surfaceRuns; // which triangles came from which texture
 
 	spdlog::debug("PhysicsManager: Merging {} mesh buffers into single collision mesh", trimesh->getMeshBufferCount());
 
@@ -457,6 +482,8 @@ void PhysicsManager::cookTriangleMeshFromMemory(irr::scene::IMesh* trimesh, PxRi
 
 		// Track the vertex offset for this buffer (for index adjustment)
 		PxU32 vertexOffset = static_cast<PxU32>(allVertices.size());
+
+		surfaceRuns.push_back({ static_cast<PxU32>(allIndices.size() / 3), bufferSurface(mesh) });
 
 		for (auto i = 0U; i < mesh->getVertexCount(); i++)
 		{
@@ -542,6 +569,7 @@ void PhysicsManager::cookTriangleMeshFromMemory(irr::scene::IMesh* trimesh, PxRi
 	PxDefaultMemoryInputData readBuffer(writeBuffer.getData(), writeBuffer.getSize());
 
 	PxTriangleMesh* triMesh = m_physics->createTriangleMesh(readBuffer);
+	ImpactEvents::setTriangleSurfaces(triMesh, std::move(surfaceRuns));
 	
 	// Log triangle count after cooking (will be less if duplicates were removed)
 	spdlog::debug("PhysicsManager: Cooked mesh has {} triangles (removed {} duplicates)", 
@@ -570,6 +598,7 @@ void PhysicsManager::cookStaticTriangleMeshFromMemory(irr::scene::IMesh* trimesh
 {
 	std::vector<PxVec3> allVertices;
 	std::vector<PxU32> allIndices;
+	std::vector<ImpactEvents::SurfaceRun> surfaceRuns; // which triangles came from which texture
 
 	for (auto bufferIdx = 0U; bufferIdx < trimesh->getMeshBufferCount(); bufferIdx++)
 	{
@@ -580,6 +609,8 @@ void PhysicsManager::cookStaticTriangleMeshFromMemory(irr::scene::IMesh* trimesh
 		irr::video::E_VERTEX_TYPE vtype = mesh->getVertexType();
 
 		PxU32 vertexOffset = static_cast<PxU32>(allVertices.size());
+
+		surfaceRuns.push_back({ static_cast<PxU32>(allIndices.size() / 3), bufferSurface(mesh) });
 
 		for (auto i = 0U; i < mesh->getVertexCount(); i++)
 		{
@@ -626,6 +657,7 @@ void PhysicsManager::cookStaticTriangleMeshFromMemory(irr::scene::IMesh* trimesh
 
 	PxDefaultMemoryInputData readBuffer(writeBuffer.getData(), writeBuffer.getSize());
 	PxTriangleMesh* triMesh = m_physics->createTriangleMesh(readBuffer);
+	ImpactEvents::setTriangleSurfaces(triMesh, std::move(surfaceRuns));
 
 	actor = m_physics->createRigidStatic(PxTransform(pos, rot));
 
@@ -706,6 +738,11 @@ void PhysicsManager::cookConvexMeshFromMemory(irr::scene::IMesh* trimesh, PxRigi
 		PxFilterData filterData;
 		filterData.word0 = RHG_STATIC;
 		shape->setQueryFilterData(filterData);
+
+		// Impact surface of this hull = its buffer's texture. Must be set
+		// BEFORE attachShape: a shared shape is not writable once attached.
+		// word1 (kind) stays 0, so the static reads as WORLD.
+		shape->setSimulationFilterData(PxFilterData(0, 0, 0, bufferSurface(mesh)));
 
 		actor->attachShape(*shape);
 		shape->release();

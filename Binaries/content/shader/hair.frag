@@ -129,7 +129,8 @@ uniform sampler2D tDiffuse;
 uniform sampler2D tLightmap;
 uniform float     uHasLightmap; // 1.0 if a baked lightmap texture is bound, else 0.0
 
-uniform sampler2D tShadowMap;   // unit 11 — 4096 shadow ATLAS, four 2048 quadrants (R = depth)
+uniform sampler2D tShadowMap;   // unit 11 — 4096 shadow ATLAS, four 2048 quadrants (R = linear light-space depth, world units)
+uniform float     uShadowSoftness; // PCF half-width in atlas texels (console r_shadow_softness)
 
 varying vec4 vShadowClip[4];    // light clip-space coords per atlas slot (pre-divide)
 
@@ -193,6 +194,14 @@ uniform float     uHasORM;       // 1.0 when slots 5/6 share one packed ORM text
 uniform sampler2D tEmissionMap;
 uniform float     uHasEmissionMap;
 
+// Normal-map strength + parallax occlusion (MaterialLibrary materials).  Both
+// ride the normal slot's texture matrix; identity decodes to strength 1 and
+// parallax off.  The height field is the normal map's ALPHA (white = high),
+// packed by MaterialLibrary, and uParallaxScale is non-zero only when it did.
+uniform float     uNormalStrength;  // tangent XY multiplier; 1 = as authored
+uniform float     uParallaxScale;   // relief depth in texture repeats; 0 = off
+uniform float     uParallaxSteps;   // max march steps (r_parallax_steps); 0 = off
+
 // ---------------------------------------------------------------------------
 // GGX / Cook-Torrance helpers
 // ---------------------------------------------------------------------------
@@ -227,39 +236,72 @@ vec3 F_SchlickRoughness(float NdotV, vec3 F0, float roughness)
                 * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
 }
 
-// 3x3 PCF against one shadow atlas quadrant. clip = light clip-space coords
+// Soft PCF against one shadow atlas quadrant. clip = light clip-space coords
 // (pre-divide — dividing in the vertex shader would double-divide during
 // varying interpolation); rect = (atlas offset.xy, scale, active). Returns
 // light visibility: 1.0 = lit, 0.3 = fully shadowed (0.7 max darkness so
 // ambient/baked light still reads inside shadows).
 float shadowFactorPCF(vec4 clip, vec4 rect)
 {
-    vec3 sc = clip.xyz / clip.w;
-    sc = sc * 0.5 + 0.5;
-    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0)
+    // The atlas stores LINEAR light-space depth (world units, see
+    // shadow_depth.frag); for the light's perspective projection that is
+    // exactly clip.w, so the compare and the bias are both in world units.
+    // (Comparing NDC depth made a constant bias worth ~1 m at 5 m from the
+    // light: shadows detached from their casters.)
+    float depth = clip.w;
+    if (depth <= 0.0)
+        return 1.0;   // behind the light
+    vec2 sc = clip.xy / depth * 0.5 + 0.5;
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0)
         return 1.0;
 
-    // Slope-scale bias: the constant term covers precision noise; the
-    // derivative term grows the bias on surfaces at shallow angles to the
-    // light, eliminating triangular acne without adding Peter-Panning.
-    float slope = length(vec2(dFdx(sc.z), dFdy(sc.z)));
-    float bias  = uShadowBias + slope * 3.0;
+    // Bias in world units. The caster pass renders BACK faces (front-face
+    // culling), so a lit surface is never compared against itself; the bias
+    // only has to absorb float noise plus texel quantisation, and a texel
+    // covers more ground the further it is from the light (~d/1024 for a 90°
+    // cone in a 2048 quadrant) — hence the depth-proportional term.
+    // No screen-space slope term: dFdx/dFdy of the light depth explodes on a
+    // floor seen at a grazing angle, and every centimetre of bias is a
+    // centimetre of floor behind a caster that cannot be shadowed — that is
+    // what left a lit rim around the base of every object.
+    float bias = uShadowBias + depth * 0.001;
 
-    // Clamp taps inside the quadrant (one-texel margin) so PCF never bleeds
-    // into a neighboring light's map.
-    float texel = 1.0 / 4096.0;
-    vec2  base  = rect.xy + sc.xy * rect.z;
-    vec2  lo    = rect.xy + vec2(texel);
-    vec2  hi    = rect.xy + vec2(rect.z - texel);
+    // Area-weighted box filter over raw texels. The filter window is
+    // [p - r, p + r] in texel units around the sample point; every texel it
+    // touches contributes its in/out-of-shadow test weighted by how much of the
+    // texel lies inside the window. The weights vary continuously with p, so
+    // a shadow edge becomes a smooth ramp 2r texels wide instead of the
+    // stair-steps a fixed set of nearest taps gives. Each texel is fetched
+    // once: (ceil(2r)+1)^2 fetches, 16 at the default r = 1.5.
+    // texelFetch + NEAREST semantics on purpose: the atlas is cleared to 1e6,
+    // and a hardware-filtered tap across a silhouette would read as "far".
+    float atlasSize = float(textureSize(tShadowMap, 0).x);
+    vec2  p   = (rect.xy + sc * rect.z) * atlasSize;          // texel units
+    ivec2 lo  = ivec2(rect.xy * atlasSize);                   // quadrant bounds,
+    ivec2 hi  = ivec2((rect.xy + rect.z) * atlasSize) - 1;    // so taps never
+                                                              // read a neighbour
+    float r   = clamp(uShadowSoftness, 0.5, 4.0);
+    vec2  a   = p - r;
+    vec2  b   = p + r;
+    ivec2 t0  = ivec2(floor(a));
+    ivec2 t1  = ivec2(floor(b));
+    float ref = depth - bias;
 
-    float shadowSum = 0.0;
-    for (int sx = -1; sx <= 1; ++sx)
-        for (int sy = -1; sy <= 1; ++sy)
+    float shadow = 0.0;
+    float total  = 0.0;
+    for (int y = t0.y; y <= t1.y; ++y)
+    {
+        float wy = min(float(y + 1), b.y) - max(float(y), a.y);
+        for (int x = t0.x; x <= t1.x; ++x)
         {
-            vec2 auv = clamp(base + vec2(sx, sy) * texel, lo, hi);
-            shadowSum += (sc.z - bias > texture2D(tShadowMap, auv).r) ? 1.0 : 0.0;
+            float wx = min(float(x + 1), b.x) - max(float(x), a.x);
+            float w  = wx * wy;
+            float stored = texelFetch(tShadowMap, clamp(ivec2(x, y), lo, hi), 0).r;
+            shadow += (ref > stored) ? w : 0.0;
+            total  += w;
         }
-    return 1.0 - (shadowSum / 9.0) * 0.7;
+    }
+    return 1.0 - (shadow / max(total, 1e-6)) * 0.7;
 }
 
 // ---------------------------------------------------------------------------

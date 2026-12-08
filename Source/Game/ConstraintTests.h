@@ -13,7 +13,7 @@
 //
 // Triggers:
 //   console:        constraint_test confirm
-//   command line:   Engine.exe -editor -runtests [-exitaftertests]
+//   command line:   Engine.exe -editor -runtests [-testscenes] [-exitaftertests]
 //                   (runs once the editor has loaded; then quits if asked)
 //
 // The tests drive physics themselves (fixed 1/60 s steps), flipping the engine
@@ -22,5 +22,10 @@
 namespace ConstraintTests
 {
 	// Returns the number of failed checks (0 = all passed).
-	int run();
+	//
+	// withScenes: first load every content/scene/*.pak in turn (as the editor's
+	// Open Scene does) and check its F8 link arrows against the pre-EntityRefs
+	// algorithm -- real-content regression for the link registry. Slow; opt-in
+	// via -testscenes on the command line or "constraint_test confirm scenes".
+	int run(bool withScenes = false);
 }

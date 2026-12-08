@@ -88,6 +88,24 @@ public:
 	bool enabled      = true;
 	int  cellOverride = 0;      // >0 overrides every entity's fractureCells
 
+	// How much of the prop's own motion its shards keep (fx_fracture_inherit).
+	// 1 = all of it: each shard starts with the rigid-body velocity at its own
+	// position (v + w x r) plus the prop's spin, so a thrown or tumbling crate
+	// breaks mid-motion instead of its pieces snapping to a standstill. 0 = the
+	// old behaviour (burst only). Static, so the class layout is unchanged.
+	static float inheritScale();
+	static void  setInheritScale(float scale);
+
+	// The prop's motion at the moment it breaks. World units/s, radians/s,
+	// centre of mass in world space. valid = false: not a free dynamic body.
+	struct ParentMotion
+	{
+		bool                 valid = false;
+		irr::core::vector3df linear;
+		irr::core::vector3df angular;
+		irr::core::vector3df centreOfMass;
+	};
+
 private:
 	FractureManager() = default;
 	~FractureManager() = default;
@@ -222,7 +240,8 @@ private:
 	            int profile,
 	            const irr::video::SMaterial& skinMat,
 	            const DamageContext& ctx,
-	            const irr::core::vector3df& centre);
+	            const irr::core::vector3df& centre,
+	            const ParentMotion& parent);
 
 	// Take the body off the screen this frame and queue the entity for removal.
 	//

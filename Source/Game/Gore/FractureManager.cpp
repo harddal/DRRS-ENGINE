@@ -14,6 +14,7 @@
 #include "Engine/World/Components/MeshComponent.h"
 #include "Engine/World/Components/RenderComponent.h"
 #include "Engine/World/Components/DescriptorComponent.h"
+#include "Engine/World/Components/PhysicsComponent.h"
 
 #include "Game/Components/DamageReceiverComponent.h"
 
@@ -53,6 +54,9 @@ namespace
 	constexpr float _separate_probe_up  = 0.25f;
 	constexpr float _separate_probe_down = 1.0f;
 	constexpr float _separate_radius_scale = 0.6f;
+
+	// fx_fracture_inherit: fraction of the prop's motion its shards keep.
+	float s_inheritScale = 1.0f;
 
 	struct ProfileData
 	{
@@ -132,6 +136,9 @@ namespace
 		return (e > 0.0001f) ? e : 1.0f;
 	}
 }
+
+float FractureManager::inheritScale()               { return s_inheritScale; }
+void  FractureManager::setInheritScale(float scale) { s_inheritScale = scale < 0.0f ? 0.0f : scale; }
 
 const char* fractureProfileName(int profile)
 {
@@ -516,7 +523,8 @@ void FractureManager::launch(const FracturePattern& pattern,
                              int profile,
                              const irr::video::SMaterial& skinMat,
                              const DamageContext& ctx,
-                             const irr::core::vector3df& centre)
+                             const irr::core::vector3df& centre,
+                             const ParentMotion& parent)
 {
 	using namespace irr;
 
@@ -594,6 +602,21 @@ void FractureManager::launch(const FracturePattern& pattern,
 			rng->getFloat(-spin, spin),
 			rng->getFloat(-spin, spin),
 			rng->getFloat(-spin, spin));
+
+		// --- Inherited motion ---------------------------------------------------
+		// The burst above is relative to the PROP. Without this a crate breaking
+		// mid-throw or mid-tumble hands its pieces only the burst, and they snap
+		// from the prop's speed to near standstill on the frame it breaks. Each
+		// piece keeps the rigid-body velocity of its own point (v + w x r), so the
+		// outer pieces of a spinning prop fling off tangentially, and the prop's
+		// spin on top. (Shard rotation is Euler degrees, so adding w as degree
+		// rates is approximate; next to the random spin it reads correctly.)
+		if (parent.valid && s_inheritScale > 0.0f)
+		{
+			const core::vector3df r = worldPos - parent.centreOfMass;
+			shard->velocity += (parent.linear + parent.angular.crossProduct(r)) * s_inheritScale;
+			shard->angularVelocity += parent.angular * (core::RADTODEG * s_inheritScale);
+		}
 
 		// Starts at the prop's own orientation, so frame one of the break looks
 		// exactly like the intact prop before the pieces separate.
@@ -746,8 +769,34 @@ bool FractureManager::fracture(const anax::Entity& entity, const DamageContext& 
 		? mesh.node->getMaterial(0)
 		: irr::video::SMaterial();
 
+	// The prop's motion, read before removeBody() releases the actor. Its
+	// CURRENT (post-solve) velocity: a break from an impact runs after the step
+	// that resolved the collision, so a crate that hit a wall has already
+	// stopped or bounced, and its pieces should too. Only free dynamic bodies:
+	// a PCT_CONVEX static is stored in the same pointer (reinterpret_cast) and
+	// kinematic movers have no velocity of their own.
+	ParentMotion parent;
+	if (entity.hasComponent<PhysicsComponent>())
+	{
+		physx::PxRigidActor* actor =
+			reinterpret_cast<physx::PxRigidActor*>(entity.getComponent<PhysicsComponent>().actor);
+		physx::PxRigidDynamic* body = actor ? actor->is<physx::PxRigidDynamic>() : nullptr;
+
+		if (body && !(body->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC))
+		{
+			const physx::PxVec3 v   = body->getLinearVelocity();
+			const physx::PxVec3 w   = body->getAngularVelocity();
+			const physx::PxVec3 com = body->getGlobalPose().transform(body->getCMassLocalPose().p);
+
+			parent.valid        = true;
+			parent.linear       = core::vector3df(v.x, v.y, v.z);
+			parent.angular      = core::vector3df(w.x, w.y, w.z);
+			parent.centreOfMass = core::vector3df(com.x, com.y, com.z);
+		}
+	}
+
 	launch(*pattern, world, mesh.node->getScale(), mesh.node->getRotation(),
-		texture, profile, skinMat, ctx, centre);
+		texture, profile, skinMat, ctx, centre, parent);
 
 	spawnBreakEffect(profile, centre);
 

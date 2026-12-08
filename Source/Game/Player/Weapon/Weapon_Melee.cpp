@@ -1,6 +1,9 @@
 #include "Weapon_Melee.h"
 
+#include <cmath>
+
 #include "Engine/Engine.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
 
 #include "../CameraFX.h"
 
@@ -162,10 +165,18 @@ void Weapon_Melee::init()
 
 void Weapon_Melee::destroy()
 {
-	RenderManager::Get()->unregisterViewmodelNode(m_mesh.node);
-	m_mesh.node->remove();
+	// WeaponController no longer destroys weapons that were never init()ed,
+	// but a null node here meant exactly that: be safe on our own too.
+	// The id goes with it: before init() the descriptor's id is its default
+	// (0), and freeing that would release some real entity's id.
+	if (m_mesh.node)
+	{
+		RenderManager::Get()->unregisterViewmodelNode(m_mesh.node);
+		m_mesh.node->remove();
+		m_mesh.node = nullptr;
 
-	WorldManager::Get()->freeEntityID(m_descriptor.id);
+		WorldManager::Get()->freeEntityID(m_descriptor.id);
+	}
 }
 
 void Weapon_Melee::update()
@@ -347,6 +358,36 @@ void Weapon_Melee::performStrike()
 	irr::core::vector3df rayEnd = cameraPos + forward * 2.0f;
 
 	RaycastResultData raycastResult = RenderManager::Get()->raycastWorldPosition(cameraPos, rayEnd, true);
+
+	// Cloth is not in the world raycast. The swing cuts it (Phase 4b): a fan
+	// across the view out to where the blade stopped, tilted one way for each
+	// light swing and flat for the heavy; the stab punches a hole instead.
+	{
+		float reach = 2.0f;
+		if (raycastResult.hit)
+			reach = cameraPos.getDistanceFrom(raycastResult.point) + 0.05f;
+		if (reach > 0.3f)
+		{
+			if (m_contactFrame == kStab.contactFrame)
+			{
+				ClothManager::get().shoot(cameraPos, cameraPos + forward * reach, 0.05f);
+			}
+			else
+			{
+				const float roll = m_contactFrame == kLightA.contactFrame ?  0.45f
+				                 : m_contactFrame == kLightB.contactFrame ? -0.45f : 0.0f;
+				irr::core::vector3df right = forward.crossProduct(irr::core::vector3df(0.0f, 1.0f, 0.0f));
+				right.normalize();
+				irr::core::vector3df up = right.crossProduct(forward);
+				up.normalize();
+				const irr::core::vector3df side = right * std::cos(roll) + up * std::sin(roll);
+				const float half = 0.6f;   // ~35 degrees either side
+				ClothManager::get().slashArc(cameraPos,
+					forward * std::cos(half) - side * std::sin(half),
+					forward * std::cos(half) + side * std::sin(half), reach);
+			}
+		}
+	}
 
 	if (raycastResult.hit && raycastResult.node)
 	{

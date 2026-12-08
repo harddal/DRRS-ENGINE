@@ -6,9 +6,15 @@
 #include "Debug/DebugState.h"
 #include "Engine/Renderer/DecalManager.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Engine/Physics/Cloth/ClothManager.h"
+#include "Engine/Physics/ImpactEvents.h"
+#include "Engine/Debug/FrameProfiler.h"
+#include "Engine/Physics/Cloth/ClothTests.h"
 #include "Game/ConstraintTests.h"
+#include "Game/ImpactTests.h"
 #include "Game/Gore/GoreManager.h"
 #include "Game/Gore/FractureManager.h"
+#include "Game/Behavior/HeldProp.h"
 #include "Editor/EditorState.h"
 #include "Editor/EditorGameState.h"
 #include "Game/IntroState.h"
@@ -23,7 +29,9 @@
 
 
 #include <windows.h>
+#include <algorithm>
 #include <fstream>
+#include <vector>
 
 Engine* Engine::s_Instance = nullptr;
 
@@ -193,7 +201,10 @@ void Engine::update()
 				&& Utility::GetCmdlOptionExists(m_cmdLineArgs, "runtests") && ++testFrames > 30)
 			{
 				testsDone = true;
-				ConstraintTests::run();
+				ConstraintTests::run(Utility::GetCmdlOptionExists(m_cmdLineArgs, "testscenes"));
+				ClothTests::run();         // headless; scene state irrelevant
+				ClothTests::runEngine();   // spawns + removes one cloth entity
+				ImpactTests::run();        // clears the scene again; own floor + cubes
 				if (Utility::GetCmdlOptionExists(m_cmdLineArgs, "exitaftertests"))
 					exit();
 			}
@@ -201,22 +212,42 @@ void Engine::update()
 
 		// -diagexec: run each line of config/diag_exec.cfg as a console command once
 		// the scene has had 120 frames to load. For automated renderer bisects
-		// (present flicker investigation); '#' lines are comments.
+		// (present flicker investigation); '#' lines are comments. "wait <frames>"
+		// pauses the script, so a command can act on a scene loaded by an earlier
+		// line. Function-local state on purpose: no Engine layout change.
 		{
-			static bool execDone   = false;
-			static int  execFrames = 0;
-			if (!execDone && ++execFrames > 120 && Utility::GetCmdlOptionExists(m_cmdLineArgs, "diagexec"))
+			static bool                    execLoaded = false;
+			static int                     execFrames = 0;
+			static int                     execWait   = 0;
+			static size_t                  execNext   = 0;
+			static double                  execSleepUntil = 0.0;   // "sleep <seconds>": wall clock, ms
+			static std::vector<std::string> execLines;
+			if (!execLoaded && ++execFrames > 120 && Utility::GetCmdlOptionExists(m_cmdLineArgs, "diagexec"))
 			{
-				execDone = true;
+				execLoaded = true;
 				std::ifstream in("config/diag_exec.cfg");
 				std::string line;
 				while (std::getline(in, line))
 				{
 					if (!line.empty() && line.back() == '\r') line.pop_back();
 					if (line.empty() || line[0] == '#') continue;
-					spdlog::info("diagexec: {}", line);
-					m_gameConsole.executeCommand(line);
+					execLines.push_back(line);
 				}
+			}
+			if (execWait > 0)
+				--execWait;
+			// "sleep <seconds>" waits WALL time: frame counts mean nothing once
+			// vsync is off (perf measurements).
+			while (execWait == 0 && GetCounter() >= execSleepUntil && execNext < execLines.size())
+			{
+				const std::string& cmd = execLines[execNext++];
+				spdlog::info("diagexec: {}", cmd);
+				if (cmd.compare(0, 5, "wait ") == 0)
+					execWait = (std::max)(1, atoi(cmd.c_str() + 5));
+				else if (cmd.compare(0, 6, "sleep ") == 0)
+					execSleepUntil = GetCounter() + atof(cmd.c_str() + 6) * 1000.0;
+				else
+					m_gameConsole.executeCommand(cmd);
 			}
 		}
 
@@ -313,15 +344,36 @@ void Engine::update()
 				m_renderManager.clearGame2DWriteBuffer();
 
 				// Update world and game logic
-				m_worldManager.update(subDeltaMs);
-				m_stateManager.update(subDeltaMs);
+				{
+					FrameProfiler::Scope prof(FrameProfiler::WORLD);
+					m_worldManager.update(subDeltaMs);
+				}
+				{
+					FrameProfiler::Scope prof(FrameProfiler::STATE);
+					m_stateManager.update(subDeltaMs);
+				}
 
 				// Physics update
 				if (m_isGameMode)
 				{
 					m_currentPhysicsTick = GetCounter();
-					m_physicsManager.update(subDeltaMs);
+					{
+						FrameProfiler::Scope prof(FrameProfiler::PHYSICS);
+						m_physicsManager.update(subDeltaMs);
+					}
 					physicsMs += static_cast<irr::f32>(GetCounter() - m_currentPhysicsTick);
+
+					// Contacts queued during this step's fetchResults (every PhysX
+					// substep, merged per shape pair) go to their listeners now,
+					// outside the callback, where gameplay may touch the scene.
+					ImpactEvents::dispatch(subDeltaMs);
+
+					// Cloth AFTER PhysX: it reads the poses just produced and
+					// (Phase 3) queues forces for the next simulate(). Timed
+					// separately - see cloth_stats - so it doesn't inflate the
+					// physics figure.
+					FrameProfiler::Scope prof(FrameProfiler::CLOTH);
+					ClothManager::get().update(subDeltaMs);
 				}
 			}
 
@@ -329,6 +381,7 @@ void Engine::update()
 				m_physicsTime = physicsMs;
 
 			m_accumulator -= m_fixedTimeStep;
+			FrameProfiler::addTick();
 		}
 		
 		// Only swap the render buffer when logic actually produced new content
@@ -352,7 +405,18 @@ void Engine::update()
 		m_deltaTime = variableDeltaMs;
 		
 		// Update UI with variable timestep (for smooth UI interactions)
-		m_stateManager.updateUI(m_deltaTime);
+		{
+			FrameProfiler::Scope prof(FrameProfiler::UI);
+			m_stateManager.updateUI(m_deltaTime);
+		}
+
+		// Cloth, once per RENDERED frame like updateUI: reconcile entity cloth,
+		// step the editor preview, push positions into the meshes, debug lines
+		// (overlay lines are consumed and cleared by this frame's draw()).
+		{
+			FrameProfiler::Scope prof(FrameProfiler::CLOTH_FRAME);
+			ClothManager::get().frame(m_deltaTime, m_isGameMode);
+		}
 
 		// Render unconditionally.
 		//
@@ -381,11 +445,18 @@ void Engine::update()
 		// delta instead. m_deltaTime is back to real frame time at this point,
 		// hence the explicit multiply - and everything NOT yet migrated keeps
 		// riding setSpeed(), which is why both mechanisms have to agree.
-		m_worldManager.updateAnimation(m_deltaTime * effectiveScale);
+		{
+			FrameProfiler::Scope prof(FrameProfiler::ANIMATION);
+			m_worldManager.updateAnimation(m_deltaTime * effectiveScale);
+		}
 
 		m_currentRenderTick = GetCounter();
-		m_renderManager.draw(m_deltaTime);
+		{
+			FrameProfiler::Scope prof(FrameProfiler::DRAW);
+			m_renderManager.draw(m_deltaTime);
+		}
 		m_renderTime = static_cast<irr::f32>(GetCounter() - m_currentRenderTick);
+		FrameProfiler::endFrame(GetCounter() - m_currentTick);   // before any frame-limiter spin
 
 		// Frame rate limiting (spin-wait using high-performance counter)
 		int frameLimit = m_renderManager.Get()->getConfiguration().frameLimit;
@@ -587,6 +658,10 @@ void Engine::clearScene()
 	if (FractureManager::Get())
 		FractureManager::Get()->clearScene();
 
+	// Cloth instances own no scene nodes yet (Phase 0), but they belong to the
+	// level being torn down, and from Phase 3 they hold PhysX actor pointers.
+	ClothManager::get().clear();
+
 	// Squads hold anax handles into the scene being torn down. They would prune
 	// themselves as members stopped asking, but there is no reason to carry a
 	// level's worth of them across a mode switch.
@@ -601,6 +676,12 @@ void Engine::clearScene()
 	ConstraintManager::get().clear();
 
 	WorldManager::Get()->killAllEntities();
+
+	// Rifles and dynamite dropped by dead NPCs: raw root nodes owned by no
+	// entity, like gibs. After the entities die (a carrier dying in teardown
+	// can still drop one), before the PhysX scene goes (their bodies are
+	// released against it).
+	HeldProp::clearDropped();
 
 	// Safety net: any viewmodel/LDR-effect registration still alive here points
 	// at a node deleted with the scene — drop them before the next render pass.

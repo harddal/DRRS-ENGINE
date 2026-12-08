@@ -1,5 +1,6 @@
 #pragma once
 
+#include <unordered_map>
 #include <unordered_set>
 
 #include <SColor.h>
@@ -8,6 +9,27 @@
 #include <vector>
 
 namespace irr { namespace scene { class ISceneNode; } }
+
+#include <vector3d.h>
+
+// F8 link-arrow colours. Red is reserved for broken links; arrowheads are white.
+namespace EntityLinkColors
+{
+	const irr::video::SColor logic(255, 0, 200, 255);      // LogicComponent::receiver
+	const irr::video::SColor triggered(255, 0, 255, 100);  // TriggerZoneComponent::triggered_entity
+	const irr::video::SColor detect(255, 255, 0, 255);     // TriggerZoneComponent::entity
+	const irr::video::SColor behavior(255, 170, 130, 255); // behaviour ENTITY / ENTITY_LIST props (patrol routes)
+	const irr::video::SColor brush(255, 255, 150, 0);      // trigger Brush::receiver
+	const irr::video::SColor broken(255, 255, 40, 40);     // unresolved target name
+}
+
+// One F8 arrow origin: everything one link field points at.
+struct EntityLinkSource
+{
+	irr::core::vector3df     pos;
+	std::vector<std::string> tokens;
+	irr::video::SColor       color;
+};
 
 #include "anax/anax.hpp"
 
@@ -70,6 +92,12 @@ public:
 	// Called by WorldManager every logic tick (unlike update(), which is
 	// game-mode only) so the view also works in the pure editor.
 	void drawEntityLinkDebug();
+
+	// What drawEntityLinkDebug draws, without drawing it (or the F8/editor
+	// gates): one source per non-empty link field, plus every entity name's
+	// positions for resolving targets. Split out so the self-tests can check it.
+	static void collectEntityLinkSources(std::vector<EntityLinkSource>& sources,
+	                                     std::unordered_map<std::string, std::vector<irr::core::vector3df>>* nameToPositions = nullptr);
 private:
 	irr::f32 m_current, m_last, m_time;
 

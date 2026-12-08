@@ -204,6 +204,14 @@ void WorldManager::serializeEntity(Entity& entity, XMLOutputArchive& archive, bo
             archive.finishNode();
         }
 
+        if (entity.hasComponent<ClothComponent>())
+        {
+            archive.setNextName("cloth");
+            archive.startNode();
+            archive(entity.getComponent<ClothComponent>());
+            archive.finishNode();
+        }
+
         if (entity.hasComponent<SkyboxComponent>())
         {
             archive.setNextName("skybox");

@@ -7,6 +7,7 @@
 #include "PxPhysics.h"
 #include "ScriptExceptions.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Game/Physics/ImpactScript.h"
 #include "angelscript/sdk/add_on/scriptarray/scriptarray.h"
 
 #include <unordered_set>
@@ -315,6 +316,15 @@ static void AS_Constraint_SetServo(ConstraintHandle h, float targetDeg, float st
     ConstraintManager::get().setServo(h, targetDeg, stiffness, maxTorque);
 }
 
+// onImpact context (ImpactScript.h): valid only during an onImpact call.
+static float     AS_Impact_Speed()        { return ImpactScript::speed(); }
+static int       AS_Impact_Other()        { return ImpactScript::other(); }
+static vector3df AS_Impact_Point()        { return ImpactScript::point(); }
+static vector3df AS_Impact_Normal()       { return ImpactScript::normal(); }
+static int       AS_Impact_Surface()      { return ImpactScript::surface(); }
+static int       AS_Impact_OtherSurface() { return ImpactScript::otherSurface(); }
+static float     AS_Impact_Mass()         { return ImpactScript::mass(); }
+
 void ScriptBindings::RegisterPhysX(asIScriptEngine* engine)
 {
     engine->SetDefaultNamespace("physx");
@@ -346,6 +356,15 @@ void ScriptBindings::RegisterPhysX(asIScriptEngine* engine)
     engine->RegisterGlobalFunction("bool constraintValid(uint handle)", asFUNCTION(AS_Constraint_Valid), asCALL_CDECL);
     engine->RegisterGlobalFunction("int constraintRemoveAll(int entity)", asFUNCTION(AS_Constraint_RemoveAll), asCALL_CDECL);
     engine->RegisterGlobalFunction("void constraintSetMotor(uint handle, float degreesPerSecond, float torque)", asFUNCTION(AS_Constraint_SetMotor), asCALL_CDECL);
+
+    // onImpact(int) context getters; outside the call: 0 / -1 / zero vector.
+    engine->RegisterGlobalFunction("float impactSpeed()", asFUNCTION(AS_Impact_Speed), asCALL_CDECL);
+    engine->RegisterGlobalFunction("int impactOther()", asFUNCTION(AS_Impact_Other), asCALL_CDECL);
+    engine->RegisterGlobalFunction("vector3d impactPoint()", asFUNCTION(AS_Impact_Point), asCALL_CDECL);
+    engine->RegisterGlobalFunction("vector3d impactNormal()", asFUNCTION(AS_Impact_Normal), asCALL_CDECL);
+    engine->RegisterGlobalFunction("int impactSurface()", asFUNCTION(AS_Impact_Surface), asCALL_CDECL);
+    engine->RegisterGlobalFunction("int impactOtherSurface()", asFUNCTION(AS_Impact_OtherSurface), asCALL_CDECL);
+    engine->RegisterGlobalFunction("float impactMass()", asFUNCTION(AS_Impact_Mass), asCALL_CDECL);
     engine->RegisterGlobalFunction("void constraintSetLength(uint handle, float length)", asFUNCTION(AS_Constraint_SetLength), asCALL_CDECL);
     engine->RegisterGlobalFunction("void constraintSetDrive(uint handle, int direction)", asFUNCTION(AS_Constraint_SetDrive), asCALL_CDECL);
 

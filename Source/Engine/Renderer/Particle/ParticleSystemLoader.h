@@ -17,6 +17,12 @@ struct ParticleLoadResult
 class ParticleSystemLoader
 {
 public:
+    // Stamped into MaterialTypeParam2 of a group whose .psys says
+    // softParticles=false. EMT_ONETEXTURE_BLEND only reads MaterialTypeParam,
+    // so Param2 is free; ParticleManager::setSoftParticleShader() checks it so
+    // the runtime toggle cannot turn an opted-out ground decal soft again.
+    static constexpr float kHardEdgeMark = 1.0f;
+
     // Reads a .psys file and builds a SPARK IRRSystem registered with the SPK factory.
     // The returned baseID is a disabled, invisible template — clone it with SPK_Copy
     // for each active instance and destroy clones with SPK_Destroy when done.

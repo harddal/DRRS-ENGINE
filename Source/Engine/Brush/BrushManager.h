@@ -199,6 +199,9 @@ public:
     // recompile — an edited chunk's bake is stale by definition.
     void clearChunkLightmap(BrushChunk& chunk);
 
+    // clearChunkLightmap on every chunk; returns how many had one.
+    size_t clearAllChunkLightmaps();
+
     // All compiled chunk nodes — shadow occluders for the baker regardless of
     // whether the chunk itself receives a lightmap.
     std::vector<irr::scene::IAnimatedMeshSceneNode*> getOccluderNodes();

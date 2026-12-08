@@ -78,10 +78,10 @@ public:
     size_t killParticlesWhere(uint32_t handle,
                               const std::function<bool(const irr::core::vector3df&)>& shouldKill);
 
-    // Hardware depth test on/off for every group's renderer in an instance.
-    // EFFECT-WIDE, like setScale(): the renderer is shared with the template
-    // and every clone. Off is only safe while usesSoftParticleShader() holds,
-    // because the soft fade against the prepass is then what occludes.
+    // Hardware depth test on/off for every group's renderer in one instance.
+    // Per instance: every spawn owns its renderers (see setScale()). Off is only
+    // safe while usesSoftParticleShader() holds, because the soft fade against
+    // the prepass is then what occludes.
     void setDepthTest(uint32_t handle, bool enabled);
 
     // True when every group of 'handle' renders with the soft-particle shader.
@@ -90,6 +90,13 @@ public:
     // Force-destroy a specific active instance before it naturally finishes.
     void destroy(uint32_t handle);
 
+    // Graceful stop: empty every emitter's tank so nothing new is born, and let
+    // the particles already alive finish their lives. The instance stops
+    // looping / being persistent and is reaped once SPARK reports it asleep,
+    // so the handle dies by itself a moment later. Callers usually forget the
+    // handle right after calling this.
+    void stopEmitting(uint32_t handle);
+
     // Tick all active instances. Called from WorldManager::update() each game frame.
     void update(float dt);
 
@@ -97,30 +104,34 @@ public:
     // Call on scene unload / game shutdown.
     void clear();
 
-    // Reposition an active looping effect. No-op if handle is 0 or not found. O(1) lookup.
+    // Reposition an active effect. No-op if handle is 0 or not found. O(1) lookup.
     void setPosition(uint32_t handle, const irr::core::vector3df& pos);
+
+    // Orient an active effect (Euler degrees, Irrlicht convention). The system
+    // is world-transformed, so SPARK carries emitter zones, emitter directions
+    // and local modifiers round with it; group gravity stays world-space and
+    // "fixed" quads (ground decals) keep their authored look vector.
+    // Survives the re-copy of a looping instance.
+    void setRotation(uint32_t handle, const irr::core::vector3df& eulerDeg);
 
     // Override the emission direction on all spheric/straight emitters in an active instance.
     // No-op if handle is 0 or not found. Call immediately after spawn() for directional effects.
     void setEmitterDirection(uint32_t handle, const irr::core::vector3df& dir);
 
-    // Scale zone dimensions, renderer quad sizes, and emitter forces for an effect.
-    // Point-renderer effects are unaffected (no runtime size getter in SPARK).
+    // Scale zone dimensions, renderer quad sizes, and emitter forces of ONE
+    // live instance. Point-renderer effects are unaffected (no runtime size
+    // getter in SPARK).
     //
-    // IMPORTANT — this is EFFECT-WIDE, not per-instance. SPARK's Group copy
-    // constructor copies the renderer, model and emitter POINTERS, so every
-    // SPK_Copy clone shares them with the base template and with each other.
-    // There is no such thing as scaling one live clone: the newest call wins for
-    // every instance of that effect, and the scale persists on the template.
+    // 'scale' is ABSOLUTE and measured against the effect as authored in its
+    // .psys -- 1.0 restores the file's values, 2.0 is twice them. Passing the
+    // same scale twice is a no-op, and a looping instance keeps it across its
+    // re-copies.
     //
-    // 'scale' is therefore ABSOLUTE and measured against the effect as authored
-    // in its .psys — 1.0 restores the file's values, 2.0 is twice them. Passing
-    // the same scale twice is a no-op.
-    //
-    // (This used to multiply from current values, which — because the renderer is
-    // shared — compounded on every single spawn. A wound spraying at 0.5 shrank
-    // the shared blood template to 0.5^n and the effect vanished after a handful
-    // of shots. Explosions scaled by TurretBehavior decayed the same way.)
+    // History: the loader used to mark renderers shared, so every SPK_Copy clone
+    // drew with the template's renderer and quad size was effect-wide ("newest
+    // setScale wins for every instance"). Renderers are now per instance
+    // (ParticleSystemLoader::buildRenderer); emitters and zones always were --
+    // SPK_Group::copyChildren deep-clones everything that is not shared.
     void setScale(uint32_t handle, float scale);
 
 private:
@@ -128,12 +139,6 @@ private:
     {
         SPK::SPK_ID baseID    = SPK::NO_ID;
         float       updateRate = 1.0f;
-
-        // Scale currently baked into this effect's shared renderer/zones/emitters,
-        // relative to the authored .psys. Lets setScale() convert an absolute
-        // request into the delta it has to multiply by, so repeated calls cannot
-        // compound. Reset to 1.0 whenever the effect is re-loaded from file.
-        float appliedScale = 1.0f;
     };
 
     struct ActiveInstance
@@ -144,7 +149,19 @@ private:
         bool         loop       = false;
         bool         persistent = false; // survives going idle; see spawnPersistent()
         std::string  effectName;
+
+        // Per-instance overrides, re-applied when a looping instance is re-copied
+        // from its (never modified) base template.
+        float                appliedScale = 1.0f; // relative to the authored .psys
+        irr::core::vector3df rotation;            // Euler degrees
+        bool                 hasDirection = false;
+        irr::core::vector3df direction;
     };
+
+    // Multiply one system's quad sizes, emitter zones and forces by 'delta'.
+    static void scaleSystem(SPK::System* sys, float delta);
+    // setEmitterDirection() on a bare system.
+    static void directSystem(SPK::System* sys, const irr::core::vector3df& dir);
 
     std::unordered_map<std::string, BaseEffect>  m_effects;
     std::unordered_map<uint32_t, ActiveInstance> m_instances;

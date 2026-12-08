@@ -21,6 +21,11 @@ namespace GLExt
     void (__stdcall* BindBufferBase)(GLenum, GLuint, GLuint)                           = nullptr;
     GLuint (__stdcall* GetUniformBlockIndex)(GLuint, const GLchar*)                    = nullptr;
     void   (__stdcall* UniformBlockBinding)(GLuint, GLuint, GLuint)                    = nullptr;
+    void (__stdcall* GenQueries)(GLsizei, GLuint*)                                     = nullptr;
+    void (__stdcall* DeleteQueries)(GLsizei, const GLuint*)                            = nullptr;
+    void (__stdcall* QueryCounter)(GLuint, GLenum)                                     = nullptr;
+    void (__stdcall* GetQueryObjectiv)(GLuint, GLenum, GLint*)                         = nullptr;
+    void (__stdcall* GetQueryObjectui64v)(GLuint, GLenum, unsigned long long*)         = nullptr;
 
     static bool s_loaded = false;
 
@@ -52,6 +57,11 @@ namespace GLExt
         GLEXT_LOAD(BindBufferBase,       "glBindBufferBase");
         GLEXT_LOAD(GetUniformBlockIndex, "glGetUniformBlockIndex");
         GLEXT_LOAD(UniformBlockBinding,  "glUniformBlockBinding");
+        GLEXT_LOAD(GenQueries,           "glGenQueries");
+        GLEXT_LOAD(DeleteQueries,        "glDeleteQueries");
+        GLEXT_LOAD(QueryCounter,         "glQueryCounter");
+        GLEXT_LOAD(GetQueryObjectiv,     "glGetQueryObjectiv");
+        GLEXT_LOAD(GetQueryObjectui64v,  "glGetQueryObjectui64v");
         #undef GLEXT_LOAD
 
         s_loaded = ok;

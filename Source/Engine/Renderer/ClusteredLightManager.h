@@ -3,9 +3,10 @@
 // Clustered forward lighting.
 //
 // Once per frame (before any scene pass) update() gathers every visible light
-// from the scene graph, assigns each to the view-space froxels its radius
-// touches, and uploads three data textures the fragment shaders read with
-// texelFetch:
+// whose radius reaches the view frustum, keeps the MAX_LIGHTS most important
+// (brightness x radius / distance; the tail of the budget fades out rather
+// than popping), assigns each to the view-space froxels its radius touches,
+// and uploads three data textures the fragment shaders read with texelFetch:
 //
 //   unit 8  tLightData     RGBA32F, 4 texels per light:
 //                            t0 = view-space pos.xyz, radius
@@ -86,6 +87,7 @@ private:
     float m_sliceScale = 1.0f, m_sliceBias = 0.0f;
     int   m_lightCount = 0;
     bool  m_indexOverflowWarned = false;
+    bool  m_lightCapWarned      = false;   // more than MAX_LIGHTS in view, logged once
 
     unsigned int m_texLightData = 0;
     unsigned int m_texGrid      = 0;

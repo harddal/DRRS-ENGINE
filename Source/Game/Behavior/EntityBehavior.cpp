@@ -9,7 +9,9 @@ std::string BehaviorProperty::toString() const
     case BehaviorPropType::INT:    return std::to_string(*static_cast<int*>(ptr));
     case BehaviorPropType::FLOAT:  return std::to_string(*static_cast<float*>(ptr));
     case BehaviorPropType::BOOL:   return *static_cast<bool*>(ptr) ? "1" : "0";
-    case BehaviorPropType::STRING: return *static_cast<std::string*>(ptr);
+    case BehaviorPropType::STRING:
+    case BehaviorPropType::ENTITY:
+    case BehaviorPropType::ENTITY_LIST: return *static_cast<std::string*>(ptr);
     case BehaviorPropType::VECTOR3:
     {
         auto* v = static_cast<irr::core::vector3df*>(ptr);
@@ -27,7 +29,9 @@ void BehaviorProperty::applyFromString(const std::string& s)
     case BehaviorPropType::INT:    *static_cast<int*>(ptr)    = std::stoi(s); break;
     case BehaviorPropType::FLOAT:  *static_cast<float*>(ptr)  = std::stof(s); break;
     case BehaviorPropType::BOOL:   *static_cast<bool*>(ptr)   = (s == "1");   break;
-    case BehaviorPropType::STRING: *static_cast<std::string*>(ptr) = s;       break;
+    case BehaviorPropType::STRING:
+    case BehaviorPropType::ENTITY:
+    case BehaviorPropType::ENTITY_LIST: *static_cast<std::string*>(ptr) = s; break;
     case BehaviorPropType::VECTOR3:
     {
         auto* v = static_cast<irr::core::vector3df*>(ptr);
