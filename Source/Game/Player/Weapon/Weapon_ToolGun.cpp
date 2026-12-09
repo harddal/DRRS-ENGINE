@@ -108,7 +108,7 @@ void Weapon_ToolGun::init()
 	// under the crosshair at the default 72 degree FOV. Computed, not yet seen
 	// in game — tune with F2. The gravity-gun stand-in (centre origin, 1.0
 	// long) would sit too far forward under these numbers.
-	m_viewPositionOffset = irr::core::vector3df(0.1600f, -0.2600f, 0.2000f);
+	m_viewPositionOffset = irr::core::vector3df(0.5600f, -1.7000f, 1.3950f);
 	m_viewRotationOffset = irr::core::vector3df(0.0f, 180.0f, 0.0f);
 	m_viewScaleOffset    = irr::core::vector3df(1.0f, 1.0f, 1.0f);
 

@@ -83,6 +83,7 @@ void WeaponEffects::init(irr::scene::IAnimatedMeshSceneNode* weaponNode, const W
 			m_muzzleNode = m_weaponNode;
 		}
 		createFlashNodes();
+		createFlashMeshNodes();
 	}
 
 	// Pre-build tracer pool (unit-length planes, Z-scaled per frame)
@@ -199,9 +200,196 @@ void WeaponEffects::createFlashNodes()
 	}
 }
 
+// One mesh flash node per desc.flashMeshes entry. The source geometry is
+// copied, flattened into a single S3DVertex buffer and NORMALISED so the
+// descriptor's numbers mean the same thing for any flash asset:
+//   apex at the origin, opening along -Z, exactly 1 unit across the mouth,
+//   length kept in the asset's own proportion.
+// The bore axis is found rather than assumed. A flash fans out from an apex
+// at (or near) its origin, so its bounding box is centred ON the origin
+// across the bore and pushed OFF it along the bore; the axis with the largest
+// centre-offset-to-extent ratio is the bore, and the sign of that offset is
+// the direction it opens in.
+//
+// Additive (ADD_COLOR, GL_ONE / GL_ONE_MINUS_SRC_COLOR) because the flash
+// textures have black backgrounds: black adds nothing, so there is no alpha
+// sorting against the gun or other effects to get wrong. That blend ignores
+// alpha and material colours, so brightness lives in the vertex colours —
+// hence a private mesh per node, and EHM_NEVER so the per-frame write costs
+// nothing to upload.
+void WeaponEffects::createFlashMeshNodes()
+{
+	if (!m_muzzleNode || m_desc.flashMeshCount <= 0 || !m_flashMeshNodes.empty())
+		return;
+
+	auto* smgr   = RenderManager::Get()->sceneManager();
+	auto* driver = RenderManager::Get()->driver();
+	const int count = std::min(m_desc.flashMeshCount, (int)WeaponEffectsDesc::kMaxFlashMeshes);
+
+	for (int i = 0; i < count; ++i)
+	{
+		const char* path = m_desc.flashMeshes[i];
+		if (!path || !*path)
+			continue;
+
+		// loadMesh, not smgr->getMesh(): the scene manager has no glTF loader
+		// registered — .glb goes through RenderManager's GltfImport/Assimp pair.
+		irr::scene::IAnimatedMesh* src = RenderManager::Get()->loadMesh(path);
+		irr::scene::IMesh* srcMesh = src ? src->getMesh(0) : nullptr;
+		if (!srcMesh || srcMesh->getMeshBufferCount() == 0)
+		{
+			spdlog::warn("WeaponEffects: flash mesh '{}' failed to load", path);
+			continue;
+		}
+		const bool skinned = src->getMeshType() == irr::scene::EAMT_SKINNED;
+
+		// --- Flatten ----------------------------------------------------------
+		std::vector<irr::core::vector3df> pos;
+		std::vector<irr::core::vector2df> uv;
+		std::vector<irr::u32> idx;
+		for (irr::u32 b = 0; b < srcMesh->getMeshBufferCount(); ++b)
+		{
+			irr::scene::IMeshBuffer* mb = srcMesh->getMeshBuffer(b);
+			const irr::u32 base = (irr::u32)pos.size();
+			for (irr::u32 v = 0; v < mb->getVertexCount(); ++v)
+			{
+				irr::core::vector3df p = mb->getPosition(v);
+				// GltfImport bakes static node transforms into the vertices, so
+				// this is identity for a static flash — applied anyway so a
+				// rigidly-animated source cannot land at its bind pose.
+				if (skinned)
+					static_cast<irr::scene::SSkinMeshBuffer*>(mb)->Transformation.transformVect(p);
+				pos.push_back(p);
+				uv.push_back(mb->getTCoords(v));
+			}
+			if (mb->getIndexType() == irr::video::EIT_32BIT)
+			{
+				const irr::u32* ind = reinterpret_cast<const irr::u32*>(mb->getIndices());
+				for (irr::u32 k = 0; k < mb->getIndexCount(); ++k) idx.push_back(base + ind[k]);
+			}
+			else
+			{
+				const irr::u16* ind = mb->getIndices();
+				for (irr::u32 k = 0; k < mb->getIndexCount(); ++k) idx.push_back(base + ind[k]);
+			}
+		}
+		if (pos.empty() || pos.size() > 65535)
+		{
+			spdlog::warn("WeaponEffects: flash mesh '{}' has {} vertices — skipped", path, pos.size());
+			continue;
+		}
+
+		// --- Normalise --------------------------------------------------------
+		irr::core::aabbox3df box(pos[0]);
+		for (const auto& p : pos) box.addInternalPoint(p);
+		const irr::core::vector3df c = box.getCenter();
+		const irr::core::vector3df e = box.getExtent();
+		const float cv[3] = { c.X, c.Y, c.Z };
+		const float ev[3] = { e.X, e.Y, e.Z };
+
+		int bore = 2;
+		float best = -1.0f;
+		for (int k = 0; k < 3; ++k)
+		{
+			const float r = std::fabs(cv[k]) / std::max(ev[k], 1.0e-6f);
+			if (r > best) { best = r; bore = k; }
+		}
+		const float dir = (cv[bore] < 0.0f) ? -1.0f : 1.0f;
+		const int a = (bore + 1) % 3, b = (bore + 2) % 3;
+		const float width = std::max(std::max(ev[a], ev[b]), 1.0e-6f);
+
+		float nearEnd = 1.0e30f;
+		for (const auto& p : pos)
+		{
+			const float pv[3] = { p.X, p.Y, p.Z };
+			nearEnd = std::min(nearEnd, pv[bore] * dir);
+		}
+
+		auto* buf = new irr::scene::SMeshBuffer();
+		buf->Vertices.reallocate((irr::u32)pos.size());
+		for (size_t v = 0; v < pos.size(); ++v)
+		{
+			const float pv[3] = { pos[v].X, pos[v].Y, pos[v].Z };
+			const irr::core::vector3df np(
+				(pv[a] - cv[a]) / width,
+				(pv[b] - cv[b]) / width,
+				-(pv[bore] * dir - nearEnd) / width);
+			buf->Vertices.push_back(irr::video::S3DVertex(
+				np, irr::core::vector3df(0.0f, 0.0f, -1.0f), m_desc.flashMeshColor, uv[v]));
+		}
+		buf->Indices.reallocate((irr::u32)idx.size());
+		for (irr::u32 k : idx)
+			buf->Indices.push_back((irr::u16)k);
+		buf->recalculateBoundingBox();
+		buf->setHardwareMappingHint(irr::scene::EHM_NEVER);
+
+		auto* mesh = new irr::scene::SMesh();
+		mesh->addMeshBuffer(buf);
+		buf->drop();
+		mesh->recalculateBoundingBox();
+
+		irr::scene::IMeshSceneNode* node =
+			smgr->addMeshSceneNode(mesh, m_muzzleNode, -1, activeMuzzleOffset());
+		mesh->drop();
+		if (!node)
+			continue;
+
+		node->grab();   // see destroy()
+		node->setAutomaticCulling(irr::scene::EAC_OFF);
+		node->setMaterialFlag(irr::video::EMF_LIGHTING, false);
+		node->setMaterialFlag(irr::video::EMF_ZWRITE_ENABLE, false);
+		node->setMaterialFlag(irr::video::EMF_BACK_FACE_CULLING, false); // seen from inside AND out
+		node->setMaterialFlag(irr::video::EMF_FOG_ENABLE, false);
+		node->setMaterialFlag(irr::video::EMF_BLEND_OPERATION, true);
+		node->setMaterialType(irr::video::EMT_TRANSPARENT_ADD_COLOR);
+
+		const char* texPath = m_desc.flashMeshTextures[i];
+		irr::video::ITexture* tex = (texPath && *texPath) ? driver->getTexture(texPath) : nullptr;
+		if (!tex)
+			spdlog::warn("WeaponEffects: flash mesh texture '{}' not found", texPath ? texPath : "(null)");
+		node->setMaterialTexture(0, tex);
+		node->setVisible(false);
+
+		// Same reason as the billboard: drawn onto the tonemapped LDR backbuffer,
+		// so the sRGB flash texture is not double-encoded and additive blending
+		// is not crushed by the tonemap curve.
+		RenderManager::Get()->registerLDREffectNode(node);
+		m_flashMeshNodes.push_back(node);
+	}
+}
+
+void WeaponEffects::setFlashMeshBrightness(irr::scene::IMeshSceneNode* node, float brightness)
+{
+	if (!node || !node->getMesh())
+		return;
+	brightness = std::max(0.0f, std::min(1.0f, brightness));
+	const irr::video::SColor& tint = m_desc.flashMeshColor;
+	const irr::video::SColor c(255,
+		(irr::u32)(tint.getRed()   * brightness),
+		(irr::u32)(tint.getGreen() * brightness),
+		(irr::u32)(tint.getBlue()  * brightness));
+
+	irr::scene::IMeshBuffer* mb = node->getMesh()->getMeshBuffer(0);
+	auto* v = static_cast<irr::video::S3DVertex*>(mb->getVertices());
+	for (irr::u32 i = 0; i < mb->getVertexCount(); ++i)
+		v[i].Color = c;
+	mb->setDirty(irr::scene::EBT_VERTEX);
+}
+
 void WeaponEffects::destroy()
 {
 	m_shellMeshExtent = irr::core::vector3df(0.0f, 0.0f, 0.0f);
+
+	for (auto* node : m_flashMeshNodes)
+	{
+		RenderManager::Get()->unregisterLDREffectNode(node);
+		node->remove();
+		node->drop();
+	}
+	m_flashMeshNodes.clear();
+	m_flashMeshLit       = -1;
+	m_flashMeshTime      = 1.0e9f;
+	m_flashMeshCountdown = 1;
 
 	// EVERY NODE HERE IS GRABBED AT CREATION, so remove() + drop() is safe in
 	// any teardown order. A plain remove() is not: the flash hangs off the
@@ -247,6 +435,7 @@ void WeaponEffects::destroy()
 void WeaponEffects::update(float dt)
 {
 	updateFlash(dt);
+	updateFlashMesh(dt);
 	updateTracers(dt);
 	updateShells(dt);
 	updateExplosionLights(dt);
@@ -282,6 +471,64 @@ void WeaponEffects::muzzleFlash()
 	}
 
 	m_flashTime = 0.0f;
+
+	// Mesh flash on top, every flashMeshGapMin..Max shots.
+	if (!m_flashMeshNodes.empty() && --m_flashMeshCountdown <= 0)
+	{
+		auto* rng = Engine::Get()->rng();
+		const int gapMin = std::max(1, m_desc.flashMeshGapMin);
+		m_flashMeshCountdown = rng->getInt(gapMin, std::max(gapMin, m_desc.flashMeshGapMax));
+
+		if (m_flashMeshLit >= 0)
+			m_flashMeshNodes[m_flashMeshLit]->setVisible(false);
+		m_flashMeshLit = rng->getInt(0, (int)m_flashMeshNodes.size() - 1);
+		irr::scene::IMeshSceneNode* node = m_flashMeshNodes[m_flashMeshLit];
+
+		// Roll about the bore first, then any per-weapon re-aim. matrix4's
+		// operator* applies the RIGHT operand first.
+		irr::core::matrix4 orient, roll;
+		orient.setRotationDegrees(m_desc.flashMeshRotation);
+		roll.setRotationDegrees(irr::core::vector3df(0.0f, 0.0f, rng->getFloat(0.0f, 360.0f)));
+		node->setRotation((orient * roll).getRotationDegrees());
+
+		// flashMeshSize is in WORLD units, but the node inherits the muzzle
+		// joint's scale (the viewmodel's model-units-to-world factor), so divide
+		// that back out. Uniform scale assumed — true of every viewmodel here.
+		const irr::core::matrix4& pa = m_muzzleNode->getAbsoluteTransformation();
+		float parentScale = irr::core::vector3df(pa[0], pa[1], pa[2]).getLength();
+		if (parentScale < 1.0e-6f)
+			parentScale = 1.0f;
+		const float s = m_desc.flashMeshSize / parentScale *
+			(1.0f + rng->getFloat(-m_desc.flashMeshSizeVariance, m_desc.flashMeshSizeVariance));
+		node->setScale(irr::core::vector3df(s, s, s * m_desc.flashMeshStretch));
+
+		setFlashMeshBrightness(node, 1.0f);
+		node->setVisible(true);
+		node->updateAbsolutePosition();
+		m_flashMeshTime = 0.0f;
+	}
+}
+
+void WeaponEffects::updateFlashMesh(float dt)
+{
+	if (m_flashMeshLit < 0 || m_flashMeshLit >= (int)m_flashMeshNodes.size())
+		return;
+
+	irr::scene::IMeshSceneNode* node = m_flashMeshNodes[m_flashMeshLit];
+	m_flashMeshTime += dt;
+	if (m_flashMeshTime >= m_desc.flashMeshDuration)
+	{
+		node->setVisible(false);
+		m_flashMeshLit = -1;
+		return;
+	}
+
+	// Same curve as the billboard: full-bright for the first 30%, then a
+	// quadratic falloff. Written into the vertex colours — see createFlashMeshNodes().
+	const float t = m_flashMeshTime / m_desc.flashMeshDuration;
+	float brightness = (t < 0.3f) ? 1.0f : 1.0f - ((t - 0.3f) / 0.7f);
+	brightness *= brightness;
+	setFlashMeshBrightness(node, brightness);
 }
 
 void WeaponEffects::updateFlash(float dt)
@@ -405,6 +652,8 @@ void WeaponEffects::applyMuzzleOffset()
 		m_flashNode->setPosition(offset);
 	if (m_flashLight)
 		m_flashLight->setPosition(offset);
+	for (auto* node : m_flashMeshNodes)
+		node->setPosition(offset);
 }
 
 const irr::core::vector3df& WeaponEffects::shellMeshExtent() const

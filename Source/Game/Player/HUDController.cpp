@@ -73,7 +73,9 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 			}
 
 			// --- CROSSHAIR ---
-			if (!isInventoryDisplayed) {
+			// Not while seated on a mounted gun: the view runs straight through
+			// it, so "Interact" would sit under the crosshair the whole time.
+			if (!isInventoryDisplayed && !(g_PlayerController && g_PlayerController->isMounted())) {
 				/*RenderManager::Get()->renderImage2D(
 					m_crosshair,
 					_crosshair_center_position);*/

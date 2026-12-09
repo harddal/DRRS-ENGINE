@@ -61,4 +61,10 @@ public:
     // turret could return IMPACT_METAL. IMPACT_AUTO (the default) means "no
     // opinion — fall through to texture classification".
     virtual IMPACT_SURFACE bloodType() const { return IMPACT_AUTO; }
+
+    // True when a hit big enough to gib should break the body into its OWN mesh
+    // pieces (GoreManager::shatter) instead of meat chunks: a skeleton whose
+    // bones are separate mesh buffers. Judged on the same one-burst bar as a
+    // gib, and works whatever bloodType() says -- a skeleton bleeds nothing.
+    virtual bool shattersIntoParts() const { return false; }
 };

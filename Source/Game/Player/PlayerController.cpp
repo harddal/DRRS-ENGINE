@@ -308,6 +308,11 @@ void PlayerController::update(float dt)
 		// Weapons stop being ticked while dead; let the one in hand drop what it
 		// is running on its own (the gravity gun's held prop and hum).
 		m_weaponController.onPlayerDeath();
+
+		// A dead gunner lets go. The mount notices through mountOwner().
+		if (m_mountOwner)
+			dismount(m_mountOwner);
+
 		m_targetCrouchHeight = 0.2f;
 		player.getComponent<SoundComponent>().play("die");
 	}
@@ -406,6 +411,11 @@ void PlayerController::update(float dt)
 		if (m_cameraPitch < g_topAngle)    m_cameraPitch = g_topAngle;
 	}
 
+	// Outside the mouse-look gate so the settle into the arc still runs with
+	// the inventory open.
+	if (m_mountOwner)
+		clampViewToMount(dt, currentTime);
+
 	// Build final rotation starting from the clean base (no FX contamination).
 	vector3df cameraRotation(m_cameraPitch, m_cameraYaw, 0.0f);
 
@@ -488,7 +498,8 @@ void PlayerController::update(float dt)
 		targetSpeed = g_walkSpeed;
 	}
 
-	if (!isPlayerLocked())
+	// Not while mounted: the seat walks the player to its stand position itself.
+	if (!isPlayerLocked() && !m_mountOwner)
 	{
 		if (InputManager::Get()->isActionPressed("forward") && !InputManager::Get()->isActionPressed("backward"))
 		{
@@ -581,7 +592,9 @@ void PlayerController::update(float dt)
 		g_hasFallen = true;
 	}
 
-	if (!isPlayerLocked())
+	// Jump, crouch and USE. All three belong to the mount while seated — USE in
+	// particular, which is how the player lets go of it.
+	if (!isPlayerLocked() && !m_mountOwner)
 	{
 		// Track jump input for buffering and reset consumed flag when button released
 		if (InputManager::Get()->isActionPressed("jump"))
@@ -1185,6 +1198,34 @@ void PlayerController::update(float dt)
 		(m_playerVelocity.Z * sinf(moveDirection) + m_playerVelocity.X * sinf(moveDirection + __pi / 2.0f)) * elapsedSeconds,
 		m_playerVelocity.Y * elapsedSeconds,
 		(m_playerVelocity.Z * cosf(moveDirection) + m_playerVelocity.X * cosf(moveDirection + __pi / 2.0f)) * elapsedSeconds);
+
+	// Seated: the horizontal move is replaced by a walk to the stand position.
+	// Through move(), not a teleport, so a stand spot an inch inside a wall just
+	// stops the player short of it rather than putting them in the wall.
+	if (m_mountOwner)
+	{
+		m_playerVelocity.X = 0.0f;
+		m_playerVelocity.Z = 0.0f;
+		cct.displacement.x = 0.0f;
+		cct.displacement.z = 0.0f;
+
+		if (m_mount.hasStand)
+		{
+			const physx::PxExtendedVec3 foot = cct.controller->getFootPosition();
+			const float dx = m_mount.standX - static_cast<float>(foot.x);
+			const float dz = m_mount.standZ - static_cast<float>(foot.z);
+			const float dist = sqrtf(dx * dx + dz * dz);
+
+			// Walk pace, so a gun taken from beside it does not yank the view.
+			const float step = g_walkSpeed * elapsedSeconds;
+			if (dist > 0.005f)
+			{
+				const float k = (dist > step) ? (step / dist) : 1.0f;
+				cct.displacement.x = dx * k;
+				cct.displacement.z = dz * k;
+			}
+		}
+	}
 
 	// Noclip overrides the whole velocity/gravity pipeline: fly along the camera
 	// look vector (pitch included), with jump/crouch as world up/down. Same
@@ -1881,4 +1922,88 @@ void PlayerController::applyPlayerState(const PlayerSaveState& in)
 		ranks.emplace_back(record.id, record.rank);
 
 	SkillSystem::Get()->applyRanks(ranks, in.skillPoints);
+}
+
+// --- Mounted weapon seat -----------------------------------------------------
+
+bool PlayerController::mount(const PlayerMount& m, const void* owner)
+{
+	if (!owner)
+		return false;
+
+	// One seat at a time. The same owner calling again just refreshes the
+	// limits, which is what lets a mount that is itself moving keep them current.
+	if (m_mountOwner && m_mountOwner != owner)
+		return false;
+
+	// Nothing that already owns the player's movement can be interrupted by a
+	// seat: the swim, ladder and noclip paths all drive the capsule themselves.
+	if (m_isDead || m_noclip || m_isSwimming || m_isOnLadder)
+		return false;
+
+	const bool fresh = (m_mountOwner == nullptr);
+
+	m_mount      = m;
+	m_mountOwner = owner;
+
+	if (fresh)
+	{
+		m_mountSettleUntil = static_cast<int>(Engine::Get()->getCurrentTime()) + 400;
+
+		// Momentum would carry the capsule past the stand position.
+		m_playerVelocity.X = 0.0f;
+		m_playerVelocity.Z = 0.0f;
+		m_isDodging = false;
+
+		m_weaponController.setHolstered(true);
+	}
+
+	return true;
+}
+
+void PlayerController::dismount(const void* owner)
+{
+	if (!m_mountOwner || owner != m_mountOwner)
+		return;
+
+	m_mountOwner = nullptr;
+	m_weaponController.setHolstered(false);
+}
+
+void PlayerController::clampViewToMount(float dt, int currentTime)
+{
+	// Yaw relative to the rest facing, wrapped into [-180, 180). m_cameraYaw is
+	// an unbounded accumulator, so it is never compared raw.
+	float rel = m_cameraYaw - m_mount.yawCenter;
+	rel -= 360.0f * floorf((rel + 180.0f) / 360.0f);
+
+	float relClamped = rel;
+	if (m_mount.yawRange < 180.0f)
+		relClamped = irr::core::clamp(rel, -m_mount.yawRange, m_mount.yawRange);
+
+	const float pitchMin = std::max(g_topAngle,    m_mount.pitchCenter - m_mount.pitchUp);
+	const float pitchMax = std::min(g_bottomAngle, m_mount.pitchCenter + m_mount.pitchDown);
+	const float pitchClamped = irr::core::clamp(m_cameraPitch, pitchMin, pitchMax);
+
+	// Past the limit: hard stop, except just after mounting, when the excess
+	// decays instead so the head turns into the arc rather than snapping to it.
+	float yawExcess   = rel - relClamped;
+	float pitchExcess = m_cameraPitch - pitchClamped;
+
+	if (currentTime < m_mountSettleUntil)
+	{
+		const float keep = expf(-12.0f * (dt / 1000.0f));
+		yawExcess   *= keep;
+		pitchExcess *= keep;
+	}
+	else
+	{
+		yawExcess   = 0.0f;
+		pitchExcess = 0.0f;
+	}
+
+	// By the DIFFERENCE, never by rewriting the accumulator to a wrapped value:
+	// anything reading the yaw frame-to-frame would see a 360-degree jump.
+	m_cameraYaw  += (relClamped + yawExcess) - rel;
+	m_cameraPitch = pitchClamped + pitchExcess;
 }

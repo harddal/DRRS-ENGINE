@@ -1,0 +1,214 @@
+ASSET CREDITS
+==============================================================================
+
+SPECIAL THANKS
+
+  DJMaesen
+    Extra credit: the models are amazing.
+    https://sketchfab.com/bumstrum
+    Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+               and CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/)
+
+SKETCHFAB
+
+  99.Miles                CC BY 4.0 - https://sketchfab.com/99.Miles
+  AK                      CC BY 4.0 - https://sketchfab.com/skaf13
+  BLACK LODGE GAMES, LLC  CC BY 4.0
+  Bradley D.              Textures - CC BY 4.0 - https://strideh.itch.io
+  Dari                    CC BY 4.0
+  FinBass                 CC BY 4.0
+  Jonathan Morris         CC BY 4.0 - https://sketchfab.com/jonathanmorris6
+  Jungle Jim              COPYRIGHT TO Jungle Jim - https://sketchfab.com/jungle_jim
+  Kevin.Popescu           CC BY 4.0 - https://sketchfab.com/Kevin.Popescu
+  LowSeb                  CC BY 4.0 - https://sketchfab.com/lowseb
+  lynnthefigs             CC BY 4.0 - https://sketchfab.com/lynnthefigs
+  Marbles studio          CC BY 4.0
+  neutralize              CC BY 4.0 - https://sketchfab.com/neutralize
+  Nicholas-3D             CC BY 4.0
+  s4306270                CC BY 4.0 - https://sketchfab.com/s4306270
+  Slav92                  CC BY 4.0 - https://sketchfab.com/Slav92
+  TLaCroix                CC BY 4.0
+  Vergil190202            CC BY 4.0
+  Vladik                  CC BY 4.0
+  Zhuier                  CC BY 4.0 - https://sketchfab.com/Zhuier
+
+ITCH.IO
+
+  Wenrexa
+
+SOUND
+
+  Epic Stock Media
+  Eric Brosius
+  FascinatedSound
+  Gamemaster Audio
+  GFX Sounds
+  Mechanical Wave
+  Soundroll
+  Stuart Duffield
+  Technological Lord
+  Tommy Sarioglou
+
+LICENCES
+
+  CC BY 4.0       https://creativecommons.org/licenses/by/4.0/
+  CC BY-NC 4.0    https://creativecommons.org/licenses/by-nc/4.0/
+
+ASSET ATTRIBUTIONS
+
+  "[UPDATE] Dirt Road Through Forest" by 99.Miles, CC BY 4.0
+      https://sketchfab.com/3d-models/update-dirt-road-through-forest-c4676cdf7715484382400ff63faffd45
+  "Witches' Cauldron" by AK, CC BY 4.0
+      https://sketchfab.com/3d-models/witches-cauldron-88559ba87aec444f8ed7636fbb58d6b2
+  "Ammo & healthbox" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/ammo-healthbox-0195d3e483e94f68964bbfa1ebb5c6f5
+  "Ammo box" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/ammo-box-54d9dfb79f3b40b39ed95a8224126ba0
+  "Barrel" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/barrel-31f97a56576548c388e057010afc6914
+  "Barrel & Crate" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/barrel-crate-ed9f90ec662b4b3c972b4567899b8293
+  "Cliff" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/cliff-082da1166a814c6e9c9e6c1b38159e4e
+  "Cliff 1" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/cliff-1-45b563714993463ebf23eb4c4fb74973
+  "Cobwebs" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/cobwebs-941c92fcf27b44caafbf6d690ba9593f
+  "Crates" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/crates-bf812d98bfd3449f9a6daf75540174c8
+  "Crates" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/crates-897d146a1ed84de28ce1b7f2c30bdac1
+  "crossbow animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/crossbow-animated-0716aa86b0d1433ea9e4689d06b37ae7
+  "custom lewis" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/custom-lewis-9dfac6d9324640479fe584a2219ea0d4
+  "dual smgs" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/dual-smgs-faf517bf83fd4029b4814f28f09881bb
+  "Dynamite bundle" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/dynamite-bundle-6d333be39e454b458d48ad86f8a78df4
+  "Dynamite stick" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/dynamite-stick-faa5fcd2b4fd4a59afcdc0a60e74669e
+  "Dynamite stick" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/dynamite-stick-e245f8dd8c3342b594ed12aded20052e
+  "Electric pole" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/electric-pole-19be5e32d7a44fcf8c6eb4f83e17bd25
+  "fantasy tree 1" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/fantasy-tree-1-fee2b59583084ae1a755a1b02133a42c
+  "Flat rocks" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/flat-rocks-b76813cc177248418639026b06bc9745
+  "Foetus in jar" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/foetus-in-jar-3e1c777f62a84c30907164e56d21121d
+  "Gallows" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/gallows-b496d60155cb4b2fb5864c3e2c68a0e2
+  "Gallows B" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/gallows-b-7e3fb43ce01d4b8d89967be8375c2d04
+  "Generator" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/generator-4b50a06663fe44079503ca53f7eb399f
+  "Gnarly trees" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/gnarly-trees-30e3921861124c3199e0b48549b53f83
+  "grenadelauncher animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/grenadelauncher-animated-0528eaa3db5f45558ba093dca36beefe
+  "heavyrifle Animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/heavyrifle-animated-0f0f27acdcb94ba5bd94a04a927ae850
+  "legkick" by DJMaesen, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/legkick-ea1f8d2e83b54628866bc8f054c9a6fa
+  "LMG animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/lmg-animated-292cec02fb1943aaba28613cccb17183
+  "Lustre" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/lustre-db4f3adce26742fca58b11b2bffe4a89
+  "madson rifle" by DJMaesen, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/madson-rifle-a3401e86645e438caf2d92a71cb9b02a
+  "Medkit" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/medkit-bda966f7d9ac42a1bcd6e77481be0897
+  "Modular Pipes" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/modular-pipes-f43677d2d1014669b7c7a9f220d46eb3
+  "more trees" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/more-trees-16850f4367d64815a817bd131642b369
+  "Muzzle meshes" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/muzzle-meshes-fd01a7e2b7e84fe39850ce94b0f99ecc
+  "oak trees" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/oak-trees-d841c3bcc5324daebee50f45619e05fc
+  "Pistol Animated" by DJMaesen, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/pistol-animated-f4d14fe2e7d94070afe730ab99458714
+  "pitchfork Animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/pitchfork-animated-54ea2a82f7d74e8fabbc7245bec7be14
+  "revolver animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/revolver-animated-0b0eef627f7b4ca8b425096196213601
+  "rifle animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rifle-animated-90bcf5760adb4fae862288d776f51083
+  "Rock Pilar1" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rock-pilar1-80b7010bdebe4a08ba66c84a1dc47c7c
+  "Rock set" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rock-set-bd4ed8d982154f41abb11c5689a7fd83
+  "Rockcliff" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rockcliff-3e3b2d1cfda0493da4e1ec150f046c41
+  "rockclusters" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rockclusters-89b713d4df4445b1be5aaf903d6a7b83
+  "Rocks Set 3" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rocks-set-3-9a160330d1c14268948248f387889b35
+  "Rocks set 4" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rocks-set-4-e7af5af7ce56449e879434cf5ec3a84d
+  "Rockwall" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/rockwall-0740082617924a1b973201881594091a
+  "sawnoffs Animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/sawnoffs-animated-001bec4277414a62bb8ad9b2a1a7abcb
+  "shotgun animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/shotgun-animated-eb711e053b47404b9feb5370c0afba85
+  "Skeleton" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/skeleton-06959a2724884c6994b6f15d39cfd163
+  "Skull" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/skull-b78e4e6b29b2430293edd9c99d88a64e
+  "Skull Ornament" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/skull-ornament-27983be74b3443cf9a22c860814e84bb
+  "skullstaff animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/skullstaff-animated-ceb851523cac4f60861030579c124e61
+  "Small rocks" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/small-rocks-d020c6228d6f4c44b6b46478b82f9bb7
+  "Smallrocks1" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/smallrocks1-222572f4025f47919d02f1b18739d9a7
+  "smg animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/smg-animated-d5309f6b1e364ff7a7dd2e266756e722
+  "sniper animated" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/sniper-animated-04f3b1160fb84c159030bec4e21b3780
+  "Statue" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/statue-ecd586875a8845cebb74aa9ea11756ed
+  "Statue" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/statue-bba5ae67b5324c0b8faa8b926deb2fae
+  "Stone Entrance" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/stone-entrance-ea4a511423bd4a1dab2fe32665edd67e
+  "Switchers" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/switchers-0b33b45c7161423788279c8c7f943e72
+  "Time Stones" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/time-stones-f84c29cbf5fa44c38bd8ab15db292bdf
+  "Torch" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/torch-238cd6056e2940debb4f67fc24c6df35
+  "Torch stick" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/torch-stick-d8eadee1a5c14483aade99b1fe5bc150
+  "Tree" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/tree-a2a6237a270840e198cc7db1c47f1ef7
+  "Tree" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/tree-1d26dcc1af0c4a06a95c459b7ca4cf6f
+  "Tree" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/tree-beab28462a14499ebaf3ea88926da55e
+  "Trees" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/trees-dbd3f20966de4cae9170413b9c6f891d
+  "Vents" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/vents-166b894c533845bbb9d216526a512c2b
+  "Wood walls" by DJMaesen, CC BY 4.0
+      https://sketchfab.com/3d-models/wood-walls-597732332ee54076898345de1d82530d
+  "Steampunk Heat Lamp" by Jonathan Morris, CC BY 4.0
+      https://sketchfab.com/3d-models/steampunk-heat-lamp-daa1df446d3a432daeb9412c807f3787
+  "Medieval Chandelier" by Kevin.Popescu, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-chandelier-dd8b8bd637b5420badb323d5ec82a948
+  "medieval sword" by LowSeb, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-sword-da574cba504e4b83a3293f3d3bd067fb
+  "MOAI | Low Poly | Game-Ready" by lynnthefigs, CC BY 4.0
+      https://sketchfab.com/3d-models/moai-low-poly-game-ready-e8821b6b54504268bd0ba2927fef9377
+  "Crystal" by neutralize, CC BY 4.0
+      https://sketchfab.com/3d-models/crystal-160ffb9d7baf4f7fab4c0e828e8e8585
+  "Hanging Light" by s4306270, CC BY 4.0
+      https://sketchfab.com/3d-models/hanging-light-d7ebaf7437274376ad2609a6323ad534
+  "Scifi Gun" by Slav92, CC BY 4.0
+      https://sketchfab.com/3d-models/scifi-gun-7d5065a2ee0b44cf97aa560ed3c3b1fa
+  "Oiiaioooooiai Cat" by Zhuier, CC BY 4.0
+      https://sketchfab.com/3d-models/oiiaioooooiai-cat-30d27bf7fb224849b76e208a6eccdb36

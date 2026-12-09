@@ -244,6 +244,24 @@ void Weapon_LMG::init()
 	fx.flashDuration     = 45.0f; // shorter than the cadence, or the flash never blinks
 	fx.lightColor        = irr::video::SColorf(1.0f, 0.72f, 0.28f);
 	fx.lightRadius       = 5.0f;
+
+	// 3D flash cones on top of the billboard, every 1-3 rounds, so a long burst
+	// does not strobe one sprite. Both assets are the same 9-vertex fan with a
+	// different texture: a round burst and a four-pointed star. The EMISSIVE
+	// maps are the black-background ones the additive blend needs; muzzle1's
+	// basecolor is an alpha-cutout and would draw as a square under ADD_COLOR.
+	// The cones are natively twice as wide as they are long, hence the stretch.
+	fx.flashMeshes[0]        = "content/mesh/effect/muzzle_meshes/muzzlemesh.glb";
+	fx.flashMeshTextures[0]  = "content/mesh/effect/muzzle_meshes/textures/muzzle2_emissive.png";
+	fx.flashMeshes[1]        = "content/mesh/effect/muzzle_meshes/muzzlemesh_1.glb";
+	fx.flashMeshTextures[1]  = "content/mesh/effect/muzzle_meshes/textures/muzzle1_emissive.png";
+	fx.flashMeshCount        = 2;
+	fx.flashMeshSize         = 0.6f;  // world units across the mouth
+	fx.flashMeshStretch      = 2.0f;  // ~0.55 world units long
+	fx.flashMeshSizeVariance = 0.25f;
+	fx.flashMeshDuration     = 35.0f; // ~2 frames at 60 Hz, inside the 100 ms cadence
+	fx.flashMeshGapMin       = 1;
+	fx.flashMeshGapMax       = 3;
 	fx.tracerFrequency   = 3;     // the classic every-fifth-round belt, near enough
 	fx.tracerWidth       = 0.12f;
 	fx.tracerPoolSize    = 24;

@@ -230,6 +230,34 @@ void CharacterBehavior::playAnim(MeshComponent& mc, const std::string& name)
 // Perception
 // ---------------------------------------------------------------------------
 
+bool CharacterBehavior::adoptTarget(anax::Entity& self, const anax::Entity& target,
+                                    const vector3df& seenAt)
+{
+    if (!target.isValid() || target == self) return false;
+    if (!target.hasComponent<DescriptorComponent>()) return false;
+
+    const DescriptorComponent& desc = target.getComponent<DescriptorComponent>();
+    if (!desc.isAlive) return false;
+    if (!isHostile(self, target)) return false;
+
+    // Busy with something else: keep it. The SAME target is allowed through --
+    // findTarget retains a target forever, so a character that lost this one
+    // earlier still holds it, and must still be able to hear where it went.
+    if (m_targetId != _entity_null_value && m_targetId != desc.id) return false;
+
+    // Already looking right at it; a second-hand report would only degrade that.
+    if (m_targetId == desc.id && hasFreshTarget()) return true;
+
+    m_target        = target;
+    m_targetId      = desc.id;
+    m_lastKnownPos  = seenAt;
+    m_hasLastKnown  = true;
+
+    // Past hasFreshTarget()'s two-interval window: told about, not seen.
+    m_timeSinceSeen = std::max(m_timeSinceSeen, m_senseInterval * 2.0f + 1.0f);
+    return true;
+}
+
 entityid CharacterBehavior::findTarget(anax::Entity& self, float dt)
 {
     m_targetTimer += dt;

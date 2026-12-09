@@ -23,6 +23,8 @@
 #include "Weapon/Weapon_SMG.h"
 #include "Weapon/Weapon_GravityGun.h"
 #include "Weapon/Weapon_ToolGun.h"
+#include "Weapon/Weapon_Handgun.h"
+#include "Weapon/Weapon_Madsen.h"
 
 
 #include "Weapon/Weapon_Pistol.h"
@@ -119,6 +121,15 @@ public:
 
 	// For a debug command or a test map that wants the old behaviour back
 	void giveAllWeapons();
+
+	// --- Holster lock (mounted weapons) -------------------------------------
+	// Puts the weapon in hand away and KEEPS it away: number keys, wheel, Q,
+	// the selection bar and reload are all ignored until released. Releasing
+	// draws back whatever was in hand (or on its way into hand) when it began.
+	// The update keeps ticking throughout, so the holster animation, effects in
+	// flight and the hitmarker all carry on.
+	void setHolstered(bool holstered);
+	bool isHolstered() const { return m_holstered; }
 
 	// --- Save sidecar --------------------------------------------------------
 	// The weapon in hand, as a PLAYER_WEAPON rather than as a slot index — the
@@ -237,6 +248,8 @@ private:
 	Weapon_SMG m_weapon_smg;
 	Weapon_GravityGun m_weapon_gravitygun;
 	Weapon_ToolGun m_weapon_toolgun;
+	Weapon_Handgun m_weapon_handgun;
+	Weapon_Madsen m_weapon_madsen;
 	Weapon_Minigun m_weapon_minigun;
 	Weapon_RocketLauncher m_weapon_rocketlauncher;
 	Weapon_Shotgun m_weapon_shotgun;
@@ -244,5 +257,9 @@ private:
 	Weapon_BioRifle m_weapon_biorifle;
 	Weapon_GrenadeLauncher m_weapon_grenadelauncher;
 	Weapon_FuelRodCannon m_weapon_fuelrodcannon;
+
+	// Holster lock; appended last so no existing member moves. See setHolstered().
+	bool m_holstered = false;
+	unsigned int m_holsterReturn = 0;
 
 };

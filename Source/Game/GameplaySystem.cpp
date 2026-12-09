@@ -93,6 +93,16 @@ namespace
 
 	// Resolve the effective surface for an entity. 'stored' is the component's
 	// serialized override (IMPACT_SURFACE as int).
+	// Whether a gib-sized hit should break this body into its own mesh pieces
+	// (GoreManager::shatter) -- the behaviour decides, like bloodType().
+	bool shattersIntoParts(const anax::Entity& entity)
+	{
+		if (!entity.hasComponent<BehaviorComponent>())
+			return false;
+		const auto& bc = entity.getComponent<BehaviorComponent>();
+		return bc.behavior && bc.behavior->shattersIntoParts();
+	}
+
 	IMPACT_SURFACE resolveImpactSurface(const anax::Entity& entity, int stored)
 	{
 		if (stored > IMPACT_AUTO && stored < IMPACT_SURFACE_COUNT)
@@ -1629,6 +1639,13 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 					resolveImpactSurface(entities[i], dcomp.impactSurface);
 				const bool fleshy = (impactSurf == IMPACT_FLESH);
 
+				// Bodies that come apart into their OWN pieces (a skeleton's bones)
+				// rather than meat. Same one-burst bar as a gib, any surface type.
+				GoreManager* const shatterGore =
+					shattersIntoParts(entities[i]) ? GoreManager::Get() : nullptr;
+				const bool shatters = shatterGore && shatterGore->goreLevel >= 2 &&
+					!dcomp.gibbed && dcomp.burstDamage >= shatterGore->gibDamageFor(dcomp);
+
 				if (!desc.isAlive || pendingDead)
 				{
 					// A fractured prop no longer exists — its entity is already queued
@@ -1636,6 +1653,15 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 					// landing on it this frame gets no further theatre.
 					if (dcomp.fractured)
 						return HIT_RESULT::NONE;
+
+					// A corpse broken apart by one big enough burst. Before the
+					// ragdoll push below: waking a frozen body unbakes it, for an
+					// entity that is removed this same frame.
+					if (shatters && shatterGore->shatter(entities[i], ctx, dcomp.burstRatio()))
+					{
+						dcomp.gibbed = true;
+						return HIT_RESULT::NONE;
+					}
 
 					// Corpse. It gibs only when ONE burst is big enough - a rocket, a
 					// sniper round, or the rest of the shotgun volley that just killed
@@ -1705,6 +1731,15 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 
 						return HIT_RESULT::KILL;
 					}
+				}
+
+				// The killing blow was big enough to break it apart: no death
+				// animation, no ragdoll, the pieces fly. gibbed tells handleDeath.
+				if (willDie && shatters && shatterGore->shatter(entities[i], ctx, dcomp.burstRatio()))
+				{
+					dcomp.gibbed        = true;
+					dcomp.deathResolved = true;
+					return HIT_RESULT::KILL;
 				}
 
 				if (fleshy && GoreManager::Get())

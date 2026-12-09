@@ -313,9 +313,11 @@
     <ClCompile Include="Source\Game\Behavior\BehaviorFactory.cpp" />
     <ClCompile Include="Source\Game\Behavior\BehaviorSystem.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\MeleeZombieBehavior.cpp" />
+    <ClCompile Include="Source\Game\Behavior\Classes\SkeletonBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\RiflemanBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\TurretBehavior.cpp" />
+    <ClCompile Include="Source\Game\Behavior\Classes\MountedGunBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\CharacterBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\HeldProp.cpp" />
     <ClCompile Include="Source\Game\Behavior\EntityBehavior.cpp" />
@@ -371,6 +373,8 @@
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Pitchfork.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Rifle.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_SMG.cpp" />
+    <ClCompile Include="Source\Game\Player\Weapon\Weapon_Handgun.cpp" />
+    <ClCompile Include="Source\Game\Player\Weapon\Weapon_Madsen.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_GravityGun.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WaterBallistics.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WeaponEffects.cpp" />
@@ -551,9 +555,11 @@
     <ClInclude Include="Source\Game\Behavior\BehaviorFactory.h" />
     <ClInclude Include="Source\Game\Behavior\BehaviorSystem.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\MeleeZombieBehavior.h" />
+    <ClInclude Include="Source\Game\Behavior\Classes\SkeletonBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\RiflemanBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\TurretBehavior.h" />
+    <ClInclude Include="Source\Game\Behavior\Classes\MountedGunBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\CharacterBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\HeldProp.h" />
     <ClInclude Include="Source\Game\Behavior\EntityBehavior.h" />
@@ -594,6 +600,8 @@
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Pitchfork.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Rifle.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_SMG.h" />
+    <ClInclude Include="Source\Game\Player\Weapon\Weapon_Handgun.h" />
+    <ClInclude Include="Source\Game\Player\Weapon\Weapon_Madsen.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_GravityGun.h" />
     <ClInclude Include="Source\Game\Player\Weapon\WaterBallistics.h" />
     <ClInclude Include="Source\Game\Player\Weapon\WeaponEffects.h" />

@@ -83,6 +83,14 @@ public:
 	// A corpse hit hard enough, in one burst, to come apart.
 	void gib(const anax::Entity& entity, const DamageContext& ctx, float severity);
 
+	// Break a body into its OWN mesh pieces -- one flying gib per mesh buffer,
+	// baked in the pose the body is in right now (standing, crawling or limp),
+	// with the body's own materials. No blood: bone chips and a dry clatter.
+	// For behaviours whose shattersIntoParts() is true. Removes the body like
+	// a gib does. False (and nothing removed) if the entity has no usable mesh,
+	// so the caller can fall back to an ordinary death.
+	bool shatter(const anax::Entity& entity, const DamageContext& ctx, float severity);
+
 	// Standalone blood burst with no entity behind it — gore props, the console
 	// 'gib' command, anything that wants the effect without a damage receiver.
 	void burst(const irr::core::vector3df& pos,
@@ -161,6 +169,12 @@ private:
 		bool  active         = false;
 		bool  physicsActive  = false;
 		bool  inWater        = false;   // inside a water volume at the start of this step
+
+		// A body part from shatter() rather than a meat chunk: no blood trail,
+		// a dry clatter instead of the wet slap, and it rests on 'clearance'
+		// (its own half-thickness) instead of sinking half into the floor.
+		bool  part           = false;
+		float clearance      = 0.0f;
 	};
 
 	// Build the node pool and the tinted meshes. Driven from update() rather

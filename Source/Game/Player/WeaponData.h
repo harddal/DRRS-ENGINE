@@ -41,6 +41,10 @@ enum PLAYER_WEAPON
 	WEAP_SMG,
 	WEAP_GRAVITYGUN,
 	WEAP_TOOLGUN,
+	// Appended, never inserted: pickup .ent files store weaponType as a raw
+	// integer, so a weapon added mid-list would re-arm every placed pickup after it.
+	WEAP_HANDGUN,      // 17 — pistol_animated.glb (Weapon_Pistol is the legacy blaster)
+	WEAP_MADSEN,       // 18 — madsen_animated.glb, the Madsen on the heavy rifle's rig
 	WEAP_COUNT
 };
 
@@ -56,9 +60,9 @@ enum WEAPON_CATEGORY
 {
 	WEAPCAT_NONE = 0,  // empty hands; not a bucket, and reached with 0
 	WEAPCAT_MELEE,     // 1  knife, pitchfork
-	WEAPCAT_SIDEARM,   // 2  revolver
+	WEAPCAT_SIDEARM,   // 2  pistol, revolver
 	WEAPCAT_SHOTGUN,   // 3  shotgun, sawn-offs
-	WEAPCAT_AUTOMATIC, // 4  smg, rifle, heavy rifle, dual smgs
+	WEAPCAT_AUTOMATIC, // 4  smg, rifle, heavy rifle, madsen, dual smgs
 	WEAPCAT_HEAVY,     // 5  lmg, sniper
 	WEAPCAT_EXPLOSIVE, // 6  grenade launcher
 	WEAPCAT_EXOTIC,    // 7  crossbow, skull staff, gravity gun, tool gun
@@ -351,21 +355,16 @@ public:
 	void idleBreathOffsets(irr::core::vector3df& outPosition,
 	                       irr::core::vector3df& outRotation) const;
 
-	// Hit-confirmation feedback. Weapons pass the HIT_RESULT from
-	// GameplaySystem::damageEntity(); HIT flashes the hitmarker + plays a tick
-	// (rate-limited), KILL shows a larger red marker + kill sound. NONE is a no-op.
+	// Hit-result funnel. Weapons pass the HIT_RESULT from
+	// GameplaySystem::damageEntity(); KILL awards skill points, HIT and NONE
+	// are no-ops. (The hitmarker overlay and hit/kill pings it once drove are
+	// retired; the name stays so the call sites don't churn.)
 	//
-	// NOT static, though its feedback state still is. Every one of the 25 call
-	// sites is an unqualified call from inside an instance member function, so
-	// dropping 'static' compiles unchanged everywhere — and it buys the skill
-	// award path access to m_weapon_type, which is what a per-weapon or per-tree
-	// point rule would need. drawHitFeedback() below has no such caller and
-	// stays static.
+	// NOT static. Every call site is an unqualified call from inside an
+	// instance member function, and being a member gives the skill award path
+	// access to m_weapon_type, which a per-weapon or per-tree point rule would
+	// need.
 	void registerHitFeedback(HIT_RESULT result);
-
-	// Draws the fading hitmarker over the crosshair. Called once per frame by
-	// WeaponController::update() — weapons never call this themselves.
-	static void drawHitFeedback();
 
 	// A precise crosshair: one-pixel arms with a gap and a one-pixel centre dot
 	// that IS the aim point, each on a dark one-pixel outline. Built from

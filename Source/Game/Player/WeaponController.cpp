@@ -73,6 +73,10 @@ void WeaponController::init()
 	m_player_weapon.emplace_back(std::make_unique<Weapon_SMG>(m_weapon_smg));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_GravityGun>(m_weapon_gravitygun));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_ToolGun>(m_weapon_toolgun));
+	// Registration order must follow the enum: giveWeapon()/switchWeapon() index
+	// this list by PLAYER_WEAPON. WEAP_HANDGUN is 17 and WEAP_MADSEN 18, so they go last.
+	m_player_weapon.emplace_back(std::make_unique<Weapon_Handgun>(m_weapon_handgun));
+	m_player_weapon.emplace_back(std::make_unique<Weapon_Madsen>(m_weapon_madsen));
 
 	// The player starts with nothing but empty hands. Every weapon above is still
 	// constructed and init()ed — they need their scene nodes and effect pools —
@@ -191,6 +195,11 @@ void WeaponController::update()
 		current_weapon->equip();
 	}
 
+	// Holster lock (a mounted gun has the player's hands): no switching, no
+	// selection bar, no reload. Everything below that is not input still runs —
+	// the holster animation has to finish, and effects already in flight with it.
+	const bool acceptInput = !m_holstered;
+
 	// Mouse wheel opens the selection bar and moves through it, rather than
 	// switching outright — the HL2 behaviour, and the reason the bar exists: you
 	// can spin past four weapons without equipping the three you did not want.
@@ -198,7 +207,7 @@ void WeaponController::update()
 	//
 	// Unless the weapon in hand has claimed the wheel for itself (the gravity
 	// gun pushes and pulls a held prop with it).
-	if (!current_weapon->capturesMouseWheel())
+	if (acceptInput && !current_weapon->capturesMouseWheel())
 	{
 		float wheel = InputManager::Get()->getMouseWheelDelta();
 		if (wheel < 0.f)
@@ -213,12 +222,12 @@ void WeaponController::update()
 		lb = false;
 	if (!InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_RBRACKET) && rb)
 		rb = false;
-	if (InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_LBRACKET) && !lb)
+	if (acceptInput && InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_LBRACKET) && !lb)
 	{
 		selectionStep(-1);
 		lb = true;
 	}
-	if (InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_RBRACKET) && !rb)
+	if (acceptInput && InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_RBRACKET) && !rb)
 	{
 		selectionStep(+1);
 		rb = true;
@@ -234,7 +243,7 @@ void WeaponController::update()
 	};
 	static bool numKeyState[10] = {};
 
-	if (InputManager::Get()->getKeyPressOnce(numKeys[0], &numKeyState[0]))
+	if (acceptInput && InputManager::Get()->getKeyPressOnce(numKeys[0], &numKeyState[0]))
 	{
 		cancelSelection();
 		switchWeapon(WEAP_NONE);
@@ -242,13 +251,13 @@ void WeaponController::update()
 
 	for (int cat = 1; cat < WEAPCAT_COUNT && cat < 10; cat++)
 	{
-		if (InputManager::Get()->getKeyPressOnce(numKeys[cat], &numKeyState[cat]))
+		if (acceptInput && InputManager::Get()->getKeyPressOnce(numKeys[cat], &numKeyState[cat]))
 			selectCategory(cat);
 	}
 
 	// Q — back to the weapon held before this one.
 	static bool qState = false;
-	if (InputManager::Get()->getKeyPressOnce(KEY_Q, &qState))
+	if (acceptInput && InputManager::Get()->getKeyPressOnce(KEY_Q, &qState))
 	{
 		cancelSelection();
 		switchToLastWeapon();
@@ -297,9 +306,6 @@ void WeaponController::update()
 
 	drawWeaponSelection();
 
-	// Hitmarker overlay — driven by registerHitFeedback() from any weapon's damage
-	PlayerWeapon::drawHitFeedback();
-
 	// Bound by registered weapons, NOT WEAP_COUNT: the enum lists every weapon
 	// that exists but init() only pushes the uncommented ones, so .at() past
 	// the end throws std::out_of_range (and this runs every frame).
@@ -316,7 +322,7 @@ void WeaponController::update()
 		current_weapon->updateWeaponSway(Engine::Get()->getDeltaTime());
 	}
 
-	if (InputManager::Get()->isActionPressed("reload"))
+	if (acceptInput && InputManager::Get()->isActionPressed("reload"))
 	{
 		current_weapon->reload();
 	}
@@ -504,6 +510,8 @@ unsigned int WeaponController::lastWeaponSlot() const
 
 void WeaponController::switchNextWeapon()
 {
+	if (m_holstered) return;
+
 	// Skips straight over anything not picked up, so the wheel walks the guns the
 	// player actually has rather than stopping on empty slots.
 	unsigned int target = nextOwnedSlot(m_current_weapon, +1);
@@ -516,6 +524,8 @@ void WeaponController::switchNextWeapon()
 
 void WeaponController::switchPreviousWeapon()
 {
+	if (m_holstered) return;
+
 	unsigned int target = nextOwnedSlot(m_current_weapon, -1);
 	if (target == m_current_weapon) return;
 
@@ -526,6 +536,10 @@ void WeaponController::switchPreviousWeapon()
 
 void WeaponController::switchWeapon(PLAYER_WEAPON weapon)
 {
+	// The single gate also enforces the holster lock: every route to a weapon
+	// (keys, wheel, bar, pickups auto-equipping) comes through here.
+	if (m_holstered) return;
+
 	// Reject unregistered slots as well as WEAP_COUNT itself
 	if (static_cast<unsigned int>(weapon) >= m_player_weapon.size()
 		|| static_cast<unsigned int>(weapon) == m_current_weapon) return;
@@ -839,6 +853,40 @@ void WeaponController::drawWeaponSelection()
 				static_cast<irr::s32>(cfg.width),
 				columnBottom + gap + line + gap / 2 + line),
 			irr::video::SColor(150, 190, 200, 210), true, true);
+	}
+}
+
+void WeaponController::setHolstered(bool holstered)
+{
+	if (holstered == m_holstered)
+		return;
+
+	if (holstered)
+	{
+		cancelSelection();
+
+		// Whatever the player was reaching for counts as what they hold: a
+		// switch half-way through its unequip animation is where they were going.
+		m_holsterReturn = (m_pendingWeapon >= 0)
+			? static_cast<unsigned int>(m_pendingWeapon)
+			: m_current_weapon;
+
+		if (m_current_weapon == WEAP_NONE)
+			m_pendingWeapon = -1;           // already empty-handed; drop the pending draw
+		else
+			switchWeapon(WEAP_NONE);        // animated put-away, completes in update()
+
+		m_holstered = true;                 // AFTER switchWeapon, which this flag gates
+	}
+	else
+	{
+		m_holstered = false;
+
+		if (m_holsterReturn < m_player_weapon.size() && m_holsterReturn < m_owned.size()
+			&& m_owned[m_holsterReturn])
+		{
+			switchWeapon(static_cast<PLAYER_WEAPON>(m_holsterReturn));
+		}
 	}
 }
 

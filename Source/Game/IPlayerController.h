@@ -32,6 +32,24 @@ class WeaponController;
 
 struct PlayerSaveState;
 
+// A seat on a mounted weapon, as the player controller needs to know it. All
+// angles in the camera's convention: yaw about world Y with 0 looking down +Z,
+// pitch POSITIVE looking DOWN.
+struct PlayerMount
+{
+	// Where the player's feet are walked to (world). Only X/Z are used; the
+	// capsule keeps its own height. hasStand = false leaves the player where
+	// they stood when they took the gun.
+	float standX = 0.0f, standZ = 0.0f;
+	bool  hasStand = false;
+
+	float yawCenter  = 0.0f;   // the mount's rest facing
+	float yawRange   = 180.0f; // +/- around yawCenter; >= 180 is unlimited
+	float pitchCenter = 0.0f;  // the mount's rest pitch (non-zero on a tilted base)
+	float pitchUp    = 89.0f;  // degrees above pitchCenter the view may go
+	float pitchDown  = 89.0f;  // degrees below it
+};
+
 class IPlayerController
 {
 public:
@@ -101,6 +119,23 @@ public:
 	// side is driven by the controller itself when the player spawns, so it has
 	// never been called from outside.
 	virtual bool capturePlayerState(PlayerSaveState& out) const = 0;
+
+	// --- Mounted weapons (MountedGunBehavior) ------------------------------
+	// Declared LAST and with default bodies on purpose: appending keeps every
+	// existing vtable slot where it was (a stale .obj still calls the right
+	// function), and a controller that has no use for a seat — third person —
+	// simply refuses one without having to say so.
+	//
+	// While mounted the player cannot walk, jump or crouch, is drawn to the
+	// mount's stand position, has the view clamped to the mount's arcs, has the
+	// weapon in hand put away, and USE is left to the mount (the controller's own
+	// use-ray is skipped). The mount polls mountOwner() every frame: the
+	// controller can end the seat on its own (death, noclip), and a behaviour
+	// that sees someone else's owner there knows it has been let go.
+	virtual bool mount(const PlayerMount& m, const void* owner) { (void)m; (void)owner; return false; }
+	virtual void dismount(const void* owner) { (void)owner; }
+	virtual const void* mountOwner() const { return nullptr; }
+	bool isMounted() const { return mountOwner() != nullptr; }
 };
 
 // The one live controller, or null between scenes. Constructed by the

@@ -35,6 +35,7 @@ WEAPON_CATEGORY weaponCategory(PLAYER_WEAPON weapon)
 
 	// Bucket 2 — one-handed. Thin today, but it is the slot muscle memory expects
 	// a sidearm in, so it stays its own bucket rather than being folded elsewhere.
+	case WEAP_HANDGUN:    return WEAPCAT_SIDEARM;
 	case WEAP_REVOLVER:   return WEAPCAT_SIDEARM;
 
 	case WEAP_SHOTGUN:    return WEAPCAT_SHOTGUN;
@@ -45,6 +46,7 @@ WEAPON_CATEGORY weaponCategory(PLAYER_WEAPON weapon)
 	case WEAP_SMG:        return WEAPCAT_AUTOMATIC;
 	case WEAP_RIFLE:      return WEAPCAT_AUTOMATIC;
 	case WEAP_HEAVYRIFLE: return WEAPCAT_AUTOMATIC;
+	case WEAP_MADSEN:     return WEAPCAT_AUTOMATIC;
 	case WEAP_DUALSMG:    return WEAPCAT_AUTOMATIC;
 
 	// Bucket 5 — the two that are slow to bring up and heavy to carry.
@@ -83,7 +85,8 @@ SKILL_TREE weaponSkillTree(PLAYER_WEAPON weapon)
 	case WEAP_DUALSMG:    return STREE_SMG;
 
 	case WEAP_RIFLE:
-	case WEAP_HEAVYRIFLE: return STREE_RIFLE;
+	case WEAP_HEAVYRIFLE:
+	case WEAP_MADSEN:     return STREE_RIFLE;
 
 	case WEAP_SHOTGUN:
 	case WEAP_SAWNOFFS:   return STREE_SHOTGUN;
@@ -95,6 +98,7 @@ SKILL_TREE weaponSkillTree(PLAYER_WEAPON weapon)
 	case WEAP_CROSSBOW:   return STREE_CROSSBOW;
 	case WEAP_SKULLSTAFF: return STREE_STAFF;
 
+	case WEAP_HANDGUN:
 	case WEAP_REVOLVER:   return STREE_SIDEARM;
 
 	case WEAP_MELEE:
@@ -113,12 +117,14 @@ const char* weaponDisplayName(PLAYER_WEAPON weapon)
 	{
 	case WEAP_MELEE:      return "Knife";
 	case WEAP_PITCHFORK:  return "Pitchfork";
+	case WEAP_HANDGUN:    return "Pistol";
 	case WEAP_REVOLVER:   return "Revolver";
 	case WEAP_SHOTGUN:    return "Shotgun";
 	case WEAP_SAWNOFFS:   return "Sawn-offs";
 	case WEAP_SMG:        return "SMG";
 	case WEAP_RIFLE:      return "Rifle";
 	case WEAP_HEAVYRIFLE: return "Heavy Rifle";
+	case WEAP_MADSEN:     return "Madsen";
 	case WEAP_DUALSMG:    return "Dual SMGs";
 	case WEAP_LMG:        return "LMG";
 	case WEAP_SNIPER:     return "Sniper";
@@ -141,12 +147,14 @@ const char* weaponIconPath(PLAYER_WEAPON weapon)
 	{
 	case WEAP_MELEE:      return "content/texture/ui/weapon/knife.png";
 	case WEAP_PITCHFORK:  return "content/texture/ui/weapon/pitchfork.png";
+	case WEAP_HANDGUN:    return "content/texture/ui/weapon/pistol.png";
 	case WEAP_REVOLVER:   return "content/texture/ui/weapon/revolver.png";
 	case WEAP_SHOTGUN:    return "content/texture/ui/weapon/shotgun.png";
 	case WEAP_SAWNOFFS:   return "content/texture/ui/weapon/sawnoffs.png";
 	case WEAP_SMG:        return "content/texture/ui/weapon/smg.png";
 	case WEAP_RIFLE:      return "content/texture/ui/weapon/rifle.png";
 	case WEAP_HEAVYRIFLE: return "content/texture/ui/weapon/heavyrifle.png";
+	case WEAP_MADSEN:     return "content/texture/ui/weapon/madsen.png";
 	case WEAP_DUALSMG:    return "content/texture/ui/weapon/dual_smgs.png";
 	case WEAP_LMG:        return "content/texture/ui/weapon/lmg.png";
 	case WEAP_SNIPER:     return "content/texture/ui/weapon/sniper.png";
@@ -166,11 +174,13 @@ AMMO_TYPE weaponAmmoType(PLAYER_WEAPON weapon)
 	{
 	case WEAP_DUALSMG:    return AMMO_LIGHT;
 	case WEAP_SMG:        return AMMO_LIGHT;
+	case WEAP_HANDGUN:    return AMMO_LIGHT;
 
 	// The LMG shares the rifle's pool on purpose. It is the weapon's cost: a
 	// hundred-round belt drains the supply the heavy rifle also needs, and it
 	// keeps a level from having to place a pickup type that exists for one gun.
 	case WEAP_HEAVYRIFLE: return AMMO_HEAVY;
+	case WEAP_MADSEN:     return AMMO_HEAVY;
 	case WEAP_LMG:        return AMMO_HEAVY;
 	case WEAP_RIFLE:      return AMMO_HEAVY;
 
@@ -205,8 +215,10 @@ int weaponPickupAmmo(PLAYER_WEAPON weapon)
 	case WEAP_DUALSMG:    return 64;
 	case WEAP_SMG:        return 64;
 	case WEAP_HEAVYRIFLE: return 90;
+	case WEAP_MADSEN:     return 90;
 	case WEAP_LMG:        return 100;
 	case WEAP_RIFLE:      return 60;
+	case WEAP_HANDGUN:    return 39; // three magazines
 	case WEAP_REVOLVER:   return 18;
 	case WEAP_SHOTGUN:    return 16;
 	case WEAP_SAWNOFFS:   return 12;
@@ -755,52 +767,27 @@ bool PlayerWeapon::playAnimation(const std::string& name)
 	return true;
 }
 
-// --- Hit-confirmation feedback (shared static state — one player, one crosshair) ---
+// --- Hit results (kills -> skill points) ---
 
 // Points a confirmed kill is worth. One place, so the whole economy is retuned
 // by one number. The tier thresholds in SkillSystem.cpp are the other half of
 // that pacing decision — move them together.
 static const int _skill_points_per_kill = 1;
 
-static float s_hitFlashTime  = -1.0e9f;  // last confirmed hit (ms)
-static float s_killFlashTime = -1.0e9f;  // last confirmed kill (ms)
-static float s_lastHitTick   = -1.0e9f;  // hit-tick sound rate limiter (ms)
-
 void PlayerWeapon::registerHitFeedback(HIT_RESULT result)
 {
-	if (result == HIT_RESULT::NONE)
+	// No hitmarker overlay or hit/kill pings any more: they were retired. Plain
+	// hits are therefore a no-op; kills still award skill points.
+	if (result != HIT_RESULT::KILL)
 		return;
 
-	float now = Engine::Get()->getCurrentTime();
-
-	if (result == HIT_RESULT::KILL)
-	{
-		s_killFlashTime = now;
-
-		// Skill points. This is the one place every weapon in the pack already
-		// funnels its kills through, so awarding here needs no per-weapon work
-		// and cannot be forgotten when a weapon is added.
-		//
-		// m_weapon_type is in scope now that this is a member, so a per-weapon or
-		// per-tree rule can be written here later without touching a call site.
-		SkillSystem::Get()->awardPoints(_skill_points_per_kill);
-
-		// Kill confirm: low, weighty ping — always plays
-		// SoundManager::Get()->sound()->play2D("content/sound/effect/ping.wav",
-		// 	false, 0, 0.6f, nullptr, false, 0.65f);
-	}
-	else
-	{
-		s_hitFlashTime = now;
-		// Hit tick: short high ping — rate-limited so beam/auto weapons don't spam
-		const float tickInterval = 90.0f; // ms
-		if (now - s_lastHitTick >= tickInterval)
-		{
-			s_lastHitTick = now;
-			// SoundManager::Get()->sound()->play2D("content/sound/effect/ping.wav",
-			// 	false, 0, 0.3f, nullptr, false, 1.45f);
-		}
-	}
+	// Skill points. This is the one place every weapon in the pack already
+	// funnels its kills through, so awarding here needs no per-weapon work
+	// and cannot be forgotten when a weapon is added.
+	//
+	// m_weapon_type is in scope now that this is a member, so a per-weapon or
+	// per-tree rule can be written here later without touching a call site.
+	SkillSystem::Get()->awardPoints(_skill_points_per_kill);
 }
 
 void PlayerWeapon::precacheSharedSounds()
@@ -863,45 +850,6 @@ void PlayerWeapon::drawPreciseCrosshair(irr::video::SColor ink)
 	bar(cx,       cy - arm, cx + 1,       cy - gap + 1); // top
 	bar(cx,       cy + gap, cx + 1,       cy + arm + 1); // bottom
 	bar(cx,       cy,       cx + 1,       cy + 1);       // the aim point
-}
-
-void PlayerWeapon::drawHitFeedback()
-{
-	static irr::video::ITexture* markerTex = nullptr;
-	if (!markerTex)
-	{
-		markerTex = RenderManager::Get()->driver()->getTexture("content/texture/ui/cross-hit.png");
-		if (!markerTex)
-			return;
-	}
-
-	float now = Engine::Get()->getCurrentTime();
-
-	const float killDuration = 320.0f;
-	const float hitDuration  = 150.0f;
-
-	bool showKill = (now - s_killFlashTime) < killDuration;
-	bool showHit  = (now - s_hitFlashTime)  < hitDuration;
-	if (!showKill && !showHit)
-		return;
-
-	// Kill display takes priority over a plain hit
-	float progress = showKill
-		? (now - s_killFlashTime) / killDuration
-		: (now - s_hitFlashTime)  / hitDuration;
-
-	irr::u32 alpha = (irr::u32)((1.0f - progress) * 255.0f);
-	irr::video::SColor color = showKill
-		? irr::video::SColor(alpha, 255, 60, 60)     // red — you dropped it
-		: irr::video::SColor(alpha, 255, 255, 255);  // white — you tagged it
-
-	// Marker expands slightly as it fades; kill marker is larger
-	int half = (showKill ? 22 : 16) + (int)(progress * 5.0f);
-	int cx = RenderManager::Get()->getConfiguration().width / 2;
-	int cy = RenderManager::Get()->getConfiguration().height / 2;
-
-	RenderManager::Get()->renderImage2DScaled(markerTex,
-		irr::core::rect<irr::s32>(cx - half, cy - half, cx + half, cy + half), color);
 }
 
 irr::core::vector3df PlayerWeapon::getCrosshairAimPoint(float maxRange)

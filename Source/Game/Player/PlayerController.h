@@ -52,6 +52,9 @@ public:
 	// skips its ladder/hurt/water volume tests while this is set.
 	void setNoclip(bool on) override
 	{
+		if (on && m_mountOwner)
+			dismount(m_mountOwner);
+
 		m_noclip = on;
 		if (on)
 		{
@@ -105,6 +108,11 @@ public:
 	// The camera's FOV with no zoom and no kick applied, captured on the first
 	// update. Anything measuring "how zoomed in are we" compares against this.
 	float baseFov() const { return m_baseFov; }
+
+	// Mounted weapons. See IPlayerController.
+	bool mount(const PlayerMount& m, const void* owner) override;
+	void dismount(const void* owner) override;
+	const void* mountOwner() const override { return m_mountOwner; }
 
 protected:
 	irr::core::vector3df Accelerate(irr::core::vector3df& accelDir, irr::core::vector3df& prevVelocity, float accelerate, float max_velocity, float dt);
@@ -249,6 +257,19 @@ private:
 	WeaponController      m_weaponController;
 
 	float m_baseFov = 0.0f; // captured on first update; see baseFov()
+
+	// --- Mounted weapon seat ---------------------------------------------------
+	// Appended last so no existing member moves (see the stale-.obj note in
+	// IPlayerController). Null owner = not mounted.
+	const void* m_mountOwner = nullptr;
+	PlayerMount m_mount;
+
+	// Until this time the view EASES into the mount's arcs instead of being
+	// clamped hard, so taking the gun while looking past its limit turns the head
+	// rather than snapping it.
+	int m_mountSettleUntil = 0;
+
+	void clampViewToMount(float dt, int currentTime);
 
 };
 

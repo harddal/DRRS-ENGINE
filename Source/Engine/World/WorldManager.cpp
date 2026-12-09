@@ -34,9 +34,11 @@
 #include "Game/Behavior/Classes/PickupBehavior.h"
 #include "Game/Player/PlayerController.h"
 #include "Game/Behavior/Classes/TurretBehavior.h"
+#include "Game/Behavior/Classes/MountedGunBehavior.h"
 #include "Game/Behavior/Classes/MeleeZombieBehavior.h"
 #include "Game/Behavior/Classes/SuicideBomberBehavior.h"
 #include "Game/Behavior/Classes/RiflemanBehavior.h"
+#include "Game/Behavior/Classes/SkeletonBehavior.h"
 
 using namespace anax;
 using namespace cereal;
@@ -80,12 +82,16 @@ WorldManager::WorldManager()
         [] { return std::make_unique<PickupBehavior>(); });
     BehaviorFactory::Get().registerBehavior("Turret",
         [] { return std::make_unique<TurretBehavior>(); });
+    BehaviorFactory::Get().registerBehavior("MountedGun",
+        [] { return std::make_unique<MountedGunBehavior>(); });
     BehaviorFactory::Get().registerBehavior("MeleeZombie",
         [] { return std::make_unique<MeleeZombieBehavior>(); });
     BehaviorFactory::Get().registerBehavior("SuicideBomber",
         [] { return std::make_unique<SuicideBomberBehavior>(); });
     BehaviorFactory::Get().registerBehavior("Rifleman",
         [] { return std::make_unique<RiflemanBehavior>(); });
+    BehaviorFactory::Get().registerBehavior("Skeleton",
+        [] { return std::make_unique<SkeletonBehavior>(); });
 
     m_physicsSystem.init();
     m_cctSystem.init(PhysicsManager::Get()->scene());

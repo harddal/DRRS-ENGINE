@@ -361,10 +361,18 @@ private:
     irr::video::ITexture* m_envMap = nullptr;
 };
 
-// Callback for the barrel heat shader.
-// Extends ShaderConstantSetCallBack with a single extra uniform — uHeatLevel —
-// updated each frame by Weapon_Minigun.  When uHeatLevel is 0 the output is
-// identical to phong_perpixel, so it costs nothing when the gun is cold.
+// Callback for the barrel heat shader (barrel_heat.frag, generated from
+// phong_perpixel — see Tools/assemble_character_shaders.py). When the heat is 0
+// the output is identical to phong_perpixel.
+//
+// Heat comes from one of two places:
+//  - PER MATERIAL, when the material carries it (writeMaterialHeat). This is what
+//    lets every mounted gun in a level glow on its own. It rides the texture
+//    matrix of SLOT_SHADOW, a layer that has held no texture since the shadow
+//    map moved to raw unit 11; shaders never read gl_TextureMatrix, so the GL
+//    driver loading it is inert (the same trick the normal slot uses for
+//    strength/parallax).
+//  - The GLOBAL values below otherwise — the minigun's path, unchanged.
 class BarrelHeatShaderCallback : public ShaderConstantSetCallBack
 {
 public:
@@ -377,10 +385,39 @@ public:
     {
         // Upload all base PBR + lighting uniforms first.
         ShaderConstantSetCallBack::OnSetConstants(services, userData);
-        // Then push the heat-specific uniforms.  fTime is already uploaded by the base class.
-        services->setPixelShaderConstant("uHeatLevel",   &m_heatLevel,  1);
-        services->setPixelShaderConstant("uBarrelZMin",  &m_barrelZMin, 1);
-        services->setPixelShaderConstant("uBarrelZMax",  &m_barrelZMax, 1);
+
+        // Through a const ref: the non-const getter allocates a matrix on
+        // every material that never had one.
+        const irr::core::matrix4& hm = currentMaterial().TextureLayer[SLOT_SHADOW].getTextureMatrix();
+        const bool own = hm[3] > 0.5f;   // identity has 0 here: "no per-material heat"
+
+        const float heat    = own ? hm[12] : m_heatLevel;
+        const float zMin    = own ? hm[13] : m_barrelZMin;
+        const float zMax    = own ? hm[14] : m_barrelZMax;
+        const float profile = own ? hm[7]  : 0.0f;   // 0 muzzle-hot (minigun), 1 chamber-hot
+
+        // fTime is already uploaded by the base class.
+        services->setPixelShaderConstant("uHeatLevel",   &heat,    1);
+        services->setPixelShaderConstant("uBarrelZMin",  &zMin,    1);
+        services->setPixelShaderConstant("uBarrelZMax",  &zMax,    1);
+        services->setPixelShaderConstant("uHeatProfile", &profile, 1);
+    }
+
+    // Stamp per-material heat onto a material on the barrel_heat shader. The one
+    // definition of the encoding; OnSetConstants above is the only reader.
+    // chamberHot: hottest at zMin (the chamber), cooling toward zMax (the
+    // muzzle), and cold a short way behind zMin — for a one-piece gun whose
+    // receiver and stock share the barrel's buffer. Otherwise the minigun's
+    // muzzle-hot ramp.
+    static void writeMaterialHeat(irr::video::SMaterial& material, float heat,
+                                  float zMin, float zMax, bool chamberHot)
+    {
+        irr::core::matrix4& m = material.getTextureMatrix(SLOT_SHADOW);
+        m[3]  = 1.0f;
+        m[7]  = chamberHot ? 1.0f : 0.0f;
+        m[12] = heat;
+        m[13] = zMin;
+        m[14] = zMax;
     }
 
     void setHeatLevel(float heat)                    { m_heatLevel   = heat; }

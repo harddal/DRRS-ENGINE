@@ -11,8 +11,8 @@
 #include <PxPhysicsAPI.h>
 
 #define __pi 3.141592741f
-#define deg2rad(x) (x * 0.017453293f)
-#define rad2deg(x) (x * 57.29577791f)
+#define deg2rad(x) ((x) * 0.017453293f)
+#define rad2deg(x) ((x) * 57.29577791f)
 
 #define clamp_to_delta(x) ((x) * dt)
 

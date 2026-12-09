@@ -18,6 +18,9 @@
 
 #include "Game/Components/DamageReceiverComponent.h"
 #include "Game/Player/Weapon/WaterBallistics.h"
+#include "Engine/Physics/PhysicsManager.h"
+
+#include <SSkinMeshBuffer.h>
 
 GoreManager* GoreManager::s_Instance = nullptr;
 
@@ -150,6 +153,156 @@ namespace
 	// not.
 	constexpr float _snd_gib_min_dist    = 10.0f;
 	constexpr float _snd_impact_min_dist = 4.0f;
+
+	// shatter(): dry bone instead of wet meat. No bone samples exist yet, and
+	// the physics wood set is the closest thing -- heavy for the body breaking,
+	// light for a piece landing. Counts are the files on disk (1..6 each).
+	const char*     _snd_bone_break       = "content/sound/physics/wood_impact_heavy_";
+	const char*     _snd_bone_land        = "content/sound/physics/wood_impact_light_";
+	constexpr int   _snd_bone_variants    = 6;
+	const char*     _snd_bone_pool        = "gore_bone";
+	constexpr float _snd_bone_land_volume = 0.6f;
+
+	// Body parts are full size, so they get a gentler throw and a slower spin
+	// than fist-sized chunks: a ribcage spinning at 720 deg/s reads as a toy.
+	constexpr float _part_speed_min    = 1.8f;
+	constexpr float _part_speed_max    = 4.2f;
+	constexpr float _part_spin         = 380.0f;
+	constexpr float _part_min_clear    = 0.02f;
+
+	// One mesh buffer of a posed body, baked with its per-buffer transform
+	// (rigid-bound and skinned buffers both, see SSkinMeshBuffer::Transformation)
+	// and moved so its bounding-box centre is the origin. Same job as
+	// RagdollSystem's copyPosedBuffer, plus the recentre. 16-bit indices only,
+	// which is all a skinned mesh ever has.
+	inline void bakeTangents(irr::video::S3DVertex&, const irr::core::matrix4&) {}
+	inline void bakeTangents(irr::video::S3DVertexTangents& v, const irr::core::matrix4& xf)
+	{
+		xf.rotateVect(v.Tangent);
+		xf.rotateVect(v.Binormal);
+		v.Tangent.normalize();
+		v.Binormal.normalize();
+	}
+
+	template <class TBuffer, class TVertex>
+	irr::scene::IMeshBuffer* bakePartBuffer(const irr::scene::IMeshBuffer* src,
+	                                        const irr::core::matrix4& xf,
+	                                        irr::core::vector3df& centreOut)
+	{
+		const bool identity = xf.isIdentity();
+		irr::core::matrix4 normalXf;
+		if (!identity)
+		{
+			xf.getInverse(normalXf);
+			normalXf = normalXf.getTransposed();
+		}
+
+		TBuffer* dst = new TBuffer();
+
+		const TVertex* vertices = static_cast<const TVertex*>(src->getVertices());
+		const irr::u32 vcount   = src->getVertexCount();
+		dst->Vertices.reallocate(vcount);
+
+		irr::core::aabbox3df box;
+		for (irr::u32 i = 0; i < vcount; ++i)
+		{
+			TVertex v = vertices[i];
+			if (!identity)
+			{
+				xf.transformVect(v.Pos);
+				normalXf.rotateVect(v.Normal);
+				v.Normal.normalize();
+				bakeTangents(v, xf);
+			}
+			if (i == 0) box.reset(v.Pos); else box.addInternalPoint(v.Pos);
+			dst->Vertices.push_back(v);
+		}
+
+		centreOut = box.getCenter();
+		for (irr::u32 i = 0; i < dst->Vertices.size(); ++i)
+			dst->Vertices[i].Pos -= centreOut;
+
+		const irr::u16* indices = static_cast<const irr::u16*>(src->getIndices());
+		const irr::u32  icount  = src->getIndexCount();
+		dst->Indices.reallocate(icount);
+		for (irr::u32 i = 0; i < icount; ++i)
+			dst->Indices.push_back(indices[i]);
+
+		dst->recalculateBoundingBox();
+
+		// Lives for one gib's flight, then is freed when the pooled node takes
+		// another mesh: never give the driver a VBO keyed on a pointer that is
+		// about to be reused.
+		dst->setHardwareMappingHint(irr::scene::EHM_NEVER);
+		return dst;
+	}
+
+	// What a gib bounces off: the STATIC world only -- brushes, terrain, static
+	// props. A PhysX query rather than the scene-node raycast, which hits every
+	// node with a triangle selector: live NPCs (bones caught on the next
+	// skeleton and hung in the air), the player, physics props, and the body
+	// the gibs just came out of.
+	//
+	// Masked to RHG_STATIC|RHG_DYNAMIC by raycast() itself, with DYNAMIC then
+	// excluded: NPC and player capsules and props are DYNAMIC, ragdoll limbs
+	// carry neither bit, clip brushes are already masked out. Water brushes are
+	// not in the collision mesh, so gibs still pass into water and sink.
+	struct GibHit
+	{
+		bool                 hit = false;
+		irr::core::vector3df point;
+		irr::core::vector3df normal;
+	};
+
+	GibHit castStaticWorld(const irr::core::vector3df& from, const irr::core::vector3df& to)
+	{
+		GibHit out;
+
+		PhysicsManager* pm = PhysicsManager::Get();
+		if (!pm)
+			return out;
+
+		irr::core::vector3df dir = to - from;
+		const float len = dir.getLength();
+		if (len <= 1.0e-5f)
+			return out;
+		dir /= len;
+
+		RaycastData r = pm->raycast(from, dir, len, RHG_ANY_HIT, RHG_DYNAMIC);
+		if (!r.hit || !r.data.hasBlock)
+			return out;
+
+		const physx::PxRaycastHit& h = r.data.block;
+		out.hit    = true;
+		out.point  = irr::core::vector3df(h.position.x, h.position.y, h.position.z);
+		out.normal = irr::core::vector3df(h.normal.x, h.normal.y, h.normal.z);
+
+		// Face the normal back at the gib whatever winding the mesh was cooked with.
+		if (out.normal.getLengthSQ() < 1.0e-8f)
+			out.normal = -dir;
+		else if (out.normal.dotProduct(dir) > 0.0f)
+			out.normal = -out.normal;
+		out.normal.normalize();
+		return out;
+	}
+
+	irr::scene::IMeshBuffer* bakePartBuffer(const irr::scene::IMeshBuffer* src,
+	                                        const irr::core::matrix4& xf,
+	                                        irr::core::vector3df& centreOut)
+	{
+		if (!src || src->getIndexType() != irr::video::EIT_16BIT || src->getVertexCount() == 0)
+			return nullptr;
+
+		switch (src->getVertexType())
+		{
+		case irr::video::EVT_STANDARD:
+			return bakePartBuffer<irr::scene::SMeshBuffer, irr::video::S3DVertex>(src, xf, centreOut);
+		case irr::video::EVT_TANGENTS:
+			return bakePartBuffer<irr::scene::SMeshBufferTangents, irr::video::S3DVertexTangents>(src, xf, centreOut);
+		default:
+			return nullptr;
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -231,6 +384,17 @@ void GoreManager::precache()
 					src->setDefaultMinDistance(_snd_gib_min_dist);
 				else
 					spdlog::warn("GoreManager: missing gore sample '{}'", file);
+			}
+
+			for (int i = 1; i <= _snd_bone_variants; ++i)
+			{
+				const std::string brk  = std::string(_snd_bone_break) + std::to_string(i) + ".wav";
+				const std::string land = std::string(_snd_bone_land)  + std::to_string(i) + ".wav";
+
+				if (SoundSource* src = snd->getSoundSource(brk.c_str(), true))
+					src->setDefaultMinDistance(_snd_gib_min_dist);
+				if (SoundSource* src = snd->getSoundSource(land.c_str(), true))
+					src->setDefaultMinDistance(_snd_impact_min_dist);
 			}
 
 			for (int i = 1; i <= 3; ++i)
@@ -460,6 +624,8 @@ void GoreManager::throwGibs(const irr::core::vector3df& pos,
 		gib->active         = true;
 		gib->physicsActive  = true;
 		gib->inWater        = WaterBallistics::isSubmerged(pos); // born underwater: no entry splash/damp
+		gib->part           = false;
+		gib->clearance      = _gib_surface_clear;
 
 		// Per-axis independent scale: uniform lumps read as dice when they
 		// tumble, irregular ones read as meat.
@@ -523,12 +689,12 @@ void GoreManager::updateGibs(float dt)
 		if (speed > 0.001f && rm)
 		{
 			// Cast along travel, not straight down — catches walls, ramps and
-			// ceilings the same way the shell casings do. Through water faces:
-			// the water entity carries a triangle selector, and a plain raycast
-			// left gibs resting ON the surface.
+			// ceilings the same way the shell casings do. Static world only
+			// (see castStaticWorld): gibs never land on NPCs, the player, props
+			// or each other.
 			const irr::core::vector3df travel = gib.velocity / speed;
 
-			RaycastResultData hit = WaterBallistics::castThroughWater(pos, newPos + travel * 0.1f, true);
+			const GibHit hit = castStaticWorld(pos, newPos + travel * 0.1f);
 
 			if (hit.hit)
 			{
@@ -539,7 +705,7 @@ void GoreManager::updateGibs(float dt)
 				             * (submerged ? _gib_water_restitution : _gib_restitution);
 				gib.angularVelocity *= _gib_spin_damp;
 
-				newPos = hit.point + n * _gib_surface_clear;
+				newPos = hit.point + n * (gib.part ? gib.clearance : _gib_surface_clear);
 
 				// Slap on the FIRST bounce only, and only if it arrived with
 				// some speed behind it. Later bounces are the chunk settling;
@@ -550,17 +716,22 @@ void GoreManager::updateGibs(float dt)
 					{
 						if (auto* snd = sm->sound())
 						{
-							snd->playRandomized3D(_snd_impact, hit.point, 0.12f,
-								_snd_impact_max_voices, _snd_impact_volume, _snd_impact_pool);
+							if (gib.part)
+								snd->playRandomized3D(_snd_bone_land, hit.point, 0.15f,
+									_snd_impact_max_voices, _snd_bone_land_volume, _snd_bone_pool);
+							else
+								snd->playRandomized3D(_snd_impact, hit.point, 0.12f,
+									_snd_impact_max_voices, _snd_impact_volume, _snd_impact_pool);
 						}
 					}
 				}
 
 				// Leave blood where it struck, throttled per gib.
-				if (now - gib.lastTrailDecal >= _gib_decal_interval && rm->decals())
+				if (!gib.part && now - gib.lastTrailDecal >= _gib_decal_interval && rm->decals())
 				{
+					// No node from a PhysX hit; spawn() re-probes for the surface.
 					rm->decals()->spawn(hit.point, n, 0.5f, randomBloodTexture(),
-						_decal_lifetime, DECAL_BLOOD, hit.node);
+						_decal_lifetime, DECAL_BLOOD, nullptr);
 
 					gib.lastTrailDecal = now;
 				}
@@ -1084,6 +1255,189 @@ void GoreManager::gib(const anax::Entity& entity, const DamageContext& ctx, floa
 	removeBody(entity);
 
 	burst(centre, dir, irr::core::clamp(1.0f + severity * 0.4f, 1.0f, 2.2f));
+}
+
+bool GoreManager::shatter(const anax::Entity& entity, const DamageContext& ctx, float severity)
+{
+	if (goreLevel < 2)
+		return false;
+
+	if (!entity.hasComponent<MeshComponent>())
+		return false;
+
+	irr::scene::IAnimatedMeshSceneNode* node = entity.getComponent<MeshComponent>().node;
+	if (!node || !node->getMesh())
+		return false;
+
+	if (!ensurePool())
+		return false;
+
+	precache();
+
+	severity = irr::core::clamp(severity, 0.0f, 2.0f);
+
+	// THIS node's pose. getMesh(-1) would be whichever skeleton skinned the
+	// shared CSkinnedMesh last, and a ragdoll's pose is not a frame number at
+	// all; getPosedMesh() runs the node's own pose + skin path. A frozen ragdoll
+	// has been baked to a static mesh, whose buffers are already posed.
+	const bool skinned = node->getMesh()->getMeshType() == irr::scene::EAMT_SKINNED;
+
+	irr::scene::IMesh* posed = node->getPosedMesh();
+	if (!posed || posed->getMeshBufferCount() == 0)
+		return false;
+
+	node->updateAbsolutePosition();
+	const irr::core::matrix4  world = node->getAbsoluteTransformation();
+	const irr::core::vector3df scale = world.getScale();
+	const irr::core::vector3df rot   = world.getRotationDegrees();
+
+	struct Piece
+	{
+		irr::scene::SMesh*   mesh = nullptr;
+		irr::core::vector3df pos;
+		float                clearance = 0.0f;
+	};
+	std::vector<Piece> pieces;
+	pieces.reserve(posed->getMeshBufferCount());
+
+	for (irr::u32 b = 0; b < posed->getMeshBufferCount(); ++b)
+	{
+		const irr::scene::IMeshBuffer* src = posed->getMeshBuffer(b);
+
+		irr::core::matrix4 xf;
+		if (skinned)
+			xf = static_cast<const irr::scene::SSkinMeshBuffer*>(src)->Transformation;
+
+		irr::core::vector3df centre;
+		irr::scene::IMeshBuffer* baked = bakePartBuffer(src, xf, centre);
+		if (!baked)
+			continue;
+
+		// The NODE's material: the engine sets shader, textures and the
+		// metallic fix per node, not on the shared mesh. setMesh() copies it
+		// from the buffer onto the gib node.
+		baked->getMaterial() = (b < node->getMaterialCount()) ? node->getMaterial(b) : src->getMaterial();
+
+		irr::scene::SMesh* mesh = new irr::scene::SMesh();
+		mesh->addMeshBuffer(baked);
+		mesh->recalculateBoundingBox();
+
+		// Rests on its thinnest half-extent: a long bone lies flat on the floor
+		// instead of sinking to its centre line.
+		const irr::core::vector3df ext = baked->getBoundingBox().getExtent() * scale;
+		baked->drop();
+
+		Piece piece;
+		piece.mesh      = mesh;
+		piece.pos       = centre;
+		world.transformVect(piece.pos);
+		piece.clearance = std::max(_part_min_clear, 0.5f * std::min(ext.X, std::min(ext.Y, ext.Z)));
+		pieces.push_back(piece);
+	}
+
+	if (pieces.empty())
+		return false;
+
+	// The pieces' own average is where the body really is in this pose -- for a
+	// crawler that is on the floor, not a metre up at the bounding-box centre.
+	irr::core::vector3df centre(0.0f, 0.0f, 0.0f);
+	for (const Piece& piece : pieces)
+		centre += piece.pos;
+	centre /= static_cast<float>(pieces.size());
+
+	irr::core::vector3df downrange = ctx.valid ? ctx.direction : irr::core::vector3df(0.0f, 0.0f, 0.0f);
+	if (downrange.getLengthSQ() > 0.0001f)
+		downrange.normalize();
+
+	const float power = irr::core::clamp(0.8f + severity * 0.4f, 0.8f, 1.8f);
+
+	auto* rng = Engine::Get()->rng();
+	const float now = static_cast<float>(Engine::Get()->getCurrentTime());
+
+	for (Piece& piece : pieces)
+	{
+		Gib* gib = acquireGib();
+		if (!gib || !gib->node)
+		{
+			piece.mesh->drop();
+			continue;
+		}
+
+		// Out from the middle of the body, up, and on along the shot.
+		irr::core::vector3df out = piece.pos - centre;
+		out.Y *= 0.5f;
+		if (out.getLengthSQ() < 0.0001f)
+			out.set(rng->getFloat(-1.0f, 1.0f), 0.0f, rng->getFloat(-1.0f, 1.0f));
+		if (out.getLengthSQ() > 0.0001f)
+			out.normalize();
+
+		irr::core::vector3df v = out
+			+ irr::core::vector3df(0.0f, rng->getFloat(0.5f, 1.1f), 0.0f)
+			+ downrange * 0.8f
+			+ irr::core::vector3df(rng->getFloat(-0.35f, 0.35f),
+			                       rng->getFloat(-0.15f, 0.25f),
+			                       rng->getFloat(-0.35f, 0.35f));
+		if (v.getLengthSQ() < 0.0001f)
+			v.set(0.0f, 1.0f, 0.0f);
+		v.normalize();
+
+		gib->velocity = v * (rng->getFloat(_part_speed_min, _part_speed_max) * power);
+
+		gib->angularVelocity.set(
+			rng->getFloat(-_part_spin, _part_spin),
+			rng->getFloat(-_part_spin, _part_spin),
+			rng->getFloat(-_part_spin, _part_spin));
+
+		gib->rotation       = rot;
+		gib->spawnTime      = now;
+		gib->lastTrailDecal = now;
+		gib->bounceCount    = 0;
+		gib->active         = true;
+		gib->physicsActive  = true;
+		gib->inWater        = WaterBallistics::isSubmerged(piece.pos);
+		gib->part           = true;
+		gib->clearance      = piece.clearance;
+
+		// The node takes its own reference; ours goes now, so the baked mesh is
+		// freed the moment the pooled node is handed a different one.
+		gib->node->setMesh(piece.mesh);
+		piece.mesh->drop();
+
+		gib->node->setScale(scale);
+		gib->node->setPosition(piece.pos);
+		gib->node->setRotation(rot);
+		gib->node->setVisible(true);
+	}
+
+	// Dust and splinters instead of blood: one burst from the middle, a couple
+	// off random pieces so it does not read as a single puff.
+	if (auto* pm = ParticleManager::Get())
+	{
+		pm->precache("bone_chips", _asset_psys("bone_chips"));
+
+		for (int k = 0; k < 3; ++k)
+		{
+			const irr::core::vector3df at = (k == 0)
+				? centre
+				: pieces[rng->getInt(0, static_cast<int>(pieces.size()) - 1)].pos;
+
+			const uint32_t h = pm->spawn("bone_chips", SPK::Vector3D(at.X, at.Y, at.Z));
+			if (h)
+			{
+				irr::core::vector3df d(rng->getFloat(-0.4f, 0.4f), 1.0f, rng->getFloat(-0.4f, 0.4f));
+				pm->setEmitterDirection(h, d.normalize());
+			}
+		}
+	}
+
+	if (auto* sm = SoundManager::Get())
+	{
+		if (auto* snd = sm->sound())
+			snd->playRandomized3D(_snd_bone_break, centre, 0.1f);
+	}
+
+	removeBody(entity);
+	return true;
 }
 
 void GoreManager::removeBody(const anax::Entity& entity)

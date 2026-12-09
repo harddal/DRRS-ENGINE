@@ -120,6 +120,22 @@ protected:
     // in view. Meaningless with no target.
     float timeSinceSeen() const { return m_timeSinceSeen; }
 
+    // Hand this character a target it has NOT seen itself: a horde alert, a
+    // scream, a radio call. Adopted only when it has no OTHER target and is
+    // hostile to 'target'; the same target is refreshed (findTarget retains
+    // targets forever, so "lost it earlier" still holds it). Returns true if
+    // adopted or already held.
+    //
+    // It arrives as a LAST-KNOWN POSITION, not as a sighting: timeSinceSeen()
+    // is set past the fresh window, so hasFreshTarget() stays false until the
+    // character's own sense pass actually sees the target. A behaviour that
+    // pursues lastKnownPos() while blind therefore walks to where the alert
+    // said, and the normal arrive-then-search logic takes over from there --
+    // no wallhack, and no new perception path. findTarget() keeps it as the
+    // incumbent because retention is never gated on LOS.
+    bool adoptTarget(anax::Entity& self, const anax::Entity& target,
+                     const irr::core::vector3df& seenAt);
+
     // True while the target is in view right now.
     //
     // TWO sense intervals, not one. m_timeSinceSeen accrues every frame and is

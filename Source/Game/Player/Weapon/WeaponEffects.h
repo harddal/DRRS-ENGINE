@@ -40,6 +40,33 @@ struct WeaponEffectsDesc
 	irr::video::SColorf lightColor = irr::video::SColorf(1.0f, 0.8f, 0.3f);
 	float lightRadius = 3.0f;
 
+	// --- Mesh muzzle flash (flashMeshCount = 0 disables) ---------------------
+	// A 3D flash (a cone/fan opening forward from the muzzle) drawn ON TOP of
+	// the billboard on some shots, so a sustained burst does not repeat one
+	// sprite. Each shot that gets one picks a mesh at random and rolls it to a
+	// random angle about the bore. The gap between mesh flashes is a random
+	// number of shots in [flashMeshGapMin, flashMeshGapMax].
+	//
+	// The mesh is drawn additively (black = invisible), so the TEXTURE named
+	// here is the one used, NOT the .glb's own material: give it the black-
+	// background emissive map, never an alpha-cutout basecolor. Geometry may
+	// open along any axis from its origin; createFlashMeshNodes() re-orients it
+	// to open along muzzle-local -Z, which is forward for every joint offset in
+	// this codebase (GltfImport mirrors Z). flashMeshRotation re-aims it if a
+	// weapon's muzzle joint faces elsewhere.
+	static constexpr int kMaxFlashMeshes = 4;
+	const char* flashMeshes[kMaxFlashMeshes]        = {};
+	const char* flashMeshTextures[kMaxFlashMeshes]  = {};
+	int   flashMeshCount         = 0;
+	float flashMeshSize          = 0.5f;   // WORLD units across the mouth
+	float flashMeshStretch       = 1.0f;   // x the mesh's own length along the bore
+	float flashMeshSizeVariance  = 0.25f;  // ± fraction per shot
+	float flashMeshDuration      = 35.0f;  // ms
+	int   flashMeshGapMin        = 1;      // shots between mesh flashes (1 = can be consecutive)
+	int   flashMeshGapMax        = 3;
+	irr::video::SColor flashMeshColor = irr::video::SColor(255, 255, 255, 255); // vertex tint (ADD_COLOR ignores alpha)
+	irr::core::vector3df flashMeshRotation;  // degrees, muzzle-local, applied after the roll
+
 	// --- Tracers (tracerPoolSize = 0 disables) ------------------------------
 	int   tracerFrequency     = 3;                   // every Nth shot
 	float tracerSpeed         = 400.0f;              // units/sec along the flight path
@@ -156,7 +183,10 @@ public:
 
 private:
 	void createFlashNodes();
+	void createFlashMeshNodes();
 	void updateFlash(float dt);
+	void updateFlashMesh(float dt);
+	void setFlashMeshBrightness(irr::scene::IMeshSceneNode* node, float brightness);
 	void updateTracers(float dt);
 	void updateShells(float dt);
 
@@ -169,6 +199,15 @@ private:
 	irr::scene::IBillboardSceneNode* m_flashNode  = nullptr;
 	irr::scene::ILightSceneNode*     m_flashLight = nullptr;
 	float m_flashTime = 1.0e9f; // elapsed ms; >= duration means hidden
+
+	// Mesh muzzle flash — one node per desc.flashMeshes entry, at most one lit
+	// at a time. Each node owns its own normalised mesh copy (apex at the
+	// origin, opening along -Z, 1 unit across the mouth) because the fade is
+	// written into its vertex colours.
+	std::vector<irr::scene::IMeshSceneNode*> m_flashMeshNodes;
+	int   m_flashMeshLit       = -1;      // index into m_flashMeshNodes, -1 = none
+	float m_flashMeshTime      = 1.0e9f;  // elapsed ms
+	int   m_flashMeshCountdown = 1;       // shots until the next mesh flash; 1 = the first shot gets one
 
 	// Tracers — pooled moving segments
 	struct Tracer
