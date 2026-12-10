@@ -1211,8 +1211,15 @@ void dtCrowd::update(const float dt, dtCrowdAgentDebugInfo* debug)
 		// Separation
 		if (ag->params.updateFlags & DT_CROWD_SEPARATION)
 		{
-			const float separationDist = ag->params.collisionQueryRange; 
-			const float invSeparationDist = 1.0f / separationDist; 
+			// ENGINE PATCH (2026-12-09): upstream separates over the whole
+			// collisionQueryRange. That range is sized for obstacle avoidance
+			// (12 radii = 4.2 m here), so every NPC in a squad shoved every
+			// other one -- a group closing on the player slowed, swung sideways
+			// and sometimes turned 180 and stopped. Separation is a personal-
+			// space term; cap it at 4 radii and leave the avoidance range alone.
+			const float separationDist = dtMin(ag->params.collisionQueryRange,
+			                                   ag->params.radius * 4.0f);
+			const float invSeparationDist = 1.0f / separationDist;
 			const float separationWeight = ag->params.separationWeight;
 			
 			float w = 0;
@@ -1245,8 +1252,13 @@ void dtCrowd::update(const float dt, dtCrowdAgentDebugInfo* debug)
 				// Clamp desired velocity to desired speed.
 				const float speedSqr = dtVlenSqr(dvel);
 				const float desiredSqr = dtSqr(ag->desiredSpeed);
+				// ENGINE PATCH (2026-12-09): upstream scales by desiredSqr/speedSqr,
+				// a ratio of SQUARES, so an over-speed vector was cut to BELOW the
+				// desired speed (1.5x in -> 0.67x out). The engine reads nvel's
+				// magnitude as a speed fraction, so that showed up as NPCs slowing
+				// whenever a neighbour was near. Scale by the ratio of lengths.
 				if (speedSqr > desiredSqr)
-					dtVscale(dvel, dvel, desiredSqr/speedSqr);
+					dtVscale(dvel, dvel, ag->desiredSpeed / dtMathSqrtf(speedSqr));
 			}
 		}
 		

@@ -246,10 +246,11 @@ bool CrowdManager::registerAgent(const anax::Entity& entity, const CrowdAgentCon
     if (static_cast<size_t>(idx) >= m_records.size())
         m_records.resize(static_cast<size_t>(idx) + 1);
 
-    Record& rec = m_records[idx];
-    rec.entity  = entity;
-    rec.used    = true;
-    rec.hasGoal = false;
+    Record& rec    = m_records[idx];
+    rec.entity     = entity;
+    rec.used       = true;
+    rec.hasGoal    = false;
+    rec.hasLastPos = false;
     ++m_agentCount;
 
     handle.idx        = idx;
@@ -426,12 +427,36 @@ void CrowdManager::update(float dtMs)
                 dtVset(ag->dvel, 0.0f, 0.0f, 0.0f);
                 rec.hasGoal = false;   // the corridor is gone; re-request next steer()
             }
+            rec.lastPos    = p;
+            rec.hasLastPos = true;
             continue;
         }
 
         const float np[3] = { p.X, p.Y, p.Z };
         ag->corridor.movePosition(np, query, filter);
         dtVcopy(ag->npos, ag->corridor.getPos());
+
+        // --- Real velocity -------------------------------------------------
+        // What the body ACTUALLY did since the last sync -- the turn-rate slew,
+        // the facing falloff, the wall slide and the ATTACK lunge all included.
+        // See the header. XZ only: Y is the PhysX ground pin, not steering.
+        // Capped, because a small teleport under k_maxDivergence would
+        // otherwise read as one enormous frame of speed.
+        if (rec.hasLastPos && dtMs > 0.0f)
+        {
+            const float invDt = 1000.0f / dtMs;
+            float v[3] = { (p.X - rec.lastPos.X) * invDt, 0.0f,
+                           (p.Z - rec.lastPos.Z) * invDt };
+
+            const float cap   = ag->params.maxSpeed * 1.5f;
+            const float lenSq = dtVlenSqr(v);
+            if (lenSq > cap * cap)
+                dtVscale(v, v, cap / dtMathSqrtf(lenSq));
+
+            dtVcopy(ag->vel, v);
+        }
+        rec.lastPos    = p;
+        rec.hasLastPos = true;
     }
 
     // dtCrowd::update takes SECONDS. Every dt in this project is milliseconds.

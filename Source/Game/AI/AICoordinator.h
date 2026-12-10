@@ -113,6 +113,10 @@ public:
 private:
     AICoordinator() {}
 
+    // hasLineOfSight helper: the NPC body node 'hit' belongs to, or null.
+    static irr::scene::ISceneNode* npcBodyNode(irr::scene::ISceneNode* hit,
+                                               const anax::Entity& self);
+
     // A ring position. 'valid' is false when the point could not be projected
     // onto the navmesh without moving it a long way -- an unreachable slot is
     // worse than no slot, because everyone assigned to one walks into a wall.
@@ -135,6 +139,11 @@ private:
 
         bool  seenThisFrame = false;
         float distSq        = 0.0f;
+
+        // Approach lane, in lane-widths either side of the straight line to the
+        // goal: 0, +1, -1, +2, -2 ... handed out in join order. See
+        // applyApproachSpread.
+        int   lane          = 0;
     };
 
     // No handle to the target is kept. A squad exists exactly as long as
@@ -151,11 +160,20 @@ private:
 
         std::vector<Slot>   slots;
         std::vector<Member> members;
+
+        int   lanesIssued = 0;   // join counter that Member::lane is drawn from
     };
 
     Squad*  findSquad(entityid targetId);
     Squad&  squadFor(entityid targetId);
     Member* findMember(Squad& squad, entityid selfId);
+
+    // Spreads a far-off member's goal sideways into its lane, so a chasing
+    // horde comes in as a front rather than in single file. Fades to nothing
+    // as the member nears the ring, where slots and tokens take over.
+    static void applyApproachSpread(const Squad& squad, const Member& member,
+                                    const irr::core::vector3df& selfPos,
+                                    irr::core::vector3df& goal);
 
     void rebuildSlots(Squad& squad);
     void assignSlots(Squad& squad);

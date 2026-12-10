@@ -440,7 +440,8 @@ void SkeletonBehavior::update(anax::Entity& entity, float dt)
 
         m_stillTimer = moved ? 0.0f : (m_stillTimer + dt);
 
-        if (!moved && !seen && hasLastKnown() && timeSinceSeen() > m_searchDelay)
+        if (shouldStartSearch(moved, seen, tc.getPosition(), order.goal,
+                              m_searchDelay, m_stillTimer))
         {
             m_state      = State::SEARCH;
             m_stateTimer = 0.0f;
@@ -704,7 +705,10 @@ void SkeletonBehavior::updateCrawler(anax::Entity& entity, TransformComponent& t
     // stop, which on the floor reads as resting, not as walking in place.
     play(mc, m_clipCrawl, true, true);
 
-    if (!moved && !seen && hasLastKnown() && timeSinceSeen() > m_searchDelay)
+    m_stillTimer = moved ? 0.0f : (m_stillTimer + dt);
+
+    if (shouldStartSearch(moved, seen, tc.getPosition(), pursue,
+                          m_searchDelay, m_stillTimer))
     {
         m_state      = State::SEARCH;
         m_stateTimer = 0.0f;

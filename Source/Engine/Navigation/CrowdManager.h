@@ -32,6 +32,12 @@
 // The crowd's own integration result is therefore computed and discarded every
 // frame. That is deliberate and it is the price of the arc turn.
 //
+// The sync covers VELOCITY as well as position. Obstacle avoidance predicts
+// each neighbour from its vel, and weights its own choice by its own vel; left
+// to itself that is the crowd's imaginary near-instant turn, not the body's
+// real rate-limited one, and RVO dodged neighbours that were not where it
+// thought -- then flipped its answer the next frame. That is jitter.
+//
 // LIFETIME. dtCrowd::init() stores the dtNavMesh* and allocates an internal
 // dtNavMeshQuery against it, and it holds both EVEN WITH ZERO AGENTS
 // REGISTERED. NavigationManager::destroyNavMesh() frees that mesh, and it runs
@@ -179,6 +185,12 @@ private:
         bool                 used     = false;
         bool                 hasGoal  = false;
         irr::core::vector3df lastGoal;
+
+        // Body position at the previous sync, for the real-velocity write-back
+        // in update(). hasLastPos is false until the first sync and after a
+        // corridor re-seat.
+        bool                 hasLastPos = false;
+        irr::core::vector3df lastPos;
     };
 
     static CrowdManager* s_Instance;

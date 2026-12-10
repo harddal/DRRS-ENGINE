@@ -582,6 +582,29 @@ void CharacterBehavior::resetMovement()
     m_pinnedMs        = 0.0f;
 }
 
+bool CharacterBehavior::shouldStartSearch(bool moved, bool seen, const vector3df& myPos,
+                                          const vector3df& goal,
+                                          float searchDelayMs, float stillMs) const
+{
+    if (moved || seen || !hasLastKnown())    return false;
+    if (timeSinceSeen() <= searchDelayMs)    return false;
+
+    // Arrived: within a couple of metres of where it was going. Wider than
+    // m_arrivalRadius on purpose -- the crowd brakes agents short of a goal
+    // other agents are crowding, and "nearly there" is there for this purpose.
+    vector3df d = goal - myPos;
+    d.Y = 0.0f;
+    const float arriveDist = std::max(2.0f, m_arrivalRadius * 3.0f);
+    if (d.getLengthSQ() <= arriveDist * arriveDist) return true;
+
+    // Not there, and has not moved for a long time: the goal is unreachable
+    // (no route, or a jam that is not clearing). Search rather than stand
+    // forever. Long enough that a horde queueing through a doorway never
+    // trips it.
+    const float k_stuckSearchMs = 6000.0f;
+    return stillMs > k_stuckSearchMs;
+}
+
 bool CharacterBehavior::followPath(anax::Entity& e, const vector3df& goal, float speed, float dt)
 {
     if (!e.hasComponent<TransformComponent>()) return false;

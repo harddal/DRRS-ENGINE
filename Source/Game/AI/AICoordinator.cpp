@@ -5,8 +5,11 @@
 #include "Engine/Navigation/CrowdManager.h"
 #include "Engine/Navigation/NavigationManager.h"
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/World/WorldManager.h"
 #include "Engine/World/Components/DescriptorComponent.h"
+#include "Engine/World/Components/MeshComponent.h"
 #include "Engine/World/Components/TransformComponent.h"
+#include "Game/Components/BehaviorComponent.h"
 #include "Utility/Utility.h"
 
 using namespace irr::core;
@@ -33,6 +36,13 @@ namespace
     const float k_losGraceMs = 1000.0f;
 
     const float k_passIntervalMs = 50.0f;   // 20Hz
+
+    // Approach lanes (applyApproachSpread). Nine lanes, -4..+4, a little over
+    // one body-width apart, so a full horde comes in as a front about 10 m
+    // wide. The spread ramps in over k_spreadFadeDist from 1.5x the ring out.
+    const int   k_laneCount      = 9;
+    const float k_laneSpacing    = 1.25f;
+    const float k_spreadFadeDist = 8.0f;
 
     const vector3df k_eyeOffset(0.0f, 1.5f, 0.0f);
 }
@@ -81,6 +91,35 @@ AICoordinator::Member* AICoordinator::findMember(Squad& squad, entityid selfId)
 // Perception
 // ---------------------------------------------------------------------------
 
+// The scene node of the living NPC (other than 'self') that 'hit' belongs to,
+// or null. Matched by node POINTER against every behaviour entity's mesh and
+// transform nodes -- not by ISceneNode::getID(), which defaults to 0 and does
+// not reliably name an entity. Walks up the parents so a held prop or a
+// child node counts as the body that carries it.
+irr::scene::ISceneNode* AICoordinator::npcBodyNode(irr::scene::ISceneNode* hit,
+                                                   const anax::Entity& self)
+{
+    if (!hit || !WorldManager::Get()) return nullptr;
+
+    irr::scene::ISceneNode* root = RenderManager::Get()->sceneManager()->getRootSceneNode();
+
+    for (irr::scene::ISceneNode* n = hit; n && n != root; n = n->getParent())
+    {
+        for (auto& other : WorldManager::Get()->world()->getEntities())
+        {
+            if (!other.isValid() || other == self)        continue;
+            if (!other.hasComponent<BehaviorComponent>()) continue;
+
+            const bool isMesh = other.hasComponent<MeshComponent>() &&
+                                other.getComponent<MeshComponent>().node == n;
+            const bool isXform = other.hasComponent<TransformComponent>() &&
+                                 other.getComponent<TransformComponent>().node == n;
+            if (isMesh || isXform) return n;
+        }
+    }
+    return nullptr;
+}
+
 bool AICoordinator::hasLineOfSight(const anax::Entity& self, const vector3df& to)
 {
     if (!self.isValid() || !self.hasComponent<TransformComponent>()) return false;
@@ -125,6 +164,31 @@ bool AICoordinator::hasLineOfSight(const anax::Entity& self, const vector3df& to
     eye += dir * skin;
 
     RaycastResultData los = RenderManager::Get()->raycastWorldPosition(eye, to, true);
+
+    // OTHER NPCs ARE NOT COVER. An animated mesh gets a bounding-box selector,
+    // so every body in a horde is a solid box to this ray -- and the back rows
+    // of a horde, looking at the player through the front rows, lost sight
+    // permanently. That fed the CHASE -> SEARCH -> IDLE "give up" at the back,
+    // and IDLE then never re-engaged, because re-engaging needs sight too.
+    // Step through any living NPC body and cast on. Bounded, so a packed horde
+    // cannot turn one LOS test into an unbounded number of raycasts.
+    for (int pass = 0; pass < 6 && los.hit; ++pass)
+    {
+        if ((los.point - to).getLengthSQ() < 0.25f) return true;   // reached the target
+
+        irr::scene::ISceneNode* body = npcBodyNode(los.node, self);
+        if (!body) break;   // real geometry, or a non-NPC (the player) -- judged below
+
+        // Restart past the whole box. Its diagonal is the longest chord through
+        // it, so this always exits whatever angle the ray entered at.
+        const float step = body->getTransformedBoundingBox().getExtent().getLength() + 0.05f;
+        const vector3df restart = los.point + dir * step;
+
+        // Stepped past the target: nothing but bodies in the way.
+        if ((to - restart).dotProduct(dir) <= 0.0f) return true;
+
+        los = RenderManager::Get()->raycastWorldPosition(restart, to, true);
+    }
 
     if (!los.hit) return true;
 
@@ -464,6 +528,11 @@ SquadOrder AICoordinator::requestOrder(const anax::Entity& self, entityid target
         // A new member starts with a token in APPROACH (nobody ever holds back)
         // and without one in HOLD (it has to earn it, which staggers arrivals).
         member->hasToken = (squad.mode == SQUAD_APPROACH);
+
+        // 0, +1, -1, +2, -2 ... wrapped, so a long fight's deaths and
+        // re-joins never push lanes out past the outermost one.
+        const int c = squad.lanesIssued++ % k_laneCount;
+        member->lane = ((c + 1) / 2) * ((c & 1) ? 1 : -1);
     }
 
     member->entity        = self;
@@ -486,6 +555,7 @@ SquadOrder AICoordinator::requestOrder(const anax::Entity& self, entityid target
         if (haveSlot && d.getLength() > squad.ring * 1.25f)
             order.goal = squad.slots[member->slot].pos;
 
+        applyApproachSpread(squad, *member, selfPos, order.goal);
         return order;
     }
 
@@ -497,7 +567,66 @@ SquadOrder AICoordinator::requestOrder(const anax::Entity& self, entityid target
     if (!member->hasToken && haveSlot)
         order.goal = squad.slots[member->slot].pos;
 
+    applyApproachSpread(squad, *member, selfPos, order.goal);
     return order;
+}
+
+void AICoordinator::applyApproachSpread(const Squad& squad, const Member& member,
+                                        const vector3df& selfPos, vector3df& goal)
+{
+    // WHY: far from the target every member's goal is the same few square
+    // metres -- the target, or a ring slot a body-length from it. Detour
+    // string-pulls each path to the shortest line, and RVO sees nothing to
+    // avoid in a neighbour moving the same way at the same speed, so the horde
+    // queued up in single file. Aiming each member at its own lane beside the
+    // goal fans them out into a front; the lane closes to zero as they arrive.
+    if (member.lane == 0) return;
+
+    vector3df toTarget = squad.targetPos - selfPos;
+    toTarget.Y = 0.0f;
+
+    // Full width at k_spreadFadeDist outside the ring, none at 1.5x ring.
+    const float start = squad.ring * 1.5f;
+    float fade = (toTarget.getLength() - start) / k_spreadFadeDist;
+    if (fade <= 0.0f) return;
+    if (fade > 1.0f) fade = 1.0f;
+
+    vector3df toGoal = goal - selfPos;
+    toGoal.Y = 0.0f;
+    if (toGoal.getLengthSQ() < 0.01f) return;
+    toGoal.normalize();
+
+    const vector3df side(-toGoal.Z, 0.0f, toGoal.X);
+    const float     offset = static_cast<float>(member.lane) * k_laneSpacing * fade;
+
+    NavigationManager* nav = NavigationManager::Get();
+    const bool haveNav = nav && nav->isNavMeshBuilt();
+
+    // Full lane first, then half. A lane that lands in a wall would send the
+    // member at a point it cannot reach, so if neither projects cleanly onto
+    // the navmesh it keeps the straight goal -- a corridor collapses the front
+    // back into a file, which is correct there.
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        const vector3df want = goal + side * (offset * (attempt == 0 ? 1.0f : 0.5f));
+
+        if (!haveNav)
+        {
+            goal = want;
+            return;
+        }
+
+        vector3df snapped;
+        if (!nav->findNearestPoint(want, snapped)) continue;
+
+        vector3df drift = snapped - want;
+        drift.Y = 0.0f;
+        if (drift.getLength() <= k_slotProjectTolerance)
+        {
+            goal = snapped;
+            return;
+        }
+    }
 }
 
 void AICoordinator::release(entityid selfId)

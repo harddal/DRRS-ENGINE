@@ -203,6 +203,17 @@ protected:
     // finite turn rate.
     bool followPath(anax::Entity& e, const irr::core::vector3df& goal, float speed, float dt);
 
+    // CHASE -> SEARCH gate: is the target really LOST, or is this NPC just
+    // waiting? followPath returning false does NOT mean "arrived" -- the crowd's
+    // "hold" (boxed in behind the horde) returns false too. Gating SEARCH on
+    // !moved alone sent the back of every horde into SEARCH: held by the crowd,
+    // sight line blocked by the bodies in front, so after Search Delay it spun
+    // round and gave up. This requires it to have actually stopped AT 'goal',
+    // or to have been stuck for a long time (a genuinely unreachable goal).
+    bool shouldStartSearch(bool moved, bool seen, const irr::core::vector3df& myPos,
+                           const irr::core::vector3df& goal,
+                           float searchDelayMs, float stillMs) const;
+
     // Where the squad coordinator wants this NPC to go. Safe and cheap to call
     // unconditionally -- with m_squadMode == SQUAD_NONE it hands back
     // 'targetPos' and hasToken = true, which is what every behaviour did before

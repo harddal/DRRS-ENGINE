@@ -216,9 +216,10 @@ void MeleeZombieBehavior::update(anax::Entity& entity, float dt)
         m_stillTimer = moved ? 0.0f : (m_stillTimer + dt);
 
         // ARRIVED, and still cannot see it. Only now is the target really lost,
-        // and only now does it stop and look round. m_searchDelay is a floor on
-        // top of this so a momentary hold does not count as arriving.
-        if (!moved && !seen && hasLastKnown() && timeSinceSeen() > m_searchDelay)
+        // and only now does it stop and look round. !moved alone is NOT
+        // arrival -- a crowd hold returns false too; see shouldStartSearch.
+        if (shouldStartSearch(moved, seen, tc.getPosition(), order.goal,
+                              m_searchDelay, m_stillTimer))
         {
             m_state       = State::SEARCH;
             m_searchTimer = 0.0f;
