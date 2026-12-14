@@ -113,6 +113,13 @@ vec3 applyLocalFog(vec3 color, vec3 viewPos)
 // (muzzle), hottest at one end or the other per uHeatProfile.
 // Heat values come from BarrelHeatShaderCallback: per material when the
 // material carries them (MountedGunBehavior), else its global ones (minigun).
+//
+// Optional BORE MASK (uBoreRadius > 0): only fragments within the barrel's
+// radius of a bore axis heat, for a gun whose barrel buffers also carry parts
+// that sit inside the barrel's Z span (an ammo box, a sight). The axes run
+// along Z at (+-uBoreX, uBoreY): twin barrels, or one when uBoreX is 0. With
+// the mask on, the -X barrel takes uHeatLevelLeft, so twin barrels firing in
+// turn glow in turn.
 
 #define MAX_LIGHTS 8
 #define PI 3.14159265358979323846
@@ -161,8 +168,12 @@ uniform float uHeatProfile;  // 0: MUZZLE-hot — rear of the span keeps 25% (mi
                              // 1: CHAMBER-hot — peaks at uBarrelZMin, cools toward the
                              //    muzzle, fades out a short way behind the chamber so
                              //    the receiver and stock (same buffer) stay cold
+uniform float uHeatLevelLeft; // bore mask on: heat of the -X barrel (uHeatLevel = +X)
+uniform float uBoreX;        // bore axes at object-space (+-uBoreX, uBoreY), along Z
+uniform float uBoreY;
+uniform float uBoreRadius;   // barrel's outer radius; 0 = no mask, Z alone decides
 
-varying float vLocalZ;       // object-space Z, from barrel_heat.vert
+varying vec3 vLocal;         // object-space position, from barrel_heat.vert
 
 // Blackbody ramp: black -> deep red -> orange -> orange-yellow -> pale white.
 // HDR at the top on purpose so white-hot blooms.
@@ -346,7 +357,7 @@ void main()
     // below scales by effectiveHeat.
     float barrelRange = uBarrelZMax - uBarrelZMin;
     float barrelT     = (barrelRange > 0.001)
-                        ? clamp((vLocalZ - uBarrelZMin) / barrelRange, 0.0, 1.0)
+                        ? clamp((vLocal.z - uBarrelZMin) / barrelRange, 0.0, 1.0)
                         : 1.0;
     float barrelGradient;
     if (uHeatProfile > 0.5)
@@ -354,8 +365,8 @@ void main()
         // Chamber-hot: a real barrel cooks at the throat, where the powder
         // burns, and cools toward the muzzle. Behind the chamber the heat dies
         // out over 8% of the span — the receiver warms, the stock does not.
-        float behind = clamp((uBarrelZMin - vLocalZ) / max(0.08 * barrelRange, 0.001), 0.0, 1.0);
-        barrelGradient = (vLocalZ < uBarrelZMin)
+        float behind = clamp((uBarrelZMin - vLocal.z) / max(0.08 * barrelRange, 0.001), 0.0, 1.0);
+        barrelGradient = (vLocal.z < uBarrelZMin)
                          ? (1.0 - behind) * (1.0 - behind)
                          : mix(1.0, 0.3, pow(barrelT, 0.7));
     }
@@ -365,7 +376,17 @@ void main()
         // front third hard.
         barrelGradient = mix(0.25, 1.0, pow(barrelT, 1.8));
     }
-    float effectiveHeat  = uHeatLevel * barrelGradient;
+    // Bore mask: off the barrel, cold, whatever the Z. Fades over 60% of the
+    // radius so a clamp or band hugging the barrel warms with it.
+    float heatLevel = uHeatLevel;
+    if (uBoreRadius > 0.0)
+    {
+        vec2 fromBore = vec2(abs(vLocal.x) - uBoreX, vLocal.y - uBoreY);
+        barrelGradient *= 1.0 - smoothstep(uBoreRadius, uBoreRadius * 1.6, length(fromBore));
+        if (vLocal.x < 0.0)
+            heatLevel = uHeatLevelLeft;
+    }
+    float effectiveHeat  = heatLevel * barrelGradient;
 
     // Heat shimmer: rising hot air perturbs the lookup, softly above 0.25.
     float shimmerT = clamp((effectiveHeat - 0.25) / 0.75, 0.0, 1.0);

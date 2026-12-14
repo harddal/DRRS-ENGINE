@@ -285,58 +285,17 @@ void MountedGunBehavior::update(anax::Entity& entity, float dt)
     // is guaranteed to exist by the first game-mode update.
     if (!m_fxReady)
     {
-        WeaponEffectsDesc fx;
-        fx.muzzleJointName      = "";           // the gun node itself, no warning
-        fx.muzzleFallbackOffset = m_muzzleOffset;
-        fx.flashColor           = irr::video::SColor(255, 255, 205, 120);
-        fx.flashSize            = 0.7f;
-        fx.flashDuration        = 50.0f;        // inside the ~110 ms cadence, so it blinks
-        fx.lightColor           = irr::video::SColorf(1.0f, 0.75f, 0.3f);
-        fx.lightRadius          = 5.0f;
-
-        // 3D flash cones on top of the billboard every 1-3 rounds, as on the
-        // LMG: a round burst and a four-pointed star (the EMISSIVE maps — the
-        // additive blend needs the black-background ones). WeaponEffects aims
-        // them down muzzle-local -Z, the viewmodel forward; this gun's barrel
-        // runs down +Z, so they are turned round. The roll about the bore is
-        // applied before this, so it still spins about the barrel.
-        fx.flashMeshes[0]        = "content/mesh/effect/muzzle_meshes/muzzlemesh.glb";
-        fx.flashMeshTextures[0]  = "content/mesh/effect/muzzle_meshes/textures/muzzle2_emissive.png";
-        fx.flashMeshes[1]        = "content/mesh/effect/muzzle_meshes/muzzlemesh_1.glb";
-        fx.flashMeshTextures[1]  = "content/mesh/effect/muzzle_meshes/textures/muzzle1_emissive.png";
-        fx.flashMeshCount        = 2;
-        fx.flashMeshRotation     = vector3df(0.0f, 180.0f, 0.0f);
-        fx.flashMeshSize         = 0.6f;  // world units across the mouth
-        fx.flashMeshStretch      = 2.0f;  // the cones are natively twice as wide as long
-        fx.flashMeshSizeVariance = 0.25f;
-        fx.flashMeshDuration     = 35.0f; // ~2 frames, inside the ~110 ms cadence
-        fx.flashMeshGapMin       = 1;
-        fx.flashMeshGapMax       = 3;
-
-        fx.tracerFrequency      = std::max(1, m_tracerEvery);
-        fx.tracerSpeed          = 400.0f;
-        fx.tracerSegmentLength  = 4.0f;
-        fx.tracerWidth          = 0.1f;
-        fx.tracerPoolSize       = 16;
-
-        fx.shellMesh            = "content/mesh/prop/shells/shellmedium.obj";
-        fx.shellEjectJoint      = nullptr;      // spawnShellAt() only
-        // Casings live 10 s. Overheat caps fire at about 75 rounds in any 10 s
-        // window (a ~71-round cook-off from cold, then the lockout), so 96
-        // never visibly recycles a casing off the floor.
-        fx.shellPoolSize        = 96;
-        fx.impactParticle       = "spark";
-
-        m_fx.init(mc.node, fx);
+        buildEffects(mc.node);
         m_fxReady = true;
 
         // A buffer carries barrel when it reaches past the middle of the heat
         // span. The gun's own buffer runs to the muzzle; the pan magazine stops
-        // just ahead of the chamber.
+        // just ahead of the chamber. With a bore mask every buffer heats: the
+        // mask is what keeps the parts off the barrels cold.
         const float midZ = 0.5f * (m_barrelZMin + m_barrelZMax);
         auto* mesh = mc.node->getMesh();
         m_heatsBuffer.assign(mc.node->getMaterialCount(), true);
-        if (mesh)
+        if (mesh && m_boreRadius <= 0.0f)
             for (irr::u32 i = 0; i < m_heatsBuffer.size() && i < mesh->getMeshBufferCount(); ++i)
                 m_heatsBuffer[i] = mesh->getMeshBuffer(i)->getBoundingBox().MaxEdge.Z > midZ;
 
@@ -422,7 +381,7 @@ void MountedGunBehavior::update(anax::Entity& entity, float dt)
     // operand first.
     {
         matrix4 local;
-        local.setRotationDegrees(vector3df(m_pitch, m_yaw, 0.0f));
+        local.setRotationDegrees(vector3df(m_pitch + m_kickPitch, m_yaw, 0.0f));
         const matrix4 world = baseMatrix() * local;
 
         // TransformSystem pushes this to the node next update; the node itself
@@ -470,13 +429,13 @@ void MountedGunBehavior::update(anax::Entity& entity, float dt)
     // even at the full cyclic rate. Positive Y is clockwise seen from above.
     if (m_drumNode)
     {
-        m_drumAngle += (m_drumTarget - m_drumAngle) * (1.0f - expf(-30.0f * (dt / 1000.0f)));
+        m_drumAngle += (m_drumTarget - m_drumAngle) * (1.0f - expf(-m_drumEase * (dt / 1000.0f)));
         if (m_drumTarget >= 360.0f)
         {
             m_drumTarget -= 360.0f;
             m_drumAngle  -= 360.0f;
         }
-        m_drumNode->setRotation(vector3df(0.0f, m_drumAngle, 0.0f));
+        m_drumNode->setRotation(m_drumAxis * m_drumAngle);
     }
 
     if (m_mounted)
@@ -491,6 +450,57 @@ void MountedGunBehavior::persist(anax::Entity& entity, float dt)
     // the gunner has let go.
     if (m_fxReady)
         m_fx.update(dt);
+}
+
+// ---------------------------------------------------------------------------
+// Effects
+// ---------------------------------------------------------------------------
+
+void MountedGunBehavior::buildEffects(irr::scene::IAnimatedMeshSceneNode* node)
+{
+    WeaponEffectsDesc fx;
+    fx.muzzleJointName      = "";           // the gun node itself, no warning
+    fx.muzzleFallbackOffset = m_muzzleOffset;
+    fx.flashColor           = irr::video::SColor(255, 255, 205, 120);
+    fx.flashSize            = 0.7f;
+    fx.flashDuration        = 50.0f;        // inside the ~110 ms cadence, so it blinks
+    fx.lightColor           = irr::video::SColorf(1.0f, 0.75f, 0.3f);
+    fx.lightRadius          = 5.0f;
+
+    // 3D flash cones on top of the billboard every 1-3 rounds, as on the
+    // LMG: a round burst and a four-pointed star (the EMISSIVE maps — the
+    // additive blend needs the black-background ones). WeaponEffects aims
+    // them down muzzle-local -Z, the viewmodel forward; this gun's barrel
+    // runs down +Z, so they are turned round. The roll about the bore is
+    // applied before this, so it still spins about the barrel.
+    fx.flashMeshes[0]        = "content/mesh/effect/muzzle_meshes/muzzlemesh.glb";
+    fx.flashMeshTextures[0]  = "content/mesh/effect/muzzle_meshes/textures/muzzle2_emissive.png";
+    fx.flashMeshes[1]        = "content/mesh/effect/muzzle_meshes/muzzlemesh_1.glb";
+    fx.flashMeshTextures[1]  = "content/mesh/effect/muzzle_meshes/textures/muzzle1_emissive.png";
+    fx.flashMeshCount        = 2;
+    fx.flashMeshRotation     = vector3df(0.0f, 180.0f, 0.0f);
+    fx.flashMeshSize         = 0.6f;  // world units across the mouth
+    fx.flashMeshStretch      = 2.0f;  // the cones are natively twice as wide as long
+    fx.flashMeshSizeVariance = 0.25f;
+    fx.flashMeshDuration     = 35.0f; // ~2 frames, inside the ~110 ms cadence
+    fx.flashMeshGapMin       = 1;
+    fx.flashMeshGapMax       = 3;
+
+    fx.tracerFrequency      = std::max(1, m_tracerEvery);
+    fx.tracerSpeed          = 400.0f;
+    fx.tracerSegmentLength  = 4.0f;
+    fx.tracerWidth          = 0.1f;
+    fx.tracerPoolSize       = 16;
+
+    fx.shellMesh            = "content/mesh/prop/shells/shellmedium.obj";
+    fx.shellEjectJoint      = nullptr;      // spawnShellAt() only
+    // Casings live 10 s. Overheat caps fire at about 75 rounds in any 10 s
+    // window (a ~71-round cook-off from cold, then the lockout), so 96
+    // never visibly recycles a casing off the floor.
+    fx.shellPoolSize        = 96;
+    fx.impactParticle       = "spark";
+
+    m_fx.init(node, fx);
 }
 
 // ---------------------------------------------------------------------------
@@ -613,12 +623,21 @@ void MountedGunBehavior::updateHeat(anax::Entity& entity, float dt)
     // Onto THIS gun's own materials, so two emplacements glow independently.
     // Harmless on any other shader: nothing else reads the slot. Buffers that
     // carry no barrel get 0, so they stay cold even on the barrel_heat shader.
+    BarrelHeatShaderCallback::BoreMask bore;
+    bore.x      = m_boreX;
+    bore.y      = m_boreY;
+    bore.radius = m_boreRadius;
+
+    const float right = shownHeat(0);
+    const float left  = shownHeat(1);
+
     auto& mc = entity.getComponent<MeshComponent>();
     for (irr::u32 i = 0; i < mc.node->getMaterialCount(); ++i)
     {
         const bool heats = (i >= m_heatsBuffer.size()) || m_heatsBuffer[i];
-        BarrelHeatShaderCallback::writeMaterialHeat(mc.node->getMaterial(i), heats ? m_heat : 0.0f,
-                                                    m_barrelZMin, m_barrelZMax, true);
+        BarrelHeatShaderCallback::writeMaterialHeat(mc.node->getMaterial(i), heats ? right : 0.0f,
+                                                    m_barrelZMin, m_barrelZMax, true,
+                                                    heats ? left : 0.0f, bore);
     }
 }
 
@@ -648,13 +667,17 @@ void MountedGunBehavior::buildDrum(irr::scene::IAnimatedMeshSceneNode* gun)
     if (!mesh || m_drumNode)
         return;
 
-    // The pan = every buffer that carries no barrel. Their combined box gives
-    // the axis: through its centre, along the gun's own up.
+    // The pan = every buffer that carries no barrel; or, with a drum plane,
+    // every buffer wholly behind it. Their combined box gives the axis:
+    // through its centre, along m_drumAxis.
     std::vector<irr::u32> pan;
     aabbox3df box;
     for (irr::u32 i = 0; i < m_heatsBuffer.size() && i < mesh->getMeshBufferCount(); ++i)
     {
-        if (m_heatsBuffer[i])
+        const bool isDrum = (m_drumBehindZ < kNoDrumPlane)
+            ? mesh->getMeshBuffer(i)->getBoundingBox().MaxEdge.Z < m_drumBehindZ
+            : !m_heatsBuffer[i];
+        if (!isDrum)
             continue;
         if (mesh->getMeshBuffer(i)->getIndexType() != irr::video::EIT_16BIT)
             continue;   // append() takes u16 indices; GltfImport only makes those
@@ -665,18 +688,36 @@ void MountedGunBehavior::buildDrum(irr::scene::IAnimatedMeshSceneNode* gun)
     }
     if (pan.empty())
     {
-        spdlog::warn("MountedGunBehavior: drumStep is set but no buffer stops short of the barrel - nothing to spin");
+        spdlog::warn("MountedGunBehavior: drumStep is set but no buffer is the drum - nothing to spin");
         return;
     }
 
-    const vector3df centre = box.getCenter();
+    m_drumNode = detachBuffers(gun, pan, box.getCenter());
+}
+
+irr::scene::IMeshSceneNode* MountedGunBehavior::detachBuffers(irr::scene::IAnimatedMeshSceneNode* gun,
+                                                              const std::vector<irr::u32>& bufs,
+                                                              const vector3df& pivot)
+{
+    using namespace irr::scene;
+
+    IAnimatedMesh* mesh = gun ? gun->getMesh() : nullptr;
+    if (!mesh)
+        return nullptr;
+
     matrix4 toAxis;
-    toAxis.setTranslation(-centre);
+    toAxis.setTranslation(-pivot);
 
     // Our OWN copy: the cached mesh is shared by every gun of this model.
-    SMesh* drum = new SMesh();
-    for (irr::u32 i : pan)
+    std::vector<irr::u32> copied;
+    SMesh* part = new SMesh();
+    for (irr::u32 i : bufs)
     {
+        if (i >= mesh->getMeshBufferCount() || i >= gun->getMaterialCount())
+            continue;
+        if (mesh->getMeshBuffer(i)->getIndexType() != irr::video::EIT_16BIT)
+            continue;   // append() takes u16 indices; GltfImport only makes those
+
         IMeshBuffer* src = mesh->getMeshBuffer(i);
         IMeshBuffer* dst = nullptr;
         switch (src->getVertexType())
@@ -693,30 +734,42 @@ void MountedGunBehavior::buildDrum(irr::scene::IAnimatedMeshSceneNode* gun)
         RenderManager::Get()->sceneManager()->getMeshManipulator()->transform(dst, toAxis);
         dst->recalculateBoundingBox();
 
-        // The gun's own material for this buffer: textures, shader, flags. The
-        // pan never glows, whatever shader the gun is on.
+        // The gun's own material for this buffer: textures, shader, flags. A
+        // part starts cold, whatever shader the gun is on (the cannon writes
+        // its barrels' heat onto their copies every frame).
         dst->getMaterial() = gun->getMaterial(i);
         BarrelHeatShaderCallback::writeMaterialHeat(dst->getMaterial(), 0.0f, m_barrelZMin, m_barrelZMax, true);
 
-        drum->addMeshBuffer(dst);
+        // A gun node that outlived an earlier game session still has this
+        // buffer hidden from then: the copy must draw regardless.
+        if (dst->getMaterial().ColorMask == irr::video::ECP_NONE)
+        {
+            dst->getMaterial().ColorMask    = irr::video::ECP_ALL;
+            dst->getMaterial().ZWriteEnable = true;
+        }
+
+        part->addMeshBuffer(dst);
         dst->drop();
+        copied.push_back(i);
     }
-    drum->recalculateBoundingBox();
+    part->recalculateBoundingBox();
 
-    if (drum->getMeshBufferCount() > 0)
-        m_drumNode = RenderManager::Get()->sceneManager()->addMeshSceneNode(drum, gun, -1, centre);
-    drum->drop();   // the node holds it now (or nothing does, and it is freed)
+    IMeshSceneNode* node = nullptr;
+    if (part->getMeshBufferCount() > 0)
+        node = RenderManager::Get()->sceneManager()->addMeshSceneNode(part, gun, -1, pivot);
+    part->drop();   // the node holds it now (or nothing does, and it is freed)
 
-    if (!m_drumNode)
-        return;
-    m_drumNode->grab();   // see the header: survives the gun node going first
+    if (!node)
+        return nullptr;
+    node->grab();   // see the header: survives the gun node going first
 
-    // Only now that the copy exists: the original pan buffers stop drawing.
-    // No colour and no depth, so the turning copy is never fighting a still one.
-    for (irr::u32 i : pan)
+    // Only now that the copy exists: the original buffers stop drawing. No
+    // colour and no depth, so the moving copy is never fighting a still one.
+    for (irr::u32 i : copied)
     {
         auto& material = gun->getMaterial(i);
         material.ColorMask    = irr::video::ECP_NONE;
         material.ZWriteEnable = false;
     }
+    return node;
 }

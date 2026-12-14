@@ -39,6 +39,11 @@ public:
     void playFootStepSound(anax::Entity& player, int _time, int _delay);
     void playJumpSound(anax::Entity& player);
 
+    // Landing thump. Deferred to after the grounded raycast has refreshed
+    // m_groundMaterial, so it is the surface landed ON that makes the noise
+    // and not the one jumped off a frame earlier.
+    void playLandSound(anax::Entity& player, float fallSpeed);
+
     bool isMoving() override { return m_isMoving; }
 
 	void lockPlayer(bool lock = true) override { m_locked = lock; }
@@ -83,7 +88,9 @@ public:
 
 	// The reverse. Refuses a sidecar written by a NEWER build than this one
 	// rather than misreading it.
-	void applyPlayerState(const PlayerSaveState& in);
+	// restorePosition: only a state read from a pak's player.sav carries a
+	// resume point worth honouring. See WorldManager::takePendingPlayerState().
+	void applyPlayerState(const PlayerSaveState& in, bool restorePosition = false);
 
 	bool isSwimming() override { return m_isSwimming; }
 
@@ -163,9 +170,26 @@ private:
 	const int m_jumpBufferTime = 120;           // Time to buffer jump inputs (ms)
 
 	// Fall damage tuning (landing speed, units/sec — see m_lastAirVelocityY)
-	const float m_fallDamageMinSpeed = 15.0f;    // below this: no damage, just landing bob
-	const float m_fallDamageMaxSpeed = 25.0f;    // at/above this: instant kill
+	//
+	// These are SPEEDS, but what they are tuned against is a DROP HEIGHT, and
+	// the two are not proportional: falling accelerates at g_gravity *
+	// g_fallGravityMult = 28 u/s², so a drop of h lands at sqrt(56*h) and
+	// doubling the survivable drop means multiplying the speed by sqrt(2).
+	// That is where 15 -> 21.2 and 25 -> 35.4 come from; in height, damage now
+	// starts at an 8 u fall (was 4) and kills outright at 22.4 u (was 11.2).
+	const float m_fallDamageMinSpeed = 21.2f;    // below this: no damage, just the landing impact
+	const float m_fallDamageMaxSpeed = 35.4f;    // at/above this: instant kill
 	const float m_fallDamageMax      = 30.0f;    // falloff damage just under the instakill speed
+
+	// --- Hard landing (Unreal 1997) ------------------------------------------
+	// Above m_hardLandSpeed a landing stops being a bob and becomes an event:
+	// the view buckles, the camera shakes, the FOV crunches in and the surface
+	// thumps. It sits BELOW m_fallDamageMinSpeed on purpose — in Unreal you
+	// feel a bad landing well before one actually hurts you, which is what
+	// makes the drop that does hurt readable in advance.
+	const float m_landSoundMinSpeed = 7.0f;      // below this a landing is silent
+	const float m_hardLandSpeed     = 15.0f;     // the knees-buckle threshold
+	const float m_hardLandMaxSpeed  = 32.0f;     // at/above this the impact is maxed out
 
 	// Dodge mechanic (Unreal-style double-tap)
 	int   m_lastForwardTapTime  = -1000;
@@ -185,6 +209,58 @@ private:
 	const int   m_dodgeDuration        = 500;
 
 	float m_lastAirVelocityY = 0.0f;
+
+	// --- Dynamite (the "grenade" action) -------------------------------------
+	// A throw is a short sequence around the weapon controller's holster lock:
+	//
+	//   IDLE --G--> HOLSTERING --hands empty--> WINDUP --release--> RECOVER --done--> IDLE
+	//                                             ^                    |
+	//                                             +-----G was queued---+
+	//
+	// HOLSTERING puts the weapon in hand away (its own unequip animation).
+	// WINDUP and RECOVER are the throw animation, before and after the stick
+	// leaves the hand. RECOVER ends by releasing the lock, which draws the same
+	// weapon back. G again at any point in a throw queues the next one, which
+	// goes from RECOVER without the draw/holster round trip.
+	//
+	// The throw animation itself is a SKELETON: the three grenadeAnim* hooks
+	// run on timers (ThrownDynamite::g_windupMs / g_recoverMs) until a
+	// first-person throw clip exists. See ThrownDynamite for the stick itself.
+	enum GRENADE_THROW_STATE
+	{
+		GTS_IDLE = 0,
+		GTS_HOLSTERING,     // weapon going away; waiting for empty hands
+		GTS_WINDUP,         // throw anim playing, stick still in hand
+		GTS_RECOVER         // stick gone; arm finishing, then the weapon comes back
+	};
+	void updateGrenade(anax::Entity& player, int currentTime, float dt);
+	bool releaseGrenade(irr::scene::ICameraSceneNode* cam, int currentTime);   // spawns the stick
+	void cancelGrenadeThrow();                                                  // abort, weapon back
+
+	// Throw animation hooks (skeleton). Start plays the clip; Released is true
+	// on the frame the stick should leave the hand; Finished is true once the
+	// arm is back down and the weapon can be drawn again.
+	void grenadeAnimStart(int currentTime);
+	bool grenadeAnimReleased(int currentTime) const;
+	bool grenadeAnimFinished(int currentTime) const;
+	void grenadeAnimStop();
+
+	GRENADE_THROW_STATE m_grenadeState = GTS_IDLE;
+	int  m_grenadeStateTime = 0;                 // when the current state began
+	int  m_grenadeAnimStartTime = 0;             // when grenadeAnimStart() ran
+	// Safety net: a weapon whose unequip never reports finished must not
+	// strand the throw (and the holster lock) forever.
+	const int m_grenadeHolsterTimeout = 1500;    // ms
+
+	bool m_grenadeQueued   = false;              // G pressed mid-throw; the next stick goes from RECOVER
+	bool m_grenadeKeyHeld  = false;
+	int  m_lastGrenadeTime = -100000;
+	const int m_grenadeCooldown = 500;          // ms, release to release
+	// World velocity is measured from the camera's own motion, because
+	// m_playerVelocity's X/Z are in the player's LOCAL frame.
+	irr::core::vector3df m_grenadePrevEye = irr::core::vector3df(0.0f, 0.0f, 0.0f);
+	irr::core::vector3df m_grenadeEyeVel  = irr::core::vector3df(0.0f, 0.0f, 0.0f);
+	bool m_grenadePrevValid = false;
 
 	// --- Swimming ------------------------------------------------------------
 	// The waterline pushed in by GameplaySystem (see setWaterSurfaceY). Buoyancy

@@ -514,6 +514,24 @@ void CSkinnedMesh::skinMesh()
 }
 
 
+//! ENGINE FORK #9 - skin the installed pose into a node's own buffers.
+void CSkinnedMesh::skinMeshInto(core::array<SSkinMeshBuffer*>& target)
+{
+	if (target.size() != LocalBuffers.size())
+		return;
+
+	core::array<SSkinMeshBuffer*>* saved = SkinningBuffers;
+	SkinningBuffers = &target;
+	SkinnedLastFrame = false;
+	skinMesh();                 // rigid Transformation, weighted vertices, target bbox
+	SkinningBuffers = saved;
+
+	// LocalBuffers were NOT skinned to this pose; never let a later
+	// skinMesh() on them early-out believing they were.
+	SkinnedLastFrame = false;
+}
+
+
 void CSkinnedMesh::skinJoint(SJoint *joint, SJoint *parentJoint)
 {
 	if (joint->Weights.size())

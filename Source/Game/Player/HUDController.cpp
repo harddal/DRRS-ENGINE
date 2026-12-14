@@ -37,6 +37,7 @@ void HUDController::init()
 	m_health_icon = loadHud("content/texture/ui/HUD/Icons/Icon28.png");
 	m_breath_fill = loadHud("content/texture/ui/HUD/ProgressBar_09/BarV9_ProgressBar.png");
 	m_breath_icon = loadHud("content/texture/ui/HUD/Icons/Icon11.png");
+	m_dynamite_icon = loadHud("content/texture/ui/HUD/Icons/Icon34.png");   // the fused bomb
 
 	m_ammobackground = loadHud("content/texture/ui/HUD/Icons/Arrows03.png");
 	m_ammoFont.load("content/texture/font/hud_condensed_bold.json");
@@ -410,6 +411,60 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 							value,
 							TEXT_DEFAULT_FONT::SMALL,
 							irr::core::rect<irr::s32>(static_cast<int>(startX), healthCY - 5, 0, 0),
+							irr::video::SColor(255, 255, 255, 255));
+					}
+				}
+			}
+
+			// --- DYNAMITE ---
+			// Sticks carried for the grenade key: the fused-bomb icon and a count,
+			// one row above the ammo readout, right-aligned to the same margin.
+			// Drawn only while there are any -- an "x0" beside every weapon would
+			// be noise for a player who has never picked one up. Independent of
+			// the weapon in hand, so it shows with fists or the pitchfork too.
+			if (auto* weapons = g_PlayerController ? g_PlayerController->weaponController() : nullptr)
+			{
+				const int sticks = static_cast<int>(weapons->reserveAmmo(AMMO_DYNAMITE));
+				if (sticks > 0)
+				{
+					constexpr int   kRightMargin = 28;
+					constexpr int   kIconH       = 46;
+					constexpr int   kIconGapPx   = 8;
+					constexpr float kCountPx     = 30.0f;
+
+					const float countPx = kCountPx * uiScale;
+					const std::string text = "x" + std::to_string(sticks);
+					const int rowCY = healthCY - S(kRowPitch);
+
+					const float textW = m_ammoFont.isLoaded()
+						? m_ammoFont.measure(text, countPx)
+						: static_cast<float>(text.size() * 8);
+					const int textX = screenW - S(kRightMargin) - static_cast<int>(textW + 0.5f);
+
+					if (m_dynamite_icon)
+					{
+						const int ih = S(kIconH);
+						const int iw = ih * static_cast<int>(m_dynamite_icon->getSize().Width)
+						                  / static_cast<int>(m_dynamite_icon->getSize().Height);
+						const int ix = textX - S(kIconGapPx) - iw;
+						RenderManager::Get()->renderImage2DScaled(m_dynamite_icon,
+							irr::core::rect<irr::s32>(ix, rowCY - ih / 2, ix + iw, rowCY + ih - ih / 2),
+							irr::video::SColor(255, 255, 255, 255));
+					}
+
+					if (m_ammoFont.isLoaded())
+					{
+						const float baseline = rowCY + m_ammoFont.digitHeight(countPx) * 0.5f;
+						const float shadow   = irr::core::max_(1.0f, 2.0f * uiScale);
+						m_ammoFont.draw(text, textX + shadow, baseline + shadow, countPx, irr::video::SColor(150, 0, 0, 0));
+						m_ammoFont.draw(text, static_cast<float>(textX), baseline, countPx, irr::video::SColor(255, 245, 245, 245));
+					}
+					else
+					{
+						RenderManager::Get()->renderText2D(
+							irr::core::stringw(text.c_str()),
+							TEXT_DEFAULT_FONT::SMALL,
+							irr::core::rect<irr::s32>(textX, rowCY - 5, 0, 0),
 							irr::video::SColor(255, 255, 255, 255));
 					}
 				}

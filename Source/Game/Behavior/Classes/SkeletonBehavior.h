@@ -190,7 +190,7 @@ private:
     float m_crawlClipSpeed = 0.39f;
 
     // ---- Horde alert ----
-    float m_alertRadius    = 15.0f;
+    float m_alertRadius    = 20.0f;
     float m_screamChance   = 1.0f;
     float m_screamTime     = 1800.0f; // ms stood screaming before joining the chase
     float m_alertDelayMax  = 700.0f;  // alerted skeletons react after 0..this ms, staggered

@@ -25,6 +25,7 @@
 #include "Game/Components.h"
 #include "Game/Components/RagdollHitFromDamage.h"
 #include "Game/Player/PlayerController.h"
+#include "Game/Player/ThrownDynamite.h"
 #include "Game/Player/Weapon/WaterBallistics.h"
 #include "Game/Player/Weapon/Weapon_GravityGun.h"
 #include "Game/Player/Weapon/Weapon_ToolGun.h"
@@ -45,6 +46,7 @@
 #include "Game/Physics/PhysicsSurfaces.h"
 
 #include "angelscript.h"
+#include <ISkinningOptions.h>
 #include "angelscript/sdk/add_on/scripthelper/scripthelper.h"
 
 // Line colors
@@ -466,6 +468,42 @@ void GameConsole::registerBuiltins()
 
 		print("water_projectile_penetration: " +
 		      std::to_string(WaterBallistics::projectilePenetrationDepth()) + " units");
+	});
+
+	// --- Thrown dynamite (the grenade key) ----------------------------------
+	// Plain globals, not cvars: cvars are cleared on scene load.
+	registerCommand("dynamite", "[speed|lift|fuse|radius|damage|force|windup|recover|wbuoy|wdrag|wkeep <value>] tune the thrown dynamite; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() >= 2)
+		{
+			const std::string& k = args[0];
+			const float v = static_cast<float>(atof(args[1].c_str()));
+			if      (k == "speed")  ThrownDynamite::g_throwSpeed  = v;
+			else if (k == "lift")   ThrownDynamite::g_throwLift   = v;
+			else if (k == "fuse")   ThrownDynamite::g_fuseMs      = v;
+			else if (k == "radius") ThrownDynamite::g_blastRadius = v;
+			else if (k == "damage") ThrownDynamite::g_blastDamage = static_cast<int>(v);
+			else if (k == "force")  ThrownDynamite::g_blastForce  = v;
+			else if (k == "windup") ThrownDynamite::g_windupMs    = v;
+			else if (k == "recover") ThrownDynamite::g_recoverMs  = v;
+			else if (k == "wbuoy")  ThrownDynamite::g_waterBuoyancy  = v;
+			else if (k == "wdrag")  ThrownDynamite::g_waterDrag      = v;
+			else if (k == "wkeep")  ThrownDynamite::g_waterEntryKeep = v;
+			else { printLine(kColError, "unknown key '" + k + "'"); return; }
+		}
+		print("dynamite: speed " + std::to_string(ThrownDynamite::g_throwSpeed) +
+		      " m/s, lift " + std::to_string(ThrownDynamite::g_throwLift) +
+		      " m/s, fuse " + std::to_string(ThrownDynamite::g_fuseMs) +
+		      " ms, radius " + std::to_string(ThrownDynamite::g_blastRadius) +
+		      " m, damage " + std::to_string(ThrownDynamite::g_blastDamage) +
+		      ", force " + std::to_string(ThrownDynamite::g_blastForce) +
+		      ", windup " + std::to_string(ThrownDynamite::g_windupMs) +
+		      " ms, recover " + std::to_string(ThrownDynamite::g_recoverMs) + " ms" +
+		      ", water buoyancy " + std::to_string(ThrownDynamite::g_waterBuoyancy) +
+		      " drag " + std::to_string(ThrownDynamite::g_waterDrag) +
+		      "/s entry keep " + std::to_string(ThrownDynamite::g_waterEntryKeep) +
+		      ", live " + std::to_string(ThrownDynamite::liveCount()));
 	});
 
 	// The "is the falloff even running" switch. Prints, per shot, how much water
@@ -1625,7 +1663,8 @@ void GameConsole::registerBuiltins()
 
 		static const char* kNames[AMMO_COUNT] = {
 			"none", "light", "heavy", "magnum", "shell",
-			"match", "bolt", "grenade", "energy", "rocket"
+			"match", "bolt", "grenade", "energy", "rocket",
+			"dynamite"
 		};
 
 		if (args.empty())
@@ -2328,6 +2367,57 @@ void GameConsole::registerBuiltins()
 		}
 	});
 
+	registerCommand("changelevel", "<name> [fresh|<marker>] transition to a scene, keeping the player ('fresh' resets them)",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty())
+		{
+			printLine(kColError, "usage: changelevel <name> [fresh]");
+			return;
+		}
+
+		// Unlike 'scene', this does NOT rebuild the game state: it is the
+		// in-game transition a trigger zone performs, and it needs a running
+		// game to carry a player out of.
+		if (Engine::Get()->stateManager()->current() != ENGINE_STATE_ID::ESID_GAME)
+		{
+			printLine(kColError, "changelevel needs a running game — use 'scene' from the menu");
+			return;
+		}
+
+		std::string path = _asset_scn(args[0]);
+		if (!std::ifstream(path).good() && std::ifstream(_asset_scn_pak(args[0])).good())
+			path = _asset_scn_pak(args[0]);
+
+		if (!std::ifstream(path).good())
+		{
+			printLine(kColError, "scene '" + args[0] + "' not found");
+			return;
+		}
+
+		// Second argument is either the literal "fresh" or the name of the
+		// marker to arrive at; a third may be the other.
+		bool        carry = true;
+		std::string target;
+
+		for (size_t i = 1; i < args.size(); ++i)
+		{
+			if (args[i] == "fresh") carry = false;
+			else                    target = args[i];
+		}
+
+		// Queued, not loaded: see WorldManager::queueSceneLoad(). The console
+		// runs from the UI pass, outside the fixed-step loop, but it goes
+		// through the same door as the zones so the two cannot drift apart.
+		WorldManager::Get()->queueSceneLoad(path, carry, target);
+
+		// Logged as well as printed, so scripted runs (-diagexec) can read it.
+		spdlog::info("changelevel: queued '{}' (player state {}, entry {})",
+		    path, carry ? "carried" : "reset", target.empty() ? "default" : target);
+		print("changelevel " + path + (carry ? " (player carried" : " (player reset")
+		      + (target.empty() ? ")" : ", entry " + target + ")"));
+	});
+
 	registerCommand("spawn", "<entity> [count] spawn entity file at the crosshair",
 		[this](const std::vector<std::string>& args, const std::string&)
 	{
@@ -2760,6 +2850,34 @@ void GameConsole::registerBuiltins()
 		out("OnAnimate  visible props: %7.3f ms  (%.2f us/node)", tVisible, visible.empty() ? 0.0 : tVisible * 1000.0 / visible.size());
 		out("getPosedMesh visible    : %7.3f ms  (%.2f us/node, paid per manual pass)", tPosed, visible.empty() ? 0.0 : tPosed * 1000.0 / visible.size());
 		out("OnAnimate  whole graph  : %7.3f ms  (what drawAll() pays once per frame)", tGraph);
+	});
+
+	// Irrlicht patch #9: per-node skinned copies (ISkinningOptions.h).
+	registerCommand("r_skincache", "[0|1] skinned nodes skin into their own buffers and re-skin only when the pose changes (default 1); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			irr::scene::setSkinNodeCache(args[0] != "0" && args[0] != "off");
+		print(std::string("r_skincache: ") + (irr::scene::getSkinNodeCache() ? "on" : "off"));
+	});
+
+	registerCommand("r_skinstats", "skinning counters since the last r_skinstats (per second and totals); results to the log",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		using clock = std::chrono::steady_clock;
+		static clock::time_point last = clock::now();
+		const clock::time_point now = clock::now();
+		const double secs = (std::max)(1.0e-3, std::chrono::duration<double>(now - last).count());
+		last = now;
+
+		const irr::scene::SSkinStats st = irr::scene::takeSkinStats();
+		char buf[320];
+		snprintf(buf, sizeof(buf),
+		         "r_skinstats over %.2f s (cache %s): %.0f calls/s, %.0f skins/s, %.0f hits/s, %.0f k verts/s skinned, %u copy rebuilds",
+		         secs, irr::scene::getSkinNodeCache() ? "on" : "off",
+		         st.calls / secs, st.skins / secs, st.hits / secs, st.vertices / secs / 1000.0, st.rebuilds);
+		spdlog::info("[skin] {}", buf);
+		print(buf);
 	});
 
 	registerCommand("cloth_sleep", "[0|1] resting cloth stops simulating until something disturbs it (default 1); no arg prints",

@@ -225,8 +225,15 @@ void CShieldManager::drawAll(){
 					driver->setMaterial(material);
 					switch(array_Shields[i].shieldNode->getType()){
                     case scene::ESNT_ANIMATED_MESH:
-                        driver->drawMeshBuffer(((scene::IAnimatedMeshSceneNode*)array_Shields[i].shieldNode)->getMesh()->getMeshBuffer(k));
+                    {
+                        // THIS node's pose (Irrlicht patch #7/#9): a skinned node
+                        // skins into its own buffers, so the shared mesh's
+                        // buffers hold no node's pose.
+                        scene::IMesh* posed = ((scene::IAnimatedMeshSceneNode*)array_Shields[i].shieldNode)->getPosedMesh();
+                        if (posed && k < posed->getMeshBufferCount())
+                            driver->drawMeshBuffer(posed->getMeshBuffer(k));
                         break;
+                    }
                     default:
                         driver->drawMeshBuffer(((scene::IMeshSceneNode*)array_Shields[i].shieldNode)->getMesh()->getMeshBuffer(k));
                         break;

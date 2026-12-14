@@ -47,9 +47,40 @@ static void AS_SaveScene(std::string file)
     WorldManager::Get()->exportScene(file);
 }
 
+// QUEUED, never immediate. A script calling this is inside the fixed-step loop,
+// run by ScriptSystem's own iteration: loading here would kill the entity whose
+// script context is currently executing. Engine::update() drains the request once
+// the substep loop has closed. See WorldManager::queueSceneLoad().
+//
+// The player is CARRIED: health, ammunition, weapons, magazines, items and
+// skills survive the transition. A destination that carries its own player.sav
+// — every checkpoint save — overwrites that on arrival, so restoring a
+// checkpoint still restores the player it was taken with.
 static void AS_LoadScene(std::string file)
 {
-	WorldManager::Get()->loadScene(file);
+	WorldManager::Get()->queueSceneLoad(file, /*carryPlayerState=*/true);
+}
+
+// Same load, but the player arrives as the destination's own fresh start:
+// default health, no weapons, no items, no skill ranks. For a new chapter, or a
+// transition into a level that takes the player's kit away by design.
+static void AS_LoadSceneFresh(std::string file)
+{
+	WorldManager::Get()->queueSceneLoad(file, /*carryPlayerState=*/false);
+}
+
+// As load(), but arriving at a NAMED marker in the destination rather than at
+// whichever MT_PLAYER_START comes first. What makes a door work in both
+// directions: the zone on each side names the marker beside the door on the
+// other. An unknown name falls back to the default start with a warning.
+static void AS_LoadSceneAt(std::string file, std::string entryMarker)
+{
+	WorldManager::Get()->queueSceneLoad(file, /*carryPlayerState=*/true, entryMarker);
+}
+
+static void AS_LoadSceneFreshAt(std::string file, std::string entryMarker)
+{
+	WorldManager::Get()->queueSceneLoad(file, /*carryPlayerState=*/false, entryMarker);
 }
 
 static std::string AS_SaveCheckpoint(int maxSlots)
@@ -1136,6 +1167,9 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 
 		engine->RegisterGlobalFunction("void save(string filename)", asFUNCTION(AS_SaveScene), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void load(string filename)", asFUNCTION(AS_LoadScene), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void loadFresh(string filename)", asFUNCTION(AS_LoadSceneFresh), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void loadAt(string filename, string entryMarker)", asFUNCTION(AS_LoadSceneAt), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void loadFreshAt(string filename, string entryMarker)", asFUNCTION(AS_LoadSceneFreshAt), asCALL_CDECL);
 		engine->RegisterGlobalFunction("string saveCheckpoint(int maxSlots)", asFUNCTION(AS_SaveCheckpoint), asCALL_CDECL);
 	}
 

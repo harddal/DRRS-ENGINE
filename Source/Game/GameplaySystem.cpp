@@ -259,6 +259,14 @@ void GameplaySystem::ensureEffects()
 		ok = false;
 	}
 
+	// Any blast inside a water volume -- Explosion::blast() picks it over
+	// "explosion" and hands it to WaterBallistics to keep under the surface.
+	if (!pm->precache("explosion_underwater", _asset_psys("explosion_underwater")))
+	{
+		spdlog::warn("GameplaySystem: explosion_underwater.psys failed to load; underwater blasts show no burst");
+		ok = false;
+	}
+
 	m_effectsUnavailable = !ok;
 }
 
@@ -711,6 +719,39 @@ namespace
 	//
 	// Trigger/checkpoint zones carry their cube on DebugMeshComponent; only water
 	// has a real renderable. Both are checked, mesh first.
+	// Is there an MT_PLAYER_START with this name?
+	//
+	// Asked instead of a plain doesEntityExist() because a transition naming
+	// something that is NOT a start marker -- a typo that happens to match a
+	// crate, a door, a light -- used to veto every marker in the scene: each one
+	// answers "not me", nothing spawns, and the level comes up with no player
+	// and nothing in the log. A name that is not a usable door now falls back to
+	// the default start with a warning, which is the same treatment a name that
+	// is not in the scene at all gets.
+	bool playerStartExists(const std::string& name)
+	{
+		if (name.empty())
+			return false;
+
+		auto& entities = WorldManager::Get()->managerSystem()->getEntities();
+
+		for (auto& entity : entities)
+		{
+			if (!entity.isValid()
+				|| !entity.hasComponent<DescriptorComponent>()
+				|| !entity.hasComponent<MarkerComponent>())
+				continue;
+
+			if (entity.getComponent<MarkerComponent>().type != MT_PLAYER_START)
+				continue;
+
+			if (entity.getComponent<DescriptorComponent>().name == name)
+				return true;
+		}
+
+		return false;
+	}
+
 	bool zoneWorldBounds(const anax::Entity& entity, irr::core::aabbox3df& out)
 	{
 		irr::scene::IAnimatedMeshSceneNode* node = nullptr;
@@ -1048,8 +1089,57 @@ void GameplaySystem::update()
 
 				if (Engine::Get()->isGameMode() && !markerComponent.hasUpdated)
 				{
-					if (!WorldManager::Get()->managerSystem()->doesEntityExist("player"))
+					// NAMED ENTRY POINT. A level with two doors needs to know
+					// which one you came in by, so a transition may name the
+					// marker to arrive at and only that marker spawns.
+					//
+					// Resolved by asking whether the named entity exists at all
+					// rather than by remembering whether an earlier marker
+					// matched: markers are visited in entity order, so a plain
+					// "did anyone match yet" flag would let a marker EARLIER in
+					// the file win before the named one is ever reached.
+					//
+					// A name the scene does not have falls back to the old
+					// rule — first marker wins — because a playable level and a
+					// warning beat an unspawnable one.
+					//
+					// The guard tests g_PlayerController, not just the entity:
+					// anax defers a new entity's activation to the next
+					// refresh(), so within THIS pass doesEntityExist("player")
+					// still answers false after a spawn. A level with two start
+					// markers would otherwise spawn a second player from the
+					// second marker on the same frame -- and the assignment below
+					// runs no teardown, so the first controller's viewmodel would
+					// be orphaned exactly as it was before destroy() was added.
+					// The controller pointer flips immediately, so it is the only
+					// honest "already spawned" answer at this point in the pass.
+					if (!WorldManager::Get()->managerSystem()->doesEntityExist("player")
+						&& !g_PlayerController)
 					{
+						bool maySpawnHere = true;
+						{
+							const std::string& target = WorldManager::Get()->pendingSpawnTarget();
+							if (!target.empty())
+							{
+								if (playerStartExists(target))
+									maySpawnHere = (descriptorComponent.name == target);
+								else
+									spdlog::warn("MT_PLAYER_START: '{}' is not a player start marker in this "
+									             "scene — spawning at the default start", target);
+							}
+						}
+
+						// Not our door. Another marker is the named one; it
+						// gets its turn in this same pass or the next.
+						if (!maySpawnHere)
+							break;
+
+						// The marker's live position IS its authored one now
+						// that nothing drags it around (see the end of this
+						// case), so a named entry and a plain load read the
+						// same field. A save game's own resume point arrives
+						// separately, through PlayerSaveState, and overrides
+						// this a frame later.
 						WorldManager::Get()->spawnEntity(
 							_asset_ent(profile.entityAsset), "player", false,
 							transformComponent.position - irr::core::vector3df(0.0f, profile.spawnHeight, 0.0f),
@@ -1057,8 +1147,8 @@ void GameplaySystem::update()
 
 						// Controller construction lives HERE, not in
 						// GameManager::init(), because here is where the profile is
-						// known. The doesEntityExist() guard above is what stops two
-						// start markers in one scene producing two controllers.
+						// known. The guard above is what stops two start markers in
+						// one scene producing two controllers.
 						//
 						// Teardown deliberately does NOT move: it stays in
 						// GameManager::destroy(), which must run even when the player
@@ -1067,23 +1157,40 @@ void GameplaySystem::update()
 						g_PlayerController = profile.create();
 						g_PlayerController->init();
 
-						spdlog::info("MT_PLAYER_START spawned player profile '{}'", profile.name);
+						spdlog::info("MT_PLAYER_START spawned player profile '{}' at marker '{}'",
+						    profile.name, descriptorComponent.name);
+
+						// One-shot: the next transition sets its own, and a
+						// stale one must never steer a later spawn.
+						WorldManager::Get()->clearPendingSpawnTarget();
 
 						markerComponent.hasUpdated = true;
 					}
 					else
 					{
 						spdlog::debug("MT_PLAYER_START did not spawn a player controller, one already exists");
+
+						// Retire it. Another marker took the spawn, so this one has
+						// nothing left to do; without this a level with two doors
+						// logs the line above for every unchosen marker on every
+						// frame for the rest of the level.
+						markerComponent.hasUpdated = true;
 					}
 				}
 
-				if (WorldManager::Get()->managerSystem()->doesEntityExist("player"))
-				{
-					auto& playerTransform = WorldManager::Get()->managerSystem()->getEntityByName("player").getComponent<TransformComponent>();
-
-					transformComponent.setPosition(playerTransform.getPosition() + irr::core::vector3df(0.0f, profile.spawnHeight, 0.0f));
-					transformComponent.setRotation(irr::core::vector3df(0.0f, playerTransform.getRotation().Y, 0.0f));
-				}
+				// NOTHING MOVES THIS MARKER. It used to be dragged to the player's
+				// position every frame, by every MT_PLAYER_START in the scene, so
+				// that a scene written mid-level stored a resume point -
+				// PlayerSaveState had no position of its own. That made a start
+				// marker's authored position unrecoverable, which broke two things
+				// at once: a level with two doors had every one of its markers piled
+				// on the spawn point within a frame, and a door's arrival point was
+				// overwritten with wherever the player wandered off to.
+				//
+				// The resume point now lives in the sidecar
+				// (PlayerSaveState::hasPosition), where it belongs to the run rather
+				// than to the level, and a marker means only what it was authored to
+				// mean.
 				break;
 			}
 

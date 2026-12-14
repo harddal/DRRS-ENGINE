@@ -17,12 +17,42 @@
 #include "IMeshCache.h"
 #include "IAnimatedMesh.h"
 #include "quaternion.h"
+#include "SMesh.h"
+#include "SSkinMeshBuffer.h"
+#include "ISkinningOptions.h"
+#include <string.h>
 
 
 namespace irr
 {
 namespace scene
 {
+
+// ENGINE FORK #9 - global switch + counters (ISkinningOptions.h).
+namespace
+{
+	bool        g_SkinNodeCache = true;
+	u32         g_SkinCacheGeneration = 1;   // bumped by setSkinNodeCache: nodes rebuild their copies
+	SSkinStats  g_SkinStats = { 0, 0, 0, 0, 0 };
+}
+
+void setSkinNodeCache(bool on)
+{
+	g_SkinNodeCache = on;
+	++g_SkinCacheGeneration;
+}
+
+bool getSkinNodeCache()
+{
+	return g_SkinNodeCache;
+}
+
+SSkinStats takeSkinStats()
+{
+	SSkinStats s = g_SkinStats;
+	g_SkinStats.calls = g_SkinStats.skins = g_SkinStats.hits = g_SkinStats.vertices = g_SkinStats.rebuilds = 0;
+	return s;
+}
 
 
 //! constructor
@@ -38,7 +68,9 @@ CAnimatedMeshSceneNode::CAnimatedMeshSceneNode(IAnimatedMesh* mesh,
 	JointMode(EJUOR_NONE), JointsUsed(false),
 	Looping(true), ReadOnlyMaterials(false), RenderFromIdentity(false),
 	LoopCallBack(0), PassCount(0), Shadow(0),
-	UseExternalPose(false), MD3Special(0)
+	UseExternalPose(false),
+	SkinCopyMesh(0), SkinCopyGeneration(0), SkinCopyNormals(true), SkinCopyKeyValid(false),
+	MD3Special(0)
 {
 	#ifdef _DEBUG
 	setDebugName("CAnimatedMeshSceneNode");
@@ -51,6 +83,8 @@ CAnimatedMeshSceneNode::CAnimatedMeshSceneNode(IAnimatedMesh* mesh,
 //! destructor
 CAnimatedMeshSceneNode::~CAnimatedMeshSceneNode()
 {
+	releaseSkinCopies();
+
 	if (MD3Special)
 		MD3Special->drop();
 
@@ -218,7 +252,26 @@ IMesh * CAnimatedMeshSceneNode::getMeshForCurrentFrame()
 			skinnedMesh->animateMesh(getFrameNr(), 1.0f);
 
 		// Update the skinned mesh for the current joint transforms.
-		skinnedMesh->skinMesh();
+		// ENGINE FORK #9: into this node's own buffers, and only when the pose
+		// actually changed since this node last skinned.
+		IMesh* result = skinnedMesh;
+		if (g_SkinNodeCache && skinnedMesh->canSkinNodeCopies())
+			result = skinIntoNodeCopies(skinnedMesh);
+		else
+		{
+			skinnedMesh->skinMesh();
+
+			// Upstream path, counted for comparison (skinMesh() can still
+			// early-out on SkinnedLastFrame, so this is an upper bound).
+			++g_SkinStats.calls;
+			if (skinnedMesh->canSkinNodeCopies())
+			{
+				++g_SkinStats.skins;
+				const core::array<SSkinMeshBuffer*>& lb = skinnedMesh->getMeshBuffers();
+				for (u32 i=0; i<lb.size(); ++i)
+					g_SkinStats.vertices += lb[i]->getVertexCount();
+			}
+		}
 
 		if (JointMode == EJUOR_READ)//read from mesh
 		{
@@ -238,7 +291,7 @@ IMesh * CAnimatedMeshSceneNode::getMeshForCurrentFrame()
 			skinnedMesh->updateBoundingBox();
 		}
 
-		return skinnedMesh;
+		return result;
 #endif
 	}
 }
@@ -834,6 +887,10 @@ void CAnimatedMeshSceneNode::setMesh(IAnimatedMesh* mesh)
 	if (!mesh)
 		return; // won't set null mesh
 
+	// ENGINE FORK #9: copies belong to the old mesh (also covers a ragdoll
+	// bake to a static mesh and back).
+	releaseSkinCopies();
+
 	if (Mesh != mesh)
 	{
 		if (Mesh)
@@ -1047,6 +1104,140 @@ void CAnimatedMeshSceneNode::animateJoints(bool CalculateAbsolutePositions)
 	}
 #endif
 }
+
+//! ENGINE FORK #9 - free the node's skinned copies and their VBOs.
+void CAnimatedMeshSceneNode::releaseSkinCopies()
+{
+	if (SkinCopyMesh)
+	{
+		// SHWBufferLink grabs the buffer and only lets go after ~20000 unused
+		// frames, so a removed NPC would otherwise keep its VBO and its copy
+		// alive for minutes.
+		video::IVideoDriver* driver = SceneManager ? SceneManager->getVideoDriver() : 0;
+		if (driver)
+			for (u32 i=0; i<SkinCopies.size(); ++i)
+				driver->removeHardwareBuffer(SkinCopies[i]);
+
+		SkinCopyMesh->drop();
+		SkinCopyMesh = 0;
+	}
+	SkinCopies.set_used(0);
+	SkinCopyIndexIDs.set_used(0);
+	SkinCopyKey.set_used(0);
+	SkinCopyKeyValid = false;
+}
+
+
+//! ENGINE FORK #9 - (re)build the copies when missing or no longer matching
+//! the shared buffers' layout. Vertex data is copied once: skinning rewrites
+//! every weighted vertex, and nothing edits the unweighted ones or the UVs of
+//! a skinned mesh at runtime (toggle r_skincache to force a refresh).
+bool CAnimatedMeshSceneNode::ensureSkinCopies(CSkinnedMesh* skinnedMesh)
+{
+	core::array<SSkinMeshBuffer*>& src = skinnedMesh->getMeshBuffers();
+	if (src.empty())
+		return false;
+
+	bool valid = SkinCopyMesh && SkinCopyGeneration == g_SkinCacheGeneration &&
+		SkinCopies.size() == src.size();
+	for (u32 i=0; valid && i<src.size(); ++i)
+	{
+		const SSkinMeshBuffer* s = src[i];
+		const SSkinMeshBuffer* c = SkinCopies[i];
+		valid = s && s->VertexType == c->VertexType &&
+			s->getVertexCount() == c->getVertexCount() &&
+			s->getIndexCount() == c->getIndexCount() &&
+			s->ChangedID_Index == SkinCopyIndexIDs[i];
+	}
+	if (valid)
+		return true;
+
+	releaseSkinCopies();
+
+	SkinCopyMesh = new SMesh();
+	for (u32 i=0; i<src.size(); ++i)
+	{
+		const SSkinMeshBuffer* s = src[i];
+		if (!s)
+		{
+			releaseSkinCopies();
+			return false;
+		}
+
+		SSkinMeshBuffer* c = new SSkinMeshBuffer(s->VertexType);
+		c->Vertices_Standard = s->Vertices_Standard;
+		c->Vertices_2TCoords = s->Vertices_2TCoords;
+		c->Vertices_Tangents = s->Vertices_Tangents;
+		c->Indices           = s->Indices;
+		c->Material          = s->Material;
+		c->Transformation    = s->Transformation;
+		c->BoundingBox       = s->BoundingBox;
+		c->boundingBoxNeedsRecalculated();
+		// One upload per skin, then every pass that frame draws from the VBO.
+		c->setHardwareMappingHint(EHM_STREAM, EBT_VERTEX);
+		c->setHardwareMappingHint(EHM_STATIC, EBT_INDEX);
+
+		SkinCopyMesh->addMeshBuffer(c);   // grabs
+		c->drop();
+		SkinCopies.push_back(c);
+		SkinCopyIndexIDs.push_back(s->ChangedID_Index);
+	}
+	SkinCopyMesh->BoundingBox = skinnedMesh->getBoundingBox();
+	SkinCopyGeneration = g_SkinCacheGeneration;
+	SkinCopyKeyValid = false;
+	++g_SkinStats.rebuilds;
+	return true;
+}
+
+
+//! ENGINE FORK #9 - the shared mesh holds THIS node's pose (installed just
+//! before the call); skin it into the node's copies unless the joints' global
+//! matrices are bit-identical to the last skin's. The key is the skinning
+//! input itself, so it covers every pose source (frame, external pose,
+//! EJUOR_CONTROL, useAnimationFrom) without knowing which one ran.
+IMesh* CAnimatedMeshSceneNode::skinIntoNodeCopies(CSkinnedMesh* skinnedMesh)
+{
+	++g_SkinStats.calls;
+
+	if (!ensureSkinCopies(skinnedMesh))
+	{
+		skinnedMesh->skinMesh();
+		return skinnedMesh;
+	}
+
+	skinnedMesh->buildPoseMatrices();
+
+	const core::array<ISkinnedMesh::SJoint*>& joints = skinnedMesh->getAllJoints();
+	const bool normals = skinnedMesh->animatesNormals();
+
+	bool same = SkinCopyKeyValid && SkinCopyNormals == normals && SkinCopyKey.size() == joints.size();
+	for (u32 i=0; same && i<joints.size(); ++i)
+		same = memcmp(SkinCopyKey[i].pointer(), joints[i]->GlobalAnimatedMatrix.pointer(), 16 * sizeof(f32)) == 0;
+
+	if (same)
+	{
+		++g_SkinStats.hits;
+		return SkinCopyMesh;
+	}
+
+	skinnedMesh->skinMeshInto(SkinCopies);
+
+	SkinCopyKey.set_used(joints.size());
+	for (u32 i=0; i<joints.size(); ++i)
+		SkinCopyKey[i] = joints[i]->GlobalAnimatedMatrix;
+	SkinCopyNormals = normals;
+	SkinCopyKeyValid = true;
+
+	// skinMesh() ended with updateBoundingBox() over OUR buffers.
+	SkinCopyMesh->BoundingBox = skinnedMesh->getBoundingBox();
+
+	++g_SkinStats.skins;
+	for (u32 i=0; i<SkinCopies.size(); ++i)
+		g_SkinStats.vertices += SkinCopies[i]->getVertexCount();
+
+	return SkinCopyMesh;
+}
+
 
 /*!
 */

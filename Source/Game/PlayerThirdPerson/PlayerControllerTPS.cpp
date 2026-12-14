@@ -14,6 +14,8 @@
 #include "Engine/World/Components/MeshComponent.h"
 #include "Engine/World/Components/TransformComponent.h"
 
+#include <algorithm>   // clamp in applyPlayerState
+
 #include "Game/Player/PlayerSaveState.h"
 #include "Game/GameplaySystem.h"
 #include "Game/AI/AICoordinator.h"
@@ -952,7 +954,74 @@ bool PlayerControllerTPS::capturePlayerState(PlayerSaveState& out) const
 	out.version = PlayerSaveState::CURRENT_VERSION;
 	out.health = player.getComponent<DamageReceiverComponent>().health;
 
+	// Where to resume. Foot position, as in the first-person path.
+	if (player.hasComponent<CCTComponent>() && player.getComponent<CCTComponent>().controller)
+	{
+		const physx::PxExtendedVec3 foot =
+			player.getComponent<CCTComponent>().controller->getFootPosition();
+
+		out.hasPosition = true;
+		out.posX = static_cast<float>(foot.x);
+		out.posY = static_cast<float>(foot.y);
+		out.posZ = static_cast<float>(foot.z);
+		out.yaw  = m_orbitYaw;
+	}
+
 	return true;
+}
+
+void PlayerControllerTPS::applyPlayerState(const PlayerSaveState& in, bool restorePosition)
+{
+	if (in.version > PlayerSaveState::CURRENT_VERSION)
+	{
+		spdlog::warn("PlayerControllerTPS::applyPlayerState(): sidecar version {} is newer than this build's {} — ignored",
+		    in.version, PlayerSaveState::CURRENT_VERSION);
+		return;
+	}
+
+	anax::Entity& player = WorldManager::Get()->managerSystem()->getEntityByName("player");
+	if (!player.isValid() || !player.hasComponent<DamageReceiverComponent>())
+		return;
+
+	// Health only — the rest of the sidecar belongs to systems this prototype
+	// does not have, and restoring it would mean inventing an owner for it.
+	//
+	// Through damageReceived for the same reason as the first-person path:
+	// GameplaySystem recomputes health as threshold - damageReceived every
+	// frame, so a direct write to health lasts exactly one tick.
+	auto& damage = player.getComponent<DamageReceiverComponent>();
+
+	const int restored = (std::max)(1, (std::min)(in.health, damage.threshold));
+
+	damage.damageReceived = damage.threshold - restored;
+	damage.health         = restored;
+
+	// Resume point, save games only -- see PlayerController::applyPlayerState()
+	// for why a carried-over position must be ignored.
+	if (restorePosition && in.hasPosition && player.hasComponent<CCTComponent>())
+	{
+		auto& cct = player.getComponent<CCTComponent>();
+
+		if (cct.controller)
+		{
+			cct.controller->setFootPosition(
+				physx::PxExtendedVec3(in.posX, in.posY, in.posZ));
+
+			const physx::PxExtendedVec3 centre = cct.controller->getPosition();
+
+			if (player.hasComponent<TransformComponent>())
+				player.getComponent<TransformComponent>().setPosition(
+					irr::core::vector3df(static_cast<float>(centre.x),
+					                     static_cast<float>(centre.y),
+					                     static_cast<float>(centre.z)));
+
+			// Both: m_orbitYaw is where the camera looks, m_bodyYaw where the
+			// character faces. Restoring only the camera would make the body
+			// turn to catch up on the first frame of a loaded save.
+			m_orbitYaw = in.yaw;
+			m_bodyYaw  = in.yaw;
+		}
+	}
 }
 
 void PlayerControllerTPS::update(float dt)
@@ -966,6 +1035,19 @@ void PlayerControllerTPS::update(float dt)
 
 	if (!cct.controller)
 		return;
+
+	// A scene load (boot, a checkpoint, a level transition) staged a player
+	// state. Taken here rather than in init() because the two load paths run in
+	// opposite orders relative to it — see WorldManager::hasPendingPlayerState.
+	// Before m_firstUpdate below, so nothing this frame reads a health the
+	// restore is about to replace.
+	if (WorldManager::Get()->hasPendingPlayerState())
+	{
+		PlayerSaveState staged;
+		bool            fromSaveFile = false;
+		if (WorldManager::Get()->takePendingPlayerState(staged, &fromSaveFile))
+			applyPlayerState(staged, fromSaveFile);
+	}
 
 	const float seconds = dt / 1000.0f;
 

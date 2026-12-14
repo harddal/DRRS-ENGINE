@@ -131,6 +131,11 @@ public:
 	void setHolstered(bool holstered);
 	bool isHolstered() const { return m_holstered; }
 
+	// True once nothing is in hand and nothing is on its way into hand: the
+	// put-away animation has finished. The dynamite throw waits on this after
+	// setHolstered(true) before its own animation starts.
+	bool isHandsEmpty() const { return m_pendingWeapon < 0 && m_current_weapon == WEAP_NONE; }
+
 	// --- Save sidecar --------------------------------------------------------
 	// The weapon in hand, as a PLAYER_WEAPON rather than as a slot index — the
 	// two match today only because registration order happens to follow the enum.

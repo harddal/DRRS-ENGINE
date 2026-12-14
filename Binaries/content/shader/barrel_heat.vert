@@ -31,7 +31,7 @@ varying vec3 vViewPos;         // view-space vertex position
 varying vec3 vViewNormal;      // view-space normal
 varying vec2 vTexCoord;
 varying vec2 vLightmapUV;      // lightmap UV (UV channel 1, set by LightmapBaker)
-varying float vLocalZ;         // object-space Z: how far along the barrel
+varying vec3 vLocal;           // object-space position: Z along the barrel, XY for the bore mask
 varying vec4 vShadowClip[4];   // light clip-space coords per shadow atlas slot
                                // (NOT divided by w — see fragment shader)
 
@@ -62,5 +62,5 @@ void main()
 
     // Object space, so neither the gun's aim nor a minigun barrel's spin about
     // its own Z moves the heat.
-    vLocalZ = gl_Vertex.z;
+    vLocal = gl_Vertex.xyz;
 }

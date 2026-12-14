@@ -107,7 +107,10 @@ void EditorGameState::resume()
 	ImGui::GetIO().MouseDrawCursor = false;
 	InputManager::Get()->centerMouse();
 
-	GameManager::Get()->init(_asset_zip_scn(std::string("editor/") + g_currentScene));
+	// g_editorScene: the scratch pak EditorState::pause() wrote. Re-entering
+	// play after the previous run walked through a level_change zone must
+	// restart the editor's scene, not the one that run happened to end in.
+	GameManager::Get()->init(_asset_zip_scn(std::string("editor/") + g_editorScene));
 
 	PropManager::Get()->setVegetationBatched(true);
 }

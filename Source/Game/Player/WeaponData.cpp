@@ -244,6 +244,7 @@ static int ammoReserveMaxBase(AMMO_TYPE type)
 	case AMMO_GRENADE: return 20;
 	case AMMO_ENERGY:  return 200;
 	case AMMO_ROCKET:  return 20;
+	case AMMO_DYNAMITE: return 10;
 
 	// Not a cap of zero — see reserveRemaining(), which reads AMMO_NONE as an
 	// inexhaustible pool. A weapon on this type never touches the reserve array.

@@ -104,6 +104,15 @@ void GameManager::destroy()
 		g_PlayerController.reset();
 	}
 
+	// End of the run: drop any player state staged by a load and never applied.
+	// importScene() no longer clears it (a scene transition stages the outgoing
+	// player there deliberately), so this is the place that does.
+	WorldManager::Get()->clearPendingPlayerState();
+
+	// Same reason, same moment: the run is over, so the levels it remembered
+	// must not follow the next one into the world.
+	WorldManager::Get()->clearVisitedScenes();
+
 	// The underwater muffle sits on SoLoud's master bus and outlives the
 	// controller, but the per-frame driver that clears it lives in
 	// SoundSystem::update(), which only runs in game mode. Quitting to the editor

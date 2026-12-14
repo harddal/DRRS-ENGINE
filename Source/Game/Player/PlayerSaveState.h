@@ -94,7 +94,10 @@ struct PlayerSaveState
 	// v3: + skill points and bought ranks. A v1/v2 sidecar loads with an empty
 	//     tree and no points, which is the correct reading of a save taken
 	//     before the system existed.
-	static const int CURRENT_VERSION = 3;
+	// v4: + where the player was standing. Only a SAVE restores it; a scene
+	//     transition carries the same struct but ignores the position, because
+	//     there the destination's entry marker is the authority.
+	static const int CURRENT_VERSION = 4;
 
 	int version = CURRENT_VERSION;
 
@@ -130,6 +133,25 @@ struct PlayerSaveState
 	int                          skillPoints = 0;
 	std::vector<SkillRankRecord> skills;
 
+	// Where the player stood and which way they were looking: the CCT's FOOT
+	// position (PxController::getFootPosition, the ground contact) and the view
+	// yaw in degrees.
+	//
+	// This exists so that reloading a save resumes where you were. It used to
+	// work by a side effect instead: GameplaySystem dragged the scene's
+	// MT_PLAYER_START marker along behind the player every frame, so a scene
+	// written mid-level had its start marker sitting wherever they happened to
+	// be. That made the marker's authored position unrecoverable, which a level
+	// with two doors cannot live with -- each door's arrival point has to stay
+	// put. The resume point belongs to the run, so it lives here.
+	//
+	// hasPosition is false in a v1-v3 sidecar, and those saves still resume
+	// correctly: their scene.scn holds the marker at the dragged position, which
+	// is exactly the spot this field now carries.
+	bool  hasPosition = false;
+	float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
+	float yaw  = 0.0f;
+
 	// SPLIT, not a single serialize(), so an older sidecar still loads: cereal's
 	// XML archive throws on a named node that is not there, so a v1 file — which
 	// has no <items> — would be rejected outright by a symmetric serialize().
@@ -146,7 +168,10 @@ struct PlayerSaveState
 		   CEREAL_NVP(mags),
 		   CEREAL_NVP(items),
 		   CEREAL_NVP(skillPoints),
-		   CEREAL_NVP(skills));
+		   CEREAL_NVP(skills),
+		   CEREAL_NVP(hasPosition),
+		   CEREAL_NVP(posX), CEREAL_NVP(posY), CEREAL_NVP(posZ),
+		   CEREAL_NVP(yaw));
 	}
 
 	template <class Archive>
@@ -164,5 +189,10 @@ struct PlayerSaveState
 
 		if (version >= 3)
 			ar(CEREAL_NVP(skillPoints), CEREAL_NVP(skills));
+
+		if (version >= 4)
+			ar(CEREAL_NVP(hasPosition),
+			   CEREAL_NVP(posX), CEREAL_NVP(posY), CEREAL_NVP(posZ),
+			   CEREAL_NVP(yaw));
 	}
 };

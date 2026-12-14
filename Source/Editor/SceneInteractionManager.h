@@ -21,7 +21,17 @@
 
 extern unsigned int g_currentEntity;
 extern unsigned int g_currentMesh;
+// The scene WorldManager last imported, whatever it was and whoever asked:
+// an in-game level transition moves this, because the game has genuinely
+// changed scene. Do NOT key the editor's play/stop round trip off it.
 extern std::string g_currentScene;
+
+// The scene the EDITOR has open, which is a different question. Play mode
+// writes the editor's work to content/scene/editor/<g_editorScene>.pak and
+// stop reads it back; if a level_change zone fires during play, g_currentScene
+// becomes the destination and that scratch pak no longer exists under the name
+// stop goes looking for. Set by EditorState::pause().
+extern std::string g_editorScene;
 extern std::string g_currentSelectedTexture;  // full "content/texture/....ext" path chosen in the texture browser, or "null"
 extern std::string g_textureBrowserRequestID; // identifies which call site is awaiting a browser result, "" when none pending
 extern unsigned int g_currentSelectedObjectType;

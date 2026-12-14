@@ -33,6 +33,7 @@ struct EditorWindowData
     bool draw_window_script_editor      = false;
     bool draw_window_particle_designer  = false;
     bool draw_window_mixamo_importer    = false;
+    bool draw_window_run_tool           = false;
 
     bool draw_toolbar    = true;
     bool draw_statusbar  = true;
@@ -64,8 +65,10 @@ namespace EditorInterface
 	bool function_request_quit();
 	void draw_quit_prompt();
 
-	// Raised by function_play_scene() when the scene has more than one
-	// MT_PLAYER_START marker; consumed the next frame, same as draw_quit_prompt().
+	// Raised by function_play_scene() when the scene has no MT_PLAYER_START
+	// marker at all, or when two of them share a name — any number of starts is
+	// fine as long as the names differ, since a transition arrives at one BY name.
+	// Consumed the next frame, same as draw_quit_prompt().
 	void draw_invalid_playerstart_prompt();
 
 	void draw_menubar_main();
@@ -98,6 +101,9 @@ namespace EditorInterface
     void open_script_in_editor(const std::string& path);
     void draw_window_particle_designer();
     void draw_window_mixamo_importer();
+    void draw_window_run_tool();          // EditorInterface_RunTool.cpp
+    void draw_menu_run_tool();            // Tools > Run Tool submenu
+    void show_run_tool(const char* id);   // open the window on a tool (nullptr = keep current)
     void draw_toolbar();
     void draw_statusbar();
 

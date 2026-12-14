@@ -31,7 +31,8 @@ private:
 	irr::video::ITexture
 		*m_bar_back = nullptr, *m_bar_border = nullptr,
 		*m_health_fill = nullptr, *m_health_icon = nullptr,
-		*m_breath_fill = nullptr, *m_breath_icon = nullptr;
+		*m_breath_fill = nullptr, *m_breath_icon = nullptr,
+		*m_dynamite_icon = nullptr;
 
 	// Ammo readout digits. Sprite-sheet font baked by Tools/make_bitmap_font.py.
 	BitmapFont m_ammoFont;

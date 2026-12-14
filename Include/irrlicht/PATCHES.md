@@ -313,3 +313,54 @@ so the window flashes the engine's start-of-frame clear (black). The engine's
 `DxgiPresenter` (Source/Engine/Renderer) presents through a D3D11 flip swap chain instead,
 via `WGL_NV_DX_interop2`. Its unlock guarantees GL has finished the frame. Measured in
 `Tools/present_probe` on 2026-11-30.
+
+## 9. Per-node skinned copies: skin once per pose, not once per pass (2026-12)
+
+**Files:** `include/ISkinningOptions.h` (new), `source/Irrlicht/CSkinnedMesh.h/.cpp`,
+`source/Irrlicht/CAnimatedMeshSceneNode.h/.cpp`. No interface vtable changes (the new
+`CSkinnedMesh` methods are non-virtual, the switches are free functions as in #8).
+
+```cpp
+#include "ISkinningOptions.h"
+irr::scene::setSkinNodeCache(false);               // back to upstream behaviour (r_skincache 0)
+irr::scene::SSkinStats s = irr::scene::takeSkinStats();   // r_skinstats
+```
+
+Before: every `getMeshForCurrentFrame()` (OnAnimate, `render()`, and `getPosedMesh()` from
+every manual pass: prepass, up to 4 shadow casters, sky, transparent, hair) re-posed **and
+re-skinned** the shared `CSkinnedMesh::LocalBuffers`, and `setDirty` made each draw re-send
+the vertices. 3-7 software skins per character per frame. 56 skeleton NPCs in
+`swimming_pool_skeles` dragged the editor too.
+
+Now each `CAnimatedMeshSceneNode` with a skinned mesh owns `SSkinMeshBuffer` copies of the
+shared buffers (same order, layout, material, `Transformation`; vertex hint `EHM_STREAM`,
+index `EHM_STATIC`), held in an `SMesh` that `getMeshForCurrentFrame()` returns instead of
+the shared mesh. The pose is still applied to the shared mesh's joints exactly as before
+(external pose / `EJUOR_CONTROL` / `animateMesh`, then the `EJUOR_READ` recover), so
+joint-level behaviour, bone attachments and anything reading `GlobalAnimatedMatrix` are
+unchanged. Only the vertex work moved:
+
+- `CSkinnedMesh::buildPoseMatrices()` builds the joints' `GlobalAnimatedMatrix`, and the node
+  `memcmp`s them against the matrices of its last skin. Equal = **hit**: return the copies as
+  they are (no skin, no upload). The key is the skinning input itself, so it covers every pose
+  source without knowing which one ran; `AnimateNormals` is part of it.
+- Different = `CSkinnedMesh::skinMeshInto(copies)`: points `SkinningBuffers` at the copies,
+  forces the skin, restores it, and leaves `SkinnedLastFrame = false` so a later
+  `skinMesh()` on the shared buffers (triangle selectors, `getMesh(frame)`) is never skipped.
+- Copies are rebuilt on `setMesh()`, on a buffer count / vertex type / vertex or index count /
+  `ChangedID_Index` mismatch, and when `setSkinNodeCache()` is called (any value).
+  Vertex data is **not** re-copied when the shared buffers' `ChangedID_Vertex` moves: skinning
+  rewrites every weighted vertex, and anything skinning the shared mesh would otherwise force a
+  copy every frame. Editing the UVs/colours of a skinned mesh at runtime needs `r_skincache 1`
+  again to show.
+- `releaseSkinCopies()` (destructor, `setMesh`) calls `driver->removeHardwareBuffer()` per copy:
+  `SHWBufferLink` grabs the buffer and would keep it alive for ~20000 frames.
+- Meshes with no animation or `setHardwareSkinning(true)` skip all of this.
+
+Consequences: the shared mesh's buffers no longer hold any node's pose. Engine code that
+draws or reads a skinned node's vertices must use `getPosedMesh()` (already true for every
+`RenderManager` pass, `RagdollSystem::bake`, `GoreManager::shatter`; `CShieldManager` switched in
+the same change). Memory: one vertex + index copy per skinned node.
+
+Planned next (not done): the SIMD vertex-major skinner from `To Do Lists/skinning_cache_simd_plan.md`
+("Option C"), which would be #10.

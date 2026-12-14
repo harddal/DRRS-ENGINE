@@ -21,7 +21,8 @@ struct InputConfiguration
 		key_firemode,
         key_inventory,
 		key_primary,
-		key_secondary;
+		key_secondary,
+		key_grenade;
 
     irr::f32
         xsens,
@@ -46,6 +47,14 @@ struct InputConfiguration
 			CEREAL_NVP(key_secondary),
             CEREAL_NVP(xsens),
             CEREAL_NVP(ysens));
+
+        // Added after the rest, and optional on load: an input.xml written before
+        // it existed has no such node, and a hard failure here would make the
+        // constructor fall back to defaults and OVERWRITE the player's bindings.
+        // A missing NVP throws before cereal enters a node, so the archive is
+        // left consistent and the default (G) stands.
+        try { archive(CEREAL_NVP(key_grenade)); }
+        catch (const cereal::Exception&) {}
     }
 
     InputConfiguration() : 
@@ -62,6 +71,7 @@ struct InputConfiguration
         key_inventory(8),
 		key_primary(101),
 		key_secondary(102),
+		key_grenade(KEY_G),
         xsens(0.2f),
         ysens(0.2f)
     {}

@@ -112,12 +112,20 @@ void EditorState::pause()
 	RenderManager::Get()->device()->getCursorControl()->setVisible(false);
 	WorldManager::Get()->renderSystem()->setDebugSpriteVisible(false);
 
+	// Pinned HERE, at the moment play starts, and read by resume() and by
+	// EditorGameState. g_currentScene follows the GAME: walk through a
+	// level_change zone during play and it becomes the destination's name, so
+	// stop would look for a scratch pak that was never written and come back to
+	// an empty editor. What the editor has open cannot change while the editor
+	// is paused, so one capture is enough.
+	g_editorScene = g_currentScene;
+
 	SceneDescriptor scenedesc;
 	scenedesc.ambient_light = RenderManager::Get()->sceneManager()->getAmbientLight();
 	scenedesc.skydome_texture = RenderManager::Get()->getCurrentSkydomeTexture();
 	scenedesc.envmap_texture  = RenderManager::Get()->getCurrentEnvMapTexture();
-	scenedesc.name = g_currentScene;
-	WorldManager::Get()->exportScene(_asset_zip_scn(std::string("editor/") + g_currentScene));
+	scenedesc.name = g_editorScene;
+	WorldManager::Get()->exportScene(_asset_zip_scn(std::string("editor/") + g_editorScene));
 
 	Engine::Get()->clearScene();
 }
@@ -132,7 +140,8 @@ void EditorState::resume()
 
 	PhysicsManager::Get()->createScene();
 	
-	WorldManager::Get()->importScene(_asset_zip_scn(std::string("editor/") + g_currentScene));
+	// g_editorScene, not g_currentScene — see pause().
+	WorldManager::Get()->importScene(_asset_zip_scn(std::string("editor/") + g_editorScene));
 
 	g_sceneInteractor.clearSelectedEntities();
 	

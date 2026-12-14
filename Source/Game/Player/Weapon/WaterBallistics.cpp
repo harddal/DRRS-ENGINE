@@ -355,6 +355,24 @@ bool isSubmerged(const vector3df& point)
 	return false;
 }
 
+bool surfaceAbove(const vector3df& point, float& surfaceY)
+{
+	bool found = false;
+	for (const auto& zone : waterZones())
+	{
+		if (point.X >= zone.first.X && point.X <= zone.second.X &&
+		    point.Y >= zone.first.Y && point.Y <= zone.second.Y &&
+		    point.Z >= zone.first.Z && point.Z <= zone.second.Z)
+		{
+			if (!found || zone.second.Y > surfaceY)
+				surfaceY = zone.second.Y;
+			found = true;
+		}
+	}
+
+	return found;
+}
+
 bool isWaterNode(const irr::scene::ISceneNode* node)
 {
 	auto* world = WorldManager::Get();
@@ -502,12 +520,10 @@ void bubbleTrail(const vector3df& start, const vector3df& end, float density)
 	emitTrail(start, end, density, kBubbleMuzzleClearance);
 }
 
-void updateBubbles()
+// The two underwater rules, for one live instance. Returns how many particles
+// were popped.
+static size_t keepUnderwater(ParticleManager* pm, uint32_t handle)
 {
-	auto* pm = ParticleManager::Get();
-	if (!pm || !pm->isAlive(s_bubbleHandle))
-		return;
-
 	// Depth test off only while the soft fade is doing the occluding. Without
 	// the shader or the prepass nothing else would hide bubbles behind walls,
 	// so they go back to the depth test (and to being hidden under the surface
@@ -518,17 +534,50 @@ void updateBubbles()
 		&& rm->softParticleShaderEnabled()
 		&& rm->softParticleCallback()
 		&& rm->softParticleCallback()->softDistance > 0.001f
-		&& pm->usesSoftParticleShader(s_bubbleHandle);
-	pm->setDepthTest(s_bubbleHandle, !softOcclusion);
+		&& pm->usesSoftParticleShader(handle);
+	pm->setDepthTest(handle, !softOcclusion);
 
-	// Pop at the surface. The volumes are the same AABBs the trail was laid in,
-	// so a bubble only fails this by rising out of the top (or drifting through
-	// a wall, where it would be hidden anyway).
-	const size_t popped = pm->killParticlesWhere(s_bubbleHandle,
+	// Pop at the surface. The volumes are the same AABBs the effect was spawned
+	// in, so a particle only fails this by rising out of the top (or drifting
+	// through a wall, where it would be hidden anyway).
+	return pm->killParticlesWhere(handle,
 		[](const vector3df& position) { return !isSubmerged(position); });
+}
 
-	if (s_debug && popped)
-		spdlog::info("[water_debug] {} bubble(s) popped leaving the water", popped);
+// One-shot effects registered by trackUnderwaterEffect(). clear() kills every
+// handle on an editor<->game switch; isAlive() then drops them here.
+static std::vector<uint32_t> s_underwaterEffects;
+
+void trackUnderwaterEffect(uint32_t handle)
+{
+	auto* pm = ParticleManager::Get();
+	if (!pm || !pm->isAlive(handle))
+		return;
+
+	// Now as well as every frame after: a blast that goes off after this
+	// frame's updateBubbles() would otherwise draw one frame behind the surface.
+	keepUnderwater(pm, handle);
+	s_underwaterEffects.push_back(handle);
+}
+
+void updateBubbles()
+{
+	auto* pm = ParticleManager::Get();
+	if (!pm)
+		return;
+
+	if (pm->isAlive(s_bubbleHandle))
+	{
+		const size_t popped = keepUnderwater(pm, s_bubbleHandle);
+		if (s_debug && popped)
+			spdlog::info("[water_debug] {} bubble(s) popped leaving the water", popped);
+	}
+
+	s_underwaterEffects.erase(std::remove_if(s_underwaterEffects.begin(), s_underwaterEffects.end(),
+		[pm](uint32_t handle) { return !pm->isAlive(handle); }), s_underwaterEffects.end());
+
+	for (uint32_t handle : s_underwaterEffects)
+		keepUnderwater(pm, handle);
 }
 
 unsigned int Shot::scaled(float baseDamage) const

@@ -1,5 +1,6 @@
 #include "Game/Behavior/Classes/SuicideBomberBehavior.h"
 #include "Game/Behavior/HeldProp.h"
+#include "Game/Explosion.h"
 
 #include "Engine/Engine.h"
 #include "Engine/Navigation/NavigationManager.h"
@@ -468,77 +469,17 @@ void SuicideBomberBehavior::detonate(anax::Entity& entity)
         ? entity.getComponent<DescriptorComponent>().id
         : _entity_null_value;
 
-    // --- Theatre -------------------------------------------------------------
-    SoundManager::Get()->sound()->playRandomized3D("content/sound/effect/explosion", epicentre, 0.06f);
-    ParticleManager::Get()->spawn("explosion", SPK::IRR::irr2spk(epicentre));
-    ClothManager::get().explode(epicentre, m_blastRadius);
-
+    // --- Theatre, splash, shove, shake: the shared charge -----------------------
+    // Everything but himself. Explosion::blast() is the same code that used to
+    // live here, shared now with the player's thrown dynamite.
     {
-        RaycastResultData ground = RenderManager::Get()->raycastWorldPosition(
-            epicentre + vector3df(0.0f, 0.5f, 0.0f),
-            epicentre - vector3df(0.0f, 2.5f, 0.0f),
-            true);
-        if (ground.hit)
-            RenderManager::Get()->decals()->spawn(ground.point, ground.normal, 2.8f,
-                "content/texture/decal/scorch/Burn Mark 4.png", 60.0f, DECAL_GENERIC, ground.node);
-    }
-
-    // --- Splash: everything but itself ---------------------------------------
-    auto& entities = WorldManager::Get()->managerSystem()->getEntities();
-    for (auto& other : entities)
-    {
-        if (!other.isValid()) continue;
-        if (!other.hasComponent<DescriptorComponent>()) continue;
-        if (!other.hasComponent<TransformComponent>()) continue;
-
-        auto& desc = other.getComponent<DescriptorComponent>();
-        if (desc.id == selfId) continue;
-        if (!desc.isAlive) continue;
-
-        const vector3df otherPos = other.getComponent<TransformComponent>().getPosition();
-        const float d = (otherPos - epicentre).getLength();
-        if (d >= m_blastRadius) continue;
-
-        const float falloff = 1.0f - (d / m_blastRadius);
-        const float damage  = m_blastDamage * falloff;
-
-        if (damage >= 1.0f)
-        {
-            WorldManager::Get()->gameplaySystem()->damageEntity(
-                desc.id, static_cast<unsigned int>(damage), DAMAGE_TYPE::DEFAULT,
-                DamageContext::fromBlast(epicentre, otherPos));
-        }
-
-        if (m_blastForce > 0.0f && other.hasComponent<PhysicsComponent>())
-        {
-            auto& phys = other.getComponent<PhysicsComponent>();
-            if (phys.actor && !phys.kinematic)
-            {
-                vector3df dir = otherPos - epicentre;
-                const float len = dir.getLength();
-                if (len > 0.001f) dir /= len;
-                else              dir = vector3df(0.0f, 1.0f, 0.0f);
-
-                phys.actor->addForce(
-                    physx::PxVec3(dir.X, dir.Y, dir.Z) * (m_blastForce * falloff),
-                    physx::PxForceMode::eIMPULSE);
-            }
-        }
-    }
-
-    // --- Camera feedback ------------------------------------------------------
-    {
-        auto& player = WorldManager::Get()->managerSystem()->getEntityByName("player");
-        if (player.isValid() && player.hasComponent<TransformComponent>())
-        {
-            const float d = (epicentre - player.getComponent<TransformComponent>().getPosition()).getLength();
-            const float proximity = std::max(0.0f, 1.0f - d / (m_blastRadius * 2.0f));
-            if (proximity > 0.05f)
-            {
-                g_CameraFX.addShake(proximity * 4.0f, 350.0f);
-                g_CameraFX.addFovKick(-3.0f * proximity);
-            }
-        }
+        Explosion::Params blast;
+        blast.epicentre = epicentre;
+        blast.radius    = m_blastRadius;
+        blast.damage    = m_blastDamage;
+        blast.force     = m_blastForce;
+        blast.ignoreId  = selfId;
+        Explosion::blast(blast);
     }
 
     // --- Self-destruct, last --------------------------------------------------

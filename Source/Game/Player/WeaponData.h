@@ -111,6 +111,7 @@ enum AMMO_TYPE
 	AMMO_GRENADE, // launcher
 	AMMO_ENERGY,  // legacy sci-fi set
 	AMMO_ROCKET,  // legacy sci-fi set
+	AMMO_DYNAMITE, // thrown sticks (the grenade key) -- not a weapon's pool
 	AMMO_COUNT
 };
 

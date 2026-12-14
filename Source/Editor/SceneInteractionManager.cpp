@@ -25,6 +25,7 @@ using namespace video;
 
 unsigned int g_currentEntity = _entity_null_value, g_undoEntity = _entity_null_value, g_undoCount = 0, g_currentMesh = _entity_null_value;
 std::string g_currentScene;
+std::string g_editorScene;
 extern std::string g_currentSelectedTexture = "null";
 extern std::string g_textureBrowserRequestID = "";
 unsigned int g_currentSelectedObjectType = static_cast<unsigned int>(SELECTED_OBJECT_TYPE::NONE);

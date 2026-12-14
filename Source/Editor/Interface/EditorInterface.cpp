@@ -20,6 +20,8 @@
 
 #include <string>
 #include <vector>
+#include <utility>     // std::pair, for the player-start name tally
+#include <algorithm>   // std::find_if, same
 
 // ---- Core cross-file state (extern'd in EditorInterface_Internal.h) ----
 EditorWindowData m_windowData;
@@ -189,6 +191,7 @@ void EditorInterface::draw()
 		draw_window_script_editor();
 		draw_window_particle_designer();
 		draw_window_mixamo_importer();
+		draw_window_run_tool();
 
 		// Submitted last so it does not steal focus from the panels above on the first
 		// frame. g_sceneInteractor.draw() now runs INSIDE this window — the gizmo binds
@@ -554,7 +557,7 @@ void EditorInterface::draw_quit_prompt()
 
 // The two ways function_play_scene() can veto entry — either tells
 // draw_invalid_playerstart_prompt() which text/title to show.
-enum class PlayerStartPromptReason { None, Zero, Multiple };
+enum class PlayerStartPromptReason { None, Zero, Duplicate };
 
 // Set by function_play_scene() when it vetoes play mode over marker
 // validation, consumed by draw_invalid_playerstart_prompt() on the next
@@ -569,11 +572,21 @@ static std::string s_invalidPlayerStartDetail;
 
 void EditorInterface::function_play_scene()
 {
+	// A scene may hold AS MANY player starts as it likes — level transitions
+	// need one per door, and GameplaySystem's MT_PLAYER_START case picks between
+	// them by NAME (WorldManager::pendingSpawnTarget()). What it cannot resolve
+	// is two starts answering to the SAME name: doesEntityExist()/getEntityByName()
+	// match on the first hit, so a duplicate makes the arrival point a coin flip.
+	// Hence the only two vetoes here: none at all, and a name used twice.
+	//
 	// Every marker profile ("fps", "tps", ...) still lowers to MT_PLAYER_START —
-	// see PlayerProfile.h — so one first-person start plus one third-person start
-	// is just as invalid as two of the same. Count all of them together and name
-	// the offenders so the popup below is actionable, not just a bare count.
-	std::vector<std::string> playerStarts;
+	// see PlayerProfile.h — so a first-person start and a third-person start share
+	// the one namespace and collide on a shared name just the same.
+	//
+	// An unnamed start counts as a name too (the empty one): no transition can
+	// target it, and two of them are indistinguishable to the lookup, so a second
+	// unnamed start is reported exactly like any other duplicate.
+	std::vector<std::string> playerStartNames;
 	for (auto& e : WorldManager::Get()->world()->getEntities())
 	{
 		if (!e.hasComponent<MarkerComponent>())
@@ -582,12 +595,11 @@ void EditorInterface::function_play_scene()
 		if (e.getComponent<MarkerComponent>().type != MT_PLAYER_START)
 			continue;
 
-		std::string label = e.hasComponent<DescriptorComponent>() ?
-			e.getComponent<DescriptorComponent>().name : std::string();
-		playerStarts.push_back(label.empty() ? "(unnamed entity)" : label);
+		playerStartNames.push_back(e.hasComponent<DescriptorComponent>() ?
+			e.getComponent<DescriptorComponent>().name : std::string());
 	}
 
-	if (playerStarts.empty())
+	if (playerStartNames.empty())
 	{
 		spdlog::error("function_play_scene(): scene has no player start marker");
 
@@ -596,16 +608,39 @@ void EditorInterface::function_play_scene()
 		return;
 	}
 
-	if (playerStarts.size() > 1)
+	// Count by name rather than sort-and-adjacent-compare so the popup can report
+	// how many markers share each offending name, in first-seen order. Exact,
+	// case-sensitive comparison on purpose — it is the same comparison
+	// ManagerSystem::doesEntityExist() makes, and a check kinder than the lookup
+	// would pass scenes the lookup still gets wrong.
+	std::vector<std::pair<std::string, int>> nameCounts;
+	for (const auto& name : playerStartNames)
 	{
-		s_invalidPlayerStartDetail.clear();
-		for (const auto& name : playerStarts)
-			s_invalidPlayerStartDetail += "  - " + name + "\n";
+		auto it = std::find_if(nameCounts.begin(), nameCounts.end(),
+			[&name](const std::pair<std::string, int>& entry) { return entry.first == name; });
 
-		spdlog::error("function_play_scene(): scene has {} player start markers, expected exactly 1: {}",
-			playerStarts.size(), s_invalidPlayerStartDetail);
+		if (it == nameCounts.end())
+			nameCounts.emplace_back(name, 1);
+		else
+			++it->second;
+	}
 
-		s_invalidPlayerStartReason = PlayerStartPromptReason::Multiple;
+	s_invalidPlayerStartDetail.clear();
+	for (const auto& entry : nameCounts)
+	{
+		if (entry.second < 2)
+			continue;
+
+		const std::string label = entry.first.empty() ? "(unnamed entity)" : entry.first;
+		s_invalidPlayerStartDetail += "  - " + label + "  (x" + std::to_string(entry.second) + ")\n";
+	}
+
+	if (!s_invalidPlayerStartDetail.empty())
+	{
+		spdlog::error("function_play_scene(): scene has {} player start markers sharing names, "
+			"each start needs its own: {}", playerStartNames.size(), s_invalidPlayerStartDetail);
+
+		s_invalidPlayerStartReason = PlayerStartPromptReason::Duplicate;
 		s_invalidPlayerStartPromptPending = true;
 		return;
 	}
@@ -622,7 +657,7 @@ void EditorInterface::draw_invalid_playerstart_prompt()
 	// The ID half (after "##") stays fixed across both reasons so ImGui treats
 	// them as the same modal; only the visible label half changes.
 	const char* title = s_invalidPlayerStartReason == PlayerStartPromptReason::Zero ?
-		"No Player Start##playerstart" : "Multiple Player Starts##playerstart";
+		"No Player Start##playerstart" : "Duplicate Player Start Names##playerstart";
 
 	if (s_invalidPlayerStartPromptPending)
 	{
@@ -639,13 +674,14 @@ void EditorInterface::draw_invalid_playerstart_prompt()
 	{
 		ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.45f, 1.0f),
 			"This scene has no player start marker.");
-		ImGui::Text("Play mode needs exactly one, first- or third-person, to spawn the player.");
+		ImGui::Text("Play mode needs at least one, first- or third-person, to spawn the player.");
 	}
 	else
 	{
 		ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.45f, 1.0f),
-			"This scene has more than one player start marker.");
-		ImGui::Text("Play mode needs exactly one, first- or third-person. Remove the extras:");
+			"Two or more player starts share the same name.");
+		ImGui::Text("A scene may hold any number of player starts — level transitions arrive at");
+		ImGui::Text("one by name — but every one of them needs its own. Rename these:");
 		ImGui::Spacing();
 		ImGui::TextUnformatted(s_invalidPlayerStartDetail.c_str());
 	}

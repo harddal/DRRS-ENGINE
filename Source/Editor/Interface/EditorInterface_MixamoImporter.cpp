@@ -216,7 +216,8 @@ namespace
 		if (s_flipY)     args.push_back("--flip-y");
 		if (s_flipGreen) args.push_back("--flip-green");
 
-		if (!s_proc.start("python", args, Utility::ExecutableDirectory()))
+		// Portable Tools\python when set up, else PATH's python (ProcessRunner.h).
+		if (!s_proc.start(ToolsPython::pythonExe(), args, Utility::ExecutableDirectory()))
 		{
 			s_result       = Result::Failed;
 			s_resultDetail = s_proc.lastError();

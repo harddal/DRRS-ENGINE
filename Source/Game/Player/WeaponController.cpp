@@ -50,6 +50,12 @@ void WeaponController::init()
 	m_firstUpdate = false;
 	m_current_weapon = WEAP_NONE;
 
+	// A session that ended mid-throw or on a mounted gun left the lock on, and
+	// a pending switch would address a weapon list rebuilt just below.
+	m_pendingWeapon = -1;
+	m_holstered     = false;
+	m_holsterReturn = 0;
+
 	m_player_ammo.clear();
 	for (auto i = 0U; i < AMMO_COUNT; i++)
 	{

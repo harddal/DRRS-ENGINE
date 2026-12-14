@@ -101,6 +101,7 @@
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">stdcpp17</LanguageStandard>
     </ClCompile>
     <ClCompile Include="Source\Editor\Interface\EditorInterface_MixamoImporter.cpp" />
+    <ClCompile Include="Source\Editor\Interface\EditorInterface_RunTool.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_ParticleDesigner.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Toolbar.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Utilities.cpp" />
@@ -317,9 +318,12 @@
     <ClCompile Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\RiflemanBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\TurretBehavior.cpp" />
+    <ClCompile Include="Source\Game\Behavior\Classes\MountedCannonBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\MountedGunBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\CharacterBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\HeldProp.cpp" />
+    <ClCompile Include="Source\Game\Explosion.cpp" />
+    <ClCompile Include="Source\Game\Player\ThrownDynamite.cpp" />
     <ClCompile Include="Source\Game\Behavior\EntityBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\PickupBehavior.cpp" />
     <ClCompile Include="Source\Game\DialogManager.cpp" />
@@ -559,9 +563,12 @@
     <ClInclude Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\RiflemanBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\TurretBehavior.h" />
+    <ClInclude Include="Source\Game\Behavior\Classes\MountedCannonBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\MountedGunBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\CharacterBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\HeldProp.h" />
+    <ClInclude Include="Source\Game\Explosion.h" />
+    <ClInclude Include="Source\Game\Player\ThrownDynamite.h" />
     <ClInclude Include="Source\Game\Behavior\EntityBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\PickupBehavior.h" />
     <ClInclude Include="Source\Game\Components\BehaviorComponent.h" />

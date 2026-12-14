@@ -600,16 +600,27 @@ void MainMenu::Draw(bool is_ingame_menu)
 
 			static auto config = InputManager::Get()->getConfiguration();
 
-			config.key_forward = InputManager::Get()->getKeyActionPairList().at(0).key;
-			config.key_backward = InputManager::Get()->getKeyActionPairList().at(1).key;
-			config.key_strafel = InputManager::Get()->getKeyActionPairList().at(2).key;
-			config.key_strafer = InputManager::Get()->getKeyActionPairList().at(3).key;
-			config.key_jump = InputManager::Get()->getKeyActionPairList().at(4).key;
-			config.key_crouch = InputManager::Get()->getKeyActionPairList().at(5).key;
-			config.key_sprint = InputManager::Get()->getKeyActionPairList().at(6).key;
-			config.key_use = InputManager::Get()->getKeyActionPairList().at(7).key;
-			config.key_reload = InputManager::Get()->getKeyActionPairList().at(8).key;
-			config.key_inventory = InputManager::Get()->getKeyActionPairList().at(9).key;
+			// By action NAME, not list position: the list also carries firemode,
+			// primary, secondary and grenade, and reading by index had Inventory
+			// showing (and saving) the firemode key.
+			auto boundKey = [](const char* action, irr::u32 fallback) -> irr::u32
+			{
+				for (const auto& pair : InputManager::Get()->getKeyActionPairList())
+					if (pair.getAction() == action) return static_cast<irr::u32>(pair.key);
+				return fallback;
+			};
+
+			config.key_forward   = boundKey("forward",   config.key_forward);
+			config.key_backward  = boundKey("backward",  config.key_backward);
+			config.key_strafel   = boundKey("strafel",   config.key_strafel);
+			config.key_strafer   = boundKey("strafer",   config.key_strafer);
+			config.key_jump      = boundKey("jump",      config.key_jump);
+			config.key_crouch    = boundKey("crouch",    config.key_crouch);
+			config.key_sprint    = boundKey("sprint",    config.key_sprint);
+			config.key_use       = boundKey("use",       config.key_use);
+			config.key_reload    = boundKey("reload",    config.key_reload);
+			config.key_inventory = boundKey("inventory", config.key_inventory);
+			config.key_grenade   = boundKey("grenade",   config.key_grenade);
 			
 			const float btn_x = ImGui::CalcTextSize("Strafe Right:").x + ImGui::GetStyle().WindowPadding.x + 8.0f;
 
@@ -692,6 +703,13 @@ void MainMenu::Draw(bool is_ingame_menu)
 
 				currentKeyPair = sKeyActionPair("inventory", config.key_inventory);
 			}
+			ImGui::Text("Grenade:");     ImGui::SameLine(btn_x); if (Button(KEYBOARD_KEY_STRING[config.key_grenade + 1], _window_button_size))
+			{
+				show_window_controls = false;
+				show_window_remap_key = true;
+
+				currentKeyPair = sKeyActionPair("grenade", config.key_grenade);
+			}
 
 			ImGui::Spacing();
 			ImGui::Spacing();
@@ -719,18 +737,27 @@ void MainMenu::Draw(bool is_ingame_menu)
 			{
 				config = InputManager::Get()->getConfiguration();
 
-				InputManager::Get()->getKeyActionPairList().clear();
-
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("forward", config.key_forward));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("backward", config.key_backward));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("strafel", config.key_strafel));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("strafer", config.key_strafer));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("jump", config.key_jump));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("crouch", config.key_crouch));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("sprint", config.key_sprint));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("use", config.key_use));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("reload", config.key_reload));
-				InputManager::Get()->getKeyActionPairList().emplace_back(sKeyActionPair("inventory", config.key_inventory));
+				// Put the saved keys back on the existing pairs, by name. Rebuilding
+				// the list from a hand-kept copy dropped every action it forgot
+				// (firemode, primary, secondary, grenade) until the next launch.
+				for (auto& pair : InputManager::Get()->getKeyActionPairList())
+				{
+					const std::string& a = pair.action;
+					if      (a == "forward")   pair.key = config.key_forward;
+					else if (a == "backward")  pair.key = config.key_backward;
+					else if (a == "strafel")   pair.key = config.key_strafel;
+					else if (a == "strafer")   pair.key = config.key_strafer;
+					else if (a == "jump")      pair.key = config.key_jump;
+					else if (a == "crouch")    pair.key = config.key_crouch;
+					else if (a == "sprint")    pair.key = config.key_sprint;
+					else if (a == "use")       pair.key = config.key_use;
+					else if (a == "reload")    pair.key = config.key_reload;
+					else if (a == "firemode")  pair.key = config.key_firemode;
+					else if (a == "inventory") pair.key = config.key_inventory;
+					else if (a == "primary")   pair.key = config.key_primary;
+					else if (a == "secondary") pair.key = config.key_secondary;
+					else if (a == "grenade")   pair.key = config.key_grenade;
+				}
 				
 				show_window_controls = false;
 

@@ -144,6 +144,20 @@ namespace WaterBallistics
 	//    walls, the pool floor and the viewmodel.
 	void updateBubbles();
 
+	// Give a one-shot effect spawned UNDER water the bubble trail's two rules:
+	// every particle that leaves the water is popped (the surface is where it
+	// ends), and its depth test is dropped while the soft-particle shader is
+	// doing the occluding, so it can be seen from above the surface. Applied
+	// once now and then every frame from updateBubbles() for as long as the
+	// handle lives; dead handles drop out by themselves. The underwater
+	// explosion uses it. Particle positions are read in world space, which
+	// SPARK keeps whatever the system's own position.
+	void trackUnderwaterEffect(uint32_t handle);
+
+	// Surface height of the water volume containing 'point', or false when it
+	// is in none. Overlapping volumes: the highest surface wins.
+	bool surfaceAbove(const irr::core::vector3df& point, float& surfaceY);
+
 	// --- Hitscan ------------------------------------------------------------
 
 	struct Shot

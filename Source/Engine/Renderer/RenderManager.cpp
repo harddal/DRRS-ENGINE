@@ -1028,8 +1028,10 @@ void RenderManager::bindPerFrameTextures()
 // (cutting a hole in decals, SSAO and soft particles) and into the shadow atlas.
 //
 // getPosedMesh() (Irrlicht patch #7) runs the node's own pose + skin path,
-// without advancing time — the same thing render() does before drawing. It
-// costs one software skin per skinned node per pass.
+// without advancing time — the same thing render() does before drawing. Since
+// patch #9 the node skins into its OWN buffers and only when its joints moved,
+// so after the first call in a frame this is a joint re-pose + compare, not a
+// software skin (r_skincache 0 restores the old once-per-pass skin).
 static irr::scene::IMesh* posedMeshForNode(irr::scene::IAnimatedMeshSceneNode* node)
 {
     if (!node || !node->getMesh())

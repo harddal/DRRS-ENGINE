@@ -71,12 +71,30 @@ struct CameraFX
 	// ------------------------------------------------------------------
 	void addLandingBob(float magnitude)
 	{
+		// The ordinary landing: the vertical drop is a fixed fraction of the
+		// pitch dip, which keeps a jump-height landing subtle.
+		addLandingImpact(magnitude, magnitude * 0.012f);
+	}
+
+	// ------------------------------------------------------------------
+	// Hard landing (Unreal 1997 style). Same two springs, but the vertical
+	// drop is given OUTRIGHT rather than derived from the pitch, because the
+	// two stop being proportional once the fall is long enough to hurt: a big
+	// drop is mostly the knees buckling (a real dip of the eye) and only
+	// secondarily the head pitching forward. Deriving it the way
+	// addLandingBob() does caps the dip at a few centimetres however far you
+	// fall, which is why a long fall used to read as a small one.
+	// pitchDeg : peak downward pitch in degrees
+	// dipUnits : peak downward eye displacement in world units (positive)
+	// ------------------------------------------------------------------
+	void addLandingImpact(float pitchDeg, float dipUnits)
+	{
 		float currentEnergy = fabsf(landingBobPos) + fabsf(landingBobVel) * 0.05f;
-		if (magnitude > currentEnergy)
+		if (pitchDeg > currentEnergy)
 		{
-			landingBobPos = magnitude;          // pitch dips down
+			landingBobPos = pitchDeg;      // pitch dips down
 			landingBobVel = 0.0f;
-			landingDipPos = -magnitude * 0.012f; // camera drops in Y
+			landingDipPos = -dipUnits;     // camera drops in Y
 			landingDipVel = 0.0f;
 		}
 	}

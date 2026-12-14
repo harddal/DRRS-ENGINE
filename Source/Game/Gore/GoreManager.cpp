@@ -1,6 +1,9 @@
 #include "GoreManager.h"
 
 #include <cmath>
+#include <fstream>
+#include <sstream>
+#include <unordered_map>
 
 #include <spdlog/spdlog.h>
 
@@ -72,7 +75,7 @@ namespace
 	constexpr float _decal_lifetime = 180.0f;   // seconds; blood outlives bullet holes
 
 	// --- Gib pool ----------------------------------------------------------
-	constexpr size_t _gib_pool_size = 256;
+	constexpr size_t _gib_pool_size = 1024;
 	constexpr float  _gib_lifetime  = 25000.0f;  // ms before a settled gib is recycled
 
 	// Meat, not brass. WeaponEffects bounces casings at 0.45 and lets them ring;
@@ -170,11 +173,12 @@ namespace
 	constexpr float _part_spin         = 380.0f;
 	constexpr float _part_min_clear    = 0.02f;
 
-	// One mesh buffer of a posed body, baked with its per-buffer transform
-	// (rigid-bound and skinned buffers both, see SSkinMeshBuffer::Transformation)
-	// and moved so its bounding-box centre is the origin. Same job as
-	// RagdollSystem's copyPosedBuffer, plus the recentre. 16-bit indices only,
-	// which is all a skinned mesh ever has.
+	// One mesh buffer of a posed body -- or one triangle range of it, see
+	// PartTable -- baked with its per-buffer transform (rigid-bound and skinned
+	// buffers both, see SSkinMeshBuffer::Transformation) and moved so its
+	// bounding-box centre is the origin. Same job as RagdollSystem's
+	// copyPosedBuffer, plus the recentre. 16-bit indices only, which is all a
+	// skinned mesh ever has.
 	inline void bakeTangents(irr::video::S3DVertex&, const irr::core::matrix4&) {}
 	inline void bakeTangents(irr::video::S3DVertexTangents& v, const irr::core::matrix4& xf)
 	{
@@ -187,6 +191,7 @@ namespace
 	template <class TBuffer, class TVertex>
 	irr::scene::IMeshBuffer* bakePartBuffer(const irr::scene::IMeshBuffer* src,
 	                                        const irr::core::matrix4& xf,
+	                                        irr::u32 firstIndex, irr::u32 indexCount,
 	                                        irr::core::vector3df& centreOut)
 	{
 		const bool identity = xf.isIdentity();
@@ -197,14 +202,24 @@ namespace
 			normalXf = normalXf.getTransposed();
 		}
 
-		TBuffer* dst = new TBuffer();
+		const TVertex*  vertices = static_cast<const TVertex*>(src->getVertices());
+		const irr::u32  vcount   = src->getVertexCount();
+		const irr::u16* indices  = static_cast<const irr::u16*>(src->getIndices());
+		const irr::u32  icount   = src->getIndexCount();
 
-		const TVertex* vertices = static_cast<const TVertex*>(src->getVertices());
-		const irr::u32 vcount   = src->getVertexCount();
-		dst->Vertices.reallocate(vcount);
+		// indexCount 0 = the whole buffer, every vertex in order. Otherwise only
+		// the vertices that range references, renumbered.
+		const bool     whole = indexCount == 0;
+		const irr::u32 i0    = whole ? 0 : firstIndex;
+		const irr::u32 i1    = whole ? icount : (std::min)(icount, firstIndex + indexCount);
+		if (i0 >= i1)
+			return nullptr;
+
+		TBuffer* dst = new TBuffer();
+		dst->Vertices.reallocate(whole ? vcount : (i1 - i0));
 
 		irr::core::aabbox3df box;
-		for (irr::u32 i = 0; i < vcount; ++i)
+		auto addVertex = [&](irr::u32 i)
 		{
 			TVertex v = vertices[i];
 			if (!identity)
@@ -214,19 +229,44 @@ namespace
 				v.Normal.normalize();
 				bakeTangents(v, xf);
 			}
-			if (i == 0) box.reset(v.Pos); else box.addInternalPoint(v.Pos);
+			if (dst->Vertices.empty()) box.reset(v.Pos); else box.addInternalPoint(v.Pos);
 			dst->Vertices.push_back(v);
+		};
+
+		std::vector<irr::s32> remap;
+		if (whole)
+		{
+			for (irr::u32 i = 0; i < vcount; ++i)
+				addVertex(i);
+		}
+		else
+		{
+			remap.assign(vcount, -1);
+			for (irr::u32 k = i0; k < i1; ++k)
+			{
+				const irr::u16 vi = indices[k];
+				if (vi < vcount && remap[vi] < 0)
+				{
+					remap[vi] = static_cast<irr::s32>(dst->Vertices.size());
+					addVertex(vi);
+				}
+			}
 		}
 
 		centreOut = box.getCenter();
 		for (irr::u32 i = 0; i < dst->Vertices.size(); ++i)
 			dst->Vertices[i].Pos -= centreOut;
 
-		const irr::u16* indices = static_cast<const irr::u16*>(src->getIndices());
-		const irr::u32  icount  = src->getIndexCount();
-		dst->Indices.reallocate(icount);
-		for (irr::u32 i = 0; i < icount; ++i)
-			dst->Indices.push_back(indices[i]);
+		dst->Indices.reallocate(i1 - i0);
+		for (irr::u32 k = i0; k < i1; ++k)
+		{
+			if (whole)
+				dst->Indices.push_back(indices[k]);
+			else if (indices[k] < vcount)
+				dst->Indices.push_back(static_cast<irr::u16>(remap[indices[k]]));
+			else
+				dst->Indices.push_back(0);
+		}
 
 		dst->recalculateBoundingBox();
 
@@ -288,6 +328,7 @@ namespace
 
 	irr::scene::IMeshBuffer* bakePartBuffer(const irr::scene::IMeshBuffer* src,
 	                                        const irr::core::matrix4& xf,
+	                                        irr::u32 firstIndex, irr::u32 indexCount,
 	                                        irr::core::vector3df& centreOut)
 	{
 		if (!src || src->getIndexType() != irr::video::EIT_16BIT || src->getVertexCount() == 0)
@@ -296,12 +337,68 @@ namespace
 		switch (src->getVertexType())
 		{
 		case irr::video::EVT_STANDARD:
-			return bakePartBuffer<irr::scene::SMeshBuffer, irr::video::S3DVertex>(src, xf, centreOut);
+			return bakePartBuffer<irr::scene::SMeshBuffer, irr::video::S3DVertex>(src, xf, firstIndex, indexCount, centreOut);
 		case irr::video::EVT_TANGENTS:
-			return bakePartBuffer<irr::scene::SMeshBufferTangents, irr::video::S3DVertexTangents>(src, xf, centreOut);
+			return bakePartBuffer<irr::scene::SMeshBufferTangents, irr::video::S3DVertexTangents>(src, xf, firstIndex, indexCount, centreOut);
 		default:
 			return nullptr;
 		}
+	}
+
+	// <mesh>.parts, written by Tools/merge_glb_parts.py: a model whose body
+	// parts were merged into ONE primitive (one draw call per pass instead of
+	// one per part) still shatters into those parts. Each line after the
+	// comments is "name firstIndex indexCount" into the merged index buffer;
+	// "total N" is the merged index count, checked against the loaded buffer
+	// so a stale sidecar (model re-imported, not re-merged) is ignored.
+	// Read once per mesh path; a mesh without one gets an empty table.
+	struct PartRange
+	{
+		irr::u32 first = 0;
+		irr::u32 count = 0;
+	};
+	struct PartTable
+	{
+		std::vector<PartRange> parts;
+		irr::u32               total = 0;
+	};
+
+	const PartTable& partTable(const std::string& meshPath)
+	{
+		static std::unordered_map<std::string, PartTable> cache;
+		auto it = cache.find(meshPath);
+		if (it != cache.end())
+			return it->second;
+
+		PartTable& table = cache[meshPath];
+		const size_t dot = meshPath.find_last_of('.');
+		const size_t slash = meshPath.find_last_of("/\\");
+		if (dot == std::string::npos || (slash != std::string::npos && dot < slash))
+			return table;
+
+		std::ifstream in(meshPath.substr(0, dot) + ".parts");
+		if (!in)
+			return table;
+
+		std::string line;
+		while (std::getline(in, line))
+		{
+			if (line.empty() || line[0] == '#')
+				continue;
+			std::istringstream ss(line);
+			std::string name;
+			ss >> name;
+			if (name == "total")
+			{
+				ss >> table.total;
+				continue;
+			}
+			PartRange r;
+			if (ss >> r.first >> r.count && r.count >= 3)
+				table.parts.push_back(r);
+		}
+		spdlog::info("GoreManager: '{}' shatters into {} part(s) from its .parts table", meshPath, table.parts.size());
+		return table;
 	}
 }
 
@@ -1297,11 +1394,40 @@ bool GoreManager::shatter(const anax::Entity& entity, const DamageContext& ctx, 
 		irr::core::vector3df pos;
 		float                clearance = 0.0f;
 	};
-	std::vector<Piece> pieces;
-	pieces.reserve(posed->getMeshBufferCount());
-
-	for (irr::u32 b = 0; b < posed->getMeshBufferCount(); ++b)
+	// What becomes a gib: each mesh buffer, or -- for a merged model with a
+	// .parts table -- each listed triangle range of its single buffer.
+	struct Cut
 	{
+		irr::u32 buffer = 0;
+		irr::u32 first  = 0;
+		irr::u32 count  = 0;   // 0 = the whole buffer
+	};
+	std::vector<Cut> cuts;
+	{
+		const PartTable& table = partTable(entity.getComponent<MeshComponent>().mesh);
+		if (!table.parts.empty() && posed->getMeshBufferCount() == 1 &&
+		    posed->getMeshBuffer(0)->getIndexCount() == table.total)
+		{
+			for (const PartRange& r : table.parts)
+				cuts.push_back({ 0, r.first, r.count });
+		}
+		else
+		{
+			if (!table.parts.empty())
+				spdlog::warn("GoreManager: .parts table for '{}' does not match the loaded mesh ({} buffers, {} indices vs {}); one gib per buffer",
+				             entity.getComponent<MeshComponent>().mesh, posed->getMeshBufferCount(),
+				             posed->getMeshBufferCount() ? posed->getMeshBuffer(0)->getIndexCount() : 0, table.total);
+			for (irr::u32 b = 0; b < posed->getMeshBufferCount(); ++b)
+				cuts.push_back({ b, 0, 0 });
+		}
+	}
+
+	std::vector<Piece> pieces;
+	pieces.reserve(cuts.size());
+
+	for (const Cut& cut : cuts)
+	{
+		const irr::u32 b = cut.buffer;
 		const irr::scene::IMeshBuffer* src = posed->getMeshBuffer(b);
 
 		irr::core::matrix4 xf;
@@ -1309,7 +1435,7 @@ bool GoreManager::shatter(const anax::Entity& entity, const DamageContext& ctx, 
 			xf = static_cast<const irr::scene::SSkinMeshBuffer*>(src)->Transformation;
 
 		irr::core::vector3df centre;
-		irr::scene::IMeshBuffer* baked = bakePartBuffer(src, xf, centre);
+		irr::scene::IMeshBuffer* baked = bakePartBuffer(src, xf, cut.first, cut.count, centre);
 		if (!baked)
 			continue;
 

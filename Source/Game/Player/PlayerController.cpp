@@ -6,11 +6,14 @@
 
 #include <fstream>
 #include <cmath>
+#include <algorithm>   // clamp in applyPlayerState
 
 #include "Game/Item/ItemDatabase.h"
+#include "Game/Physics/PhysicsSurfaces.h"   // per-surface impact sounds for the landing thump
 #include "Game/Skill/SkillSystem.h"
 
 #include "PlayerData.h"
+#include "ThrownDynamite.h"
 
 //#define DISPLAY_PLAYER_STATS
 
@@ -803,9 +806,39 @@ void PlayerController::update(float dt)
 	// Touching the pool floor is not a landing: without the swim guard, diving
 	// into deep water bottomed out against the ground branch below and charged
 	// the player fall damage for it.
+	//
+	// The speed this landing arrived at, for the deferred sound further down.
+	// Zero means "no landing this frame"; see the flush after the stick-to-slope
+	// block, which is the first point at which m_groundMaterial names the
+	// surface that was LANDED ON rather than the one jumped off.
+	float landedAtSpeed = 0.0f;
+
 	if (g_isOnSurface && m_playerVelocity.Y < 0 && !m_noclip && !isSwimming())
 	{
-		if (m_lastAirVelocityY < -4.0f)
+		const float fallSpeed = -m_lastAirVelocityY;
+		landedAtSpeed = fallSpeed;
+
+		if (fallSpeed > m_hardLandSpeed)
+		{
+			// --- Hard landing ------------------------------------------------
+			// Unreal 1997: past a certain drop the landing is not a bob, it is a
+			// hit. The view buckles downward and springs back, the camera shakes
+			// for a moment, and the FOV crunches in.
+			//
+			// The dip is handed over in world units rather than scaled off the
+			// pitch (addLandingBob's ratio), because the pitch alone saturates
+			// at its 4° cap well before the drop stops getting worse and every
+			// long fall then reads identically. t is where this landing sits
+			// between "that hurt" and "as bad as it gets".
+			const float t = std::min((fallSpeed - m_hardLandSpeed) /
+			                         (m_hardLandMaxSpeed - m_hardLandSpeed), 1.0f);
+
+			g_CameraFX.addLandingImpact(4.0f + 6.0f * t,      // 4..10 degrees of pitch
+			                            0.06f + 0.16f * t);   // 6..22 cm of eye drop
+			g_CameraFX.addShake(0.35f + 0.55f * t, 150.0f + 120.0f * t);
+			g_CameraFX.addFovKick(-(1.5f + 2.5f * t));        // negative = crunch in
+		}
+		else if (m_lastAirVelocityY < -4.0f)
 		{
 			// Power curve: grows slowly near jump speed, aggressively on high falls.
 			// ~6.5 m/s (normal jump) → ~0.6°, ~11 m/s (3m fall) → ~2.8°, caps at 4°
@@ -819,7 +852,6 @@ void PlayerController::update(float dt)
 		// weapons use) so invulnerable/buddha and the hurt sound just work.
 		if (!m_isDead)
 		{
-			float fallSpeed = -m_lastAirVelocityY;
 			auto& descriptor = player.getComponent<DescriptorComponent>();
 
 			if (fallSpeed >= m_fallDamageMaxSpeed)
@@ -1185,6 +1217,15 @@ void PlayerController::update(float dt)
 			m_playerVelocity.Y = stickY;
 	}
 
+	// --- Landing sound ---------------------------------------------------
+	// Deferred from the landing block at the top of this function. The ground
+	// raycast in the grounded movement branch has run by now, so
+	// m_groundMaterial names the surface that was landed ON; read any earlier
+	// it still holds the one that was jumped off, and every drop onto a
+	// different material made the wrong noise.
+	if (landedAtSpeed >= m_landSoundMinSpeed)
+		playLandSound(player, landedAtSpeed);
+
 	// Configure collision filters to detect static geometry
 	PxFilterData filterData;
 	filterData.word0 = RHG_STATIC | RHG_DYNAMIC | RHG_CLIP_PLAYER;  // static, kinematic/dynamic, and playerclip brushes
@@ -1546,6 +1587,12 @@ void PlayerController::update(float dt)
 		m_weaponController.update();
 	}
 
+	// Dynamite: after the camera is final for the frame, so the stick leaves
+	// from where the player is actually looking. Live sticks tick even after
+	// the thrower dies -- a lit fuse does not care.
+	updateGrenade(player, currentTime, dt);
+	ThrownDynamite::update(dt);
+
 #ifndef DISABLE_HUD_AND_INV
 	// The old InventoryController::update() was never called from anywhere, which
 	// is why Tab did nothing. Ticked here, after the weapon controller, so the
@@ -1568,8 +1615,9 @@ void PlayerController::update(float dt)
 	if (WorldManager::Get()->hasPendingPlayerState())
 	{
 		PlayerSaveState state;
-		if (WorldManager::Get()->takePendingPlayerState(state))
-			applyPlayerState(state);
+		bool            fromSaveFile = false;
+		if (WorldManager::Get()->takePendingPlayerState(state, &fromSaveFile))
+			applyPlayerState(state, fromSaveFile);
 	}
 
 	if (damage.didReceiveDamage() && !m_isDead)
@@ -1615,8 +1663,273 @@ void PlayerController::destroy()
 
 	m_weaponController.destroy();
 
+	// Lit sticks are raw scene nodes with PhysX bodies; they must not outlive
+	// the game session into the editor.
+	ThrownDynamite::clearAll();
+	m_grenadePrevValid = false;
+
+	// Mid-throw: drop the sequence. The weapon controller's init() clears the
+	// holster lock it was holding, so nothing needs releasing here.
+	grenadeAnimStop();
+	m_grenadeState  = GTS_IDLE;
+	m_grenadeQueued = false;
+
 	m_firstUpdate = true;
 
+}
+
+// The "grenade" action: throw a lit stick of dynamite.
+//
+// The weapon in hand is put away first (the holster lock the mounted gun uses,
+// so its own unequip animation plays and no other switch can interfere), the
+// throw plays, and releasing the lock draws the same weapon back. The stick
+// only comes out of the pool at the release, so anything that aborts the
+// sequence before then costs nothing.
+void PlayerController::updateGrenade(anax::Entity& player, int currentTime, float dt)
+{
+	if (!player.hasComponent<CameraComponent>()) return;
+	irr::scene::ICameraSceneNode* cam = player.getComponent<CameraComponent>().camera;
+	if (!cam) return;
+
+	const vector3df eye = cam->getAbsolutePosition();
+
+	// Measured, not taken from m_playerVelocity (whose X/Z are local-frame).
+	// Smoothed a little and clamped, so a teleport or a respawn cannot fire
+	// the stick off at a thousand metres a second.
+	if (m_grenadePrevValid && dt > 0.0f)
+	{
+		vector3df v = (eye - m_grenadePrevEye) / (dt / 1000.0f);
+		if (v.getLength() > 20.0f) v.set(0.0f, 0.0f, 0.0f);
+		m_grenadeEyeVel = m_grenadeEyeVel * 0.5f + v * 0.5f;
+	}
+	m_grenadePrevEye   = eye;
+	m_grenadePrevValid = true;
+
+	const bool keyDown = InputManager::Get()->isActionPressed("grenade");
+	const bool pressed = keyDown && !m_grenadeKeyHeld;
+	m_grenadeKeyHeld = keyDown;
+
+	// Hands taken: dead, locked (cutscene / dialogue) or on a mounted gun. Any
+	// of them mid-sequence calls the throw off. Under water is allowed -- the
+	// water takes most of the throw's speed (ThrownDynamite) and the fuse burns
+	// on regardless.
+	const bool handsBusy = m_isDead || isPlayerLocked() || m_mountOwner;
+
+	const bool haveStick   = m_weaponController.reserveAmmo(AMMO_DYNAMITE) > 0;
+	const bool cooledDown  = (currentTime - m_lastGrenadeTime) >= m_grenadeCooldown;
+
+	if (m_grenadeState != GTS_IDLE && handsBusy)
+	{
+		cancelGrenadeThrow();
+		return;
+	}
+
+	// A tap anywhere in a throw already under way queues the next stick: it
+	// goes as soon as this one is gone and the cooldown allows, without the
+	// weapon coming back in between. Taken HERE, before the chain below, so
+	// the press that starts a throw from IDLE cannot also queue a second one.
+	if (m_grenadeState != GTS_IDLE && pressed && haveStick)
+		m_grenadeQueued = true;
+
+	// The states run as a fall-through chain rather than a switch, so a throw
+	// that is already empty-handed (or whose timers are zero) moves through
+	// more than one state in the same frame instead of losing a frame to each.
+
+	if (m_grenadeState == GTS_IDLE)
+	{
+		if (!pressed || handsBusy || !cooledDown || !haveStick)
+			return;
+
+		m_weaponController.setHolstered(true);
+		m_grenadeState     = GTS_HOLSTERING;
+		m_grenadeStateTime = currentTime;
+		m_grenadeQueued    = false;
+	}
+
+	if (m_grenadeState == GTS_HOLSTERING)
+	{
+		// The weapon's own put-away has played out. The timeout is a safety net
+		// for a weapon whose unequip never reports finished; it throws with the
+		// gun still on screen rather than holding the lock for ever.
+		const bool empty   = m_weaponController.isHandsEmpty();
+		const bool expired = (currentTime - m_grenadeStateTime) > m_grenadeHolsterTimeout;
+		if (!empty && !expired)
+			return;
+
+		if (!empty)
+			spdlog::warn("dynamite: weapon did not finish holstering in {} ms; throwing anyway",
+				m_grenadeHolsterTimeout);
+
+		grenadeAnimStart(currentTime);
+		m_grenadeState     = GTS_WINDUP;
+		m_grenadeStateTime = currentTime;
+	}
+
+	if (m_grenadeState == GTS_WINDUP)
+	{
+		if (!grenadeAnimReleased(currentTime))
+			return;
+
+		if (!releaseGrenade(cam, currentTime))
+		{
+			cancelGrenadeThrow();
+			return;
+		}
+
+		m_grenadeState     = GTS_RECOVER;
+		m_grenadeStateTime = currentTime;
+		return;     // cooledDown was read before this release
+	}
+
+	if (m_grenadeState == GTS_RECOVER)
+	{
+		// Queued throw: straight into the next windup, hands still empty.
+		if (m_grenadeQueued && haveStick && cooledDown)
+		{
+			m_grenadeQueued = false;
+			grenadeAnimStart(currentTime);
+			m_grenadeState     = GTS_WINDUP;
+			m_grenadeStateTime = currentTime;
+			return;
+		}
+
+		if (m_grenadeQueued && haveStick)
+			return;     // waiting on the cooldown, hands stay empty
+
+		if (!grenadeAnimFinished(currentTime))
+			return;
+
+		grenadeAnimStop();
+		m_weaponController.setHolstered(false);     // draws the weapon held before
+		m_grenadeState  = GTS_IDLE;
+		m_grenadeQueued = false;
+	}
+}
+
+// Spawns the stick, from the camera as it is at the release, and takes it out
+// of the pool. False when it could not be thrown (no stick left, no aim, or
+// ThrownDynamite refused it).
+//
+// With a real throw clip, the origin could come from the hand bone at the
+// release frame instead of this fixed offset in front of the eye.
+bool PlayerController::releaseGrenade(irr::scene::ICameraSceneNode* cam, int currentTime)
+{
+	if (!cam) return false;
+	if (m_weaponController.reserveAmmo(AMMO_DYNAMITE) == 0) return false;
+
+	const vector3df eye = cam->getAbsolutePosition();
+
+	vector3df fwd = cam->getTarget() - eye;
+	if (fwd.getLengthSQ() < 1.0e-6f) return false;
+	fwd.normalize();
+
+	vector3df flat(fwd.X, 0.0f, fwd.Z);
+	if (flat.getLengthSQ() < 1.0e-6f) flat = vector3df(0.0f, 0.0f, 1.0f);
+	flat.normalize();
+	const vector3df right = vector3df(0.0f, 1.0f, 0.0f).crossProduct(flat).normalize();
+
+	// From in front of the right shoulder. The HORIZONTAL push keeps the stick
+	// clear of the player's own capsule even when looking straight down; the
+	// look-vector push puts it where the aim is.
+	vector3df origin = eye + flat * 0.55f + fwd * 0.2f + right * 0.15f - vector3df(0.0f, 0.15f, 0.0f);
+
+	// Up against a wall: start it on the near side of the wall, not in it.
+	{
+		RaycastResultData hit = RenderManager::Get()->raycastWorldPosition(eye, origin, true);
+		if (hit.hit)
+		{
+			vector3df back = eye - hit.point;
+			const float len = back.getLength();
+			origin = (len > 0.25f) ? hit.point + back * (0.2f / len) : eye;
+		}
+	}
+
+	ThrownDynamite::Throw t;
+	t.origin   = origin;
+	t.velocity = fwd * ThrownDynamite::g_throwSpeed
+	           + vector3df(0.0f, ThrownDynamite::g_throwLift, 0.0f)
+	           + m_grenadeEyeVel;
+	// End over end, about the throw's own right-hand axis, with some wobble.
+	t.angularVelocity = right * -12.0f + vector3df(
+		Engine::Get()->rng()->getFloat(-2.0f, 2.0f),
+		Engine::Get()->rng()->getFloat(-2.0f, 2.0f),
+		Engine::Get()->rng()->getFloat(-2.0f, 2.0f));
+	t.fuseMs = ThrownDynamite::g_fuseMs;
+
+	if (!ThrownDynamite::spawn(t))
+		return false;
+
+	m_weaponController.takeAmmo(AMMO_DYNAMITE, 1);
+	m_lastGrenadeTime = currentTime;
+	g_CameraFX.addShake(0.4f, 120.0f);
+	return true;
+}
+
+// Abort whatever part of the throw is running. If the stick had not left the
+// hand it was never taken from the pool. The weapon comes back unless a
+// mounted gun has taken the hands: the mount then owns the holster lock, and
+// its dismount draws the same weapon this throw put away.
+void PlayerController::cancelGrenadeThrow()
+{
+	if (m_grenadeState == GTS_IDLE)
+		return;
+
+	grenadeAnimStop();
+
+	if (!m_mountOwner)
+		m_weaponController.setHolstered(false);
+
+	m_grenadeState  = GTS_IDLE;
+	m_grenadeQueued = false;
+}
+
+// ---- Throw animation (SKELETON) ---------------------------------------------
+// Timers stand in for a first-person clip. To hook up a real one:
+//
+//   1. Build the arms-and-stick viewmodel once, hidden, the way a PlayerWeapon
+//      builds its m_mesh in init(): an IAnimatedMeshSceneNode from e.g.
+//      content/mesh/viewmodel/dynamite_throw.glb, parented to the camera.
+//      Destroy it in PlayerController::destroy().
+//   2. grenadeAnimStart(): setVisible(true), setAnimationSpeed(fps),
+//      setLoopMode(false), setFrameLoop(windupFirst, throwLast). A cloth
+//      whoosh here too. A lit-fuse psys on the stick's tip (ThrownDynamite's
+//      fuse point) sells it as the same stick that flies away.
+//   3. grenadeAnimReleased(): getFrameNr() >= releaseFrame. Hide the stick
+//      in the hand (a separate mesh buffer, or a second node) on that frame.
+//   4. grenadeAnimFinished(): getFrameNr() >= throwLast - 1. setFrameLoop
+//      takes the end as an INDEX, so the last frame itself is never reached
+//      (see Weapon_Melee's note on frame 122).
+//   5. grenadeAnimStop(): setVisible(false); stop the fuse effect.
+//
+// Viewmodel animation rides Irrlicht's VIRTUAL timer, so slow motion slows
+// the throw with it; the timers below use Engine time and do not.
+//
+// A chained throw (G during RECOVER) calls grenadeAnimStart() again without a
+// Stop in between: restart the clip from the windup frame.
+
+void PlayerController::grenadeAnimStart(int currentTime)
+{
+	m_grenadeAnimStartTime = currentTime;
+
+	// TODO(throw anim): show the viewmodel and play the windup -> throw clip.
+}
+
+bool PlayerController::grenadeAnimReleased(int currentTime) const
+{
+	// TODO(throw anim): return m_throwNode->getFrameNr() >= kReleaseFrame;
+	return (currentTime - m_grenadeAnimStartTime) >= static_cast<int>(ThrownDynamite::g_windupMs);
+}
+
+bool PlayerController::grenadeAnimFinished(int currentTime) const
+{
+	// TODO(throw anim): return m_throwNode->getFrameNr() >= kLastFrame - 1;
+	return (currentTime - m_grenadeAnimStartTime)
+		>= static_cast<int>(ThrownDynamite::g_windupMs + ThrownDynamite::g_recoverMs);
+}
+
+void PlayerController::grenadeAnimStop()
+{
+	// TODO(throw anim): hide the viewmodel and stop the clip.
 }
 
 void PlayerController::pause()
@@ -1752,6 +2065,60 @@ void PlayerController::playJumpSound(anax::Entity& player)
 }
 
 // ---------------------------------------------------------------------------
+// Landing thump
+//
+// Two layers, because neither alone does the job:
+//
+//   1. The per-surface land sound already sitting in player.ent as
+//      "<material>jump" (content/sound/player/footstep/FT*_J.wav -- Unreal's
+//      own landing set, which is why these read right for this effect). Routed
+//      through SoundComponent, so its volume is whatever the entity file says
+//      and does NOT follow the drop: this is the tap that says "feet, ground".
+//
+//   2. On a hard landing only, the surface's HEAVY physics impact underneath
+//      it, played straight through the engine so the volume and pitch can
+//      follow the fall. This is the weight. PhysicsSurfaces keys its sound
+//      sets off E_MANAGED_MATERIAL, the same vocabulary as the footsteps, so
+//      concrete thuds and sheet metal bangs with no mapping table in between.
+//
+// A placeholder set, deliberately: swapping layer 2 for a single authored
+// landing sound is a one-line change here.
+// ---------------------------------------------------------------------------
+void PlayerController::playLandSound(anax::Entity& player, float fallSpeed)
+{
+    // m_groundMaterial is current for THIS frame -- see the deferred call site.
+    const std::string material = Engine::Get()->getMaterialBuilder().getMaterialName(m_groundMaterial);
+
+    if (material != "invalid")
+    {
+        player.getComponent<SoundComponent>().play(material + "jump");
+    }
+    else
+    {
+        // Unclassified texture: the same fallback the footsteps use.
+        SoundManager::Get()->sound()->play2D("content/sound/player/footstep/default1.wav",
+                                             false, 0, 0.25f);
+    }
+
+    if (fallSpeed < m_hardLandSpeed)
+        return;
+
+    const std::vector<std::string>& files =
+        PhysicsSurfaces::sounds(static_cast<uint16_t>(m_groundMaterial), true);
+    if (files.empty())
+        return;
+
+    const float t = std::min((fallSpeed - m_hardLandSpeed) /
+                             (m_hardLandMaxSpeed - m_hardLandSpeed), 1.0f);
+
+    // Pitched DOWN as the fall gets worse: the same sample reads as a bigger
+    // mass the lower it sits, which is cheaper than owning two sets of files.
+    SoundManager::Get()->sound()->play2D(files[rand() % files.size()].c_str(),
+                                         false, 2, 0.45f + 0.55f * t,
+                                         "player_land", false, 0.92f - 0.12f * t);
+}
+
+// ---------------------------------------------------------------------------
 // Save sidecar
 //
 // This replaces a savePlayerData()/loadPlayerData() pair that was never called
@@ -1838,10 +2205,26 @@ bool PlayerController::capturePlayerState(PlayerSaveState& out) const
 		out.skills.emplace_back(std::move(record));
 	}
 
+	// Where to resume. FOOT position, not the entity transform: the transform
+	// carries a vertically smoothed capsule centre (see m_smoothedY), so a save
+	// taken mid-step would come back a few centimetres off the floor and the
+	// error would compound over repeated save/load cycles.
+	if (player.hasComponent<CCTComponent>() && player.getComponent<CCTComponent>().controller)
+	{
+		const physx::PxExtendedVec3 foot =
+			player.getComponent<CCTComponent>().controller->getFootPosition();
+
+		out.hasPosition = true;
+		out.posX = static_cast<float>(foot.x);
+		out.posY = static_cast<float>(foot.y);
+		out.posZ = static_cast<float>(foot.z);
+		out.yaw  = m_cameraYaw;
+	}
+
 	return true;
 }
 
-void PlayerController::applyPlayerState(const PlayerSaveState& in)
+void PlayerController::applyPlayerState(const PlayerSaveState& in, bool restorePosition)
 {
 	// A sidecar from a newer build may mean a field this build reads differently
 	// or an AMMO_TYPE it has never heard of. Refused rather than half-applied.
@@ -1856,11 +2239,25 @@ void PlayerController::applyPlayerState(const PlayerSaveState& in)
 
 	if (player.isValid() && player.hasComponent<DamageReceiverComponent>())
 	{
-		// Into the COMPONENT. g_PlayerData.currentHealth is overwritten from here
-		// at the top of every update(), so writing to that copy would be undone
-		// before anything read it.
-		player.getComponent<DamageReceiverComponent>().health = in.health;
-		g_PlayerData.currentHealth = in.health;
+		auto& damage = player.getComponent<DamageReceiverComponent>();
+
+		// Through damageReceived, NOT health. GameplaySystem's damage pass
+		// recomputes health as threshold - damageReceived every single frame,
+		// so a direct write to health survives until the next tick and no
+		// longer: this used to restore the saved health for one frame and then
+		// silently snap back to full. damageReceived is the field that is
+		// actually the state.
+		//
+		// Clamped to the entity's own threshold, which may differ from the one
+		// the state was captured with, and kept above zero: health <= 0 marks
+		// the entity not-alive, so a corrupt sidecar must not kill the player
+		// on the frame they arrive.
+		const int restored = (std::max)(1, (std::min)(in.health, damage.threshold));
+
+		damage.damageReceived = damage.threshold - restored;
+		damage.health         = restored;
+
+		g_PlayerData.currentHealth = restored;
 	}
 
 	// Air is deliberately not in the sidecar: a load always starts with full
@@ -1922,6 +2319,54 @@ void PlayerController::applyPlayerState(const PlayerSaveState& in)
 		ranks.emplace_back(record.id, record.rank);
 
 	SkillSystem::Get()->applyRanks(ranks, in.skillPoints);
+
+	// --- Resume point --------------------------------------------------------
+	// Only for a state that came out of a pak's player.sav. A carry-over through
+	// a level transition holds the position in the scene being LEFT, which the
+	// destination's entry marker overrides by design, so restoring it there
+	// would teleport the player to the previous level's coordinates.
+	//
+	// A v1-v3 sidecar has no position at all. Those saves resume through the
+	// marker, which their scene.scn stores at the dragged spot -- see the
+	// comment on PlayerSaveState::hasPosition.
+	if (restorePosition && in.hasPosition && player.isValid()
+		&& player.hasComponent<CCTComponent>())
+	{
+		auto& cct = player.getComponent<CCTComponent>();
+
+		if (cct.controller)
+		{
+			// setFootPosition, not move(): this is a load, not a step, and the
+			// spot is one the player already occupied, so geometry does not get
+			// a vote. The capsule is placed where its feet were.
+			cct.controller->setFootPosition(
+				physx::PxExtendedVec3(in.posX, in.posY, in.posZ));
+
+			// Read the CENTRE back rather than reusing the foot: the entity
+			// transform and m_smoothedY both track getPosition(), the capsule
+			// centre, and seeding them with a foot position would put the player
+			// half a capsule into the floor for a frame -- long enough for a
+			// trigger zone's overlap test, which reads the transform, to answer
+			// on a point that was never where the player is.
+			const physx::PxExtendedVec3 centre = cct.controller->getPosition();
+			const irr::core::vector3df   centreIrr(
+				static_cast<float>(centre.x),
+				static_cast<float>(centre.y),
+				static_cast<float>(centre.z));
+
+			if (player.hasComponent<TransformComponent>())
+				player.getComponent<TransformComponent>().setPosition(centreIrr);
+
+			m_cameraYaw = in.yaw;
+
+			// Kill the fall the spawn-to-marker frame may have started, so the
+			// player does not arrive carrying downward velocity from a drop they
+			// never took, and does not smooth down into the new spot from the
+			// old one.
+			m_playerVelocity.Y = 0.0f;
+			m_smoothedY        = centreIrr.Y;
+		}
+	}
 }
 
 // --- Mounted weapon seat -----------------------------------------------------

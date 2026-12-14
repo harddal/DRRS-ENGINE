@@ -37,6 +37,10 @@
 //
 // Logic signal: toggles whether the gun can be used. Switching it off while
 // someone is on it throws them off.
+//
+// MountedCannonBehavior derives from this: the seat, the traverse, the trigger
+// cadence and the heat are shared; the effects (buildEffects), the round
+// (fire) and the per-barrel glow (shownHeat) are its own.
 // ---------------------------------------------------------------------------
 class MountedGunBehavior : public EntityBehavior
 {
@@ -74,7 +78,7 @@ public:
         };
     }
 
-private:
+protected:
     // --- Properties ---------------------------------------------------------
     bool  m_enabled   = true;
 
@@ -126,10 +130,38 @@ private:
     // "The pan" is every mesh buffer that carries no barrel (see m_heatsBuffer).
     float m_drumStep = 360.0f / 47.0f;
 
+    // --- Not properties: a subclass's constructor sets these -------------------
+    // The drum turns about this model-local axis (a principal axis: the
+    // rotation is axis * angle in degrees).
+    irr::core::vector3df m_drumAxis = irr::core::vector3df(0.0f, 1.0f, 0.0f);
+
+    // Which buffers are the drum. At kNoDrumPlane (the Lewis), every buffer
+    // that carries no barrel; otherwise every buffer lying wholly behind this
+    // object-space Z (a revolving breech at the back of the gun).
+    static constexpr float kNoDrumPlane = 1.0e9f;
+    float m_drumBehindZ = kNoDrumPlane;
+
+    // How fast the shown drum angle catches up with the owed one, 1/s. 30 is
+    // a ~33 ms click.
+    float m_drumEase = 30.0f;
+
+    // The barrel_heat shader's bore mask (BarrelHeatShaderCallback::BoreMask):
+    // bore axes along Z at (+-m_boreX, m_boreY), outer radius m_boreRadius.
+    // Radius 0 (the Lewis) = Z alone decides, and only buffers reaching past
+    // mid-span heat. With a mask every buffer heats and the mask keeps
+    // everything off the barrels cold.
+    float m_boreX      = 0.0f;
+    float m_boreY      = 0.0f;
+    float m_boreRadius = 0.0f;
+
     // --- State --------------------------------------------------------------
     irr::core::vector3df m_baseRotation;   // the placed rotation: the rest pose
     float m_yaw   = 0.0f;                  // current aim, relative to the rest pose
     float m_pitch = 0.0f;                  //   (pitch positive = barrel DOWN)
+
+    // Shown on top of m_pitch, never aimed: a recoil kick a subclass decays
+    // itself. The traverse would otherwise snap a kick back inside a frame.
+    float m_kickPitch = 0.0f;
 
     bool  m_mounted    = false;
 
@@ -147,6 +179,10 @@ private:
     WeaponEffects m_fx;
     bool  m_fxReady = false;               // built lazily, on the first game-mode update
 
+    // Sets up m_fx on the gun node (and anything else a subclass draws with).
+    // Called once, from the first game-mode update.
+    virtual void buildEffects(irr::scene::IAnimatedMeshSceneNode* node);
+
     irr::core::matrix4 baseMatrix() const;
 
     bool tryMount(anax::Entity& entity);
@@ -156,7 +192,12 @@ private:
     // is under the crosshair.
     bool desiredAim(anax::Entity& entity, float& outYaw, float& outPitch);
 
-    void fire(anax::Entity& entity);
+    virtual void fire(anax::Entity& entity);
+
+    // The heat the barrel glow SHOWS: side 0 is the +X barrel (or the only
+    // one), 1 the -X barrel when the bore mask is on. m_heat is what locks the
+    // gun out; this may add a per-shot flush on top.
+    virtual float shownHeat(int side) const { return m_heat; }
 
     void updateHeat(anax::Entity& entity, float dt);
     void onOverheat(anax::Entity& entity);
@@ -177,4 +218,13 @@ private:
     float m_drumTarget = 0.0f;   // owed: the shown angle eases toward it
 
     void buildDrum(irr::scene::IAnimatedMeshSceneNode* gun);
+
+    // The drum's trick, for any moving part: copies the gun's buffers 'bufs'
+    // into a new child mesh node placed at 'pivot' (gun-local; the copy is
+    // shifted by -pivot, so the node turns and scales about it), then hides the
+    // originals. Returns the node GRABBED (remove() + drop() it in destroy()),
+    // or null if nothing could be copied. The copies start cold on barrel_heat.
+    irr::scene::IMeshSceneNode* detachBuffers(irr::scene::IAnimatedMeshSceneNode* gun,
+                                              const std::vector<irr::u32>& bufs,
+                                              const irr::core::vector3df& pivot);
 };

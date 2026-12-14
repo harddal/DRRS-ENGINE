@@ -90,3 +90,21 @@ private:
 	void* m_process   = nullptr;
 	void* m_readPipe  = nullptr;
 };
+
+// ---------------------------------------------------------------------------
+// Where the editor finds the Tools/*.py scripts and the Python to run them.
+// Tools/ sits next to Binaries/, so both resolve relative to Engine.exe and
+// keep working wherever the project folder is moved.
+// ---------------------------------------------------------------------------
+namespace ToolsPython
+{
+	// "<Engine.exe dir>..\Tools\" (trailing separator).
+	std::string toolsDir();
+
+	// Tools\python\python.exe from Tools\setup_python.ps1 when present, else
+	// "python" for ProcessRunner to resolve on PATH.
+	std::string pythonExe();
+
+	// True when pythonExe() is the portable copy rather than PATH's.
+	bool isPortable();
+}

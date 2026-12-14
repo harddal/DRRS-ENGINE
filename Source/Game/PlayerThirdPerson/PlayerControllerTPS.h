@@ -79,6 +79,12 @@ public:
 
 	bool capturePlayerState(PlayerSaveState& out) const override;
 
+	// Not on IPlayerController, exactly as PlayerController's is not: the load
+	// side is driven by the controller itself from update(), when a scene load
+	// has staged a state for it. Health is all this prototype owns.
+	// restorePosition: see PlayerController::applyPlayerState().
+	void applyPlayerState(const PlayerSaveState& in, bool restorePosition = false);
+
 private:
 	// TAP FOR LIGHT, HOLD FOR HEAVY, on the same button.
 	//

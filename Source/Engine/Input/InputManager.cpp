@@ -187,6 +187,7 @@ InputManager::InputManager() :
 	m_keyActionPairList.emplace_back(sKeyActionPair("inventory", m_configuration.key_inventory));
 	m_keyActionPairList.emplace_back(sKeyActionPair("primary", m_configuration.key_primary));
 	m_keyActionPairList.emplace_back(sKeyActionPair("secondary", m_configuration.key_secondary));
+	m_keyActionPairList.emplace_back(sKeyActionPair("grenade", m_configuration.key_grenade));
 
 	m_xSensitivity = m_configuration.xsens;
 	m_ySensitivity = m_configuration.ysens;

@@ -396,12 +396,30 @@ public:
         const float zMax    = own ? hm[14] : m_barrelZMax;
         const float profile = own ? hm[7]  : 0.0f;   // 0 muzzle-hot (minigun), 1 chamber-hot
 
+        // Bore mask: per material only. The global (minigun) path has none.
+        const float heatLeft   = own ? hm[6]  : heat;
+        const float boreX      = own ? hm[8]  : 0.0f;
+        const float boreY      = own ? hm[9]  : 0.0f;
+        const float boreRadius = own ? hm[11] : 0.0f;
+
         // fTime is already uploaded by the base class.
-        services->setPixelShaderConstant("uHeatLevel",   &heat,    1);
-        services->setPixelShaderConstant("uBarrelZMin",  &zMin,    1);
-        services->setPixelShaderConstant("uBarrelZMax",  &zMax,    1);
-        services->setPixelShaderConstant("uHeatProfile", &profile, 1);
+        services->setPixelShaderConstant("uHeatLevel",     &heat,       1);
+        services->setPixelShaderConstant("uBarrelZMin",    &zMin,       1);
+        services->setPixelShaderConstant("uBarrelZMax",    &zMax,       1);
+        services->setPixelShaderConstant("uHeatProfile",   &profile,    1);
+        services->setPixelShaderConstant("uHeatLevelLeft", &heatLeft,   1);
+        services->setPixelShaderConstant("uBoreX",         &boreX,      1);
+        services->setPixelShaderConstant("uBoreY",         &boreY,      1);
+        services->setPixelShaderConstant("uBoreRadius",    &boreRadius, 1);
     }
+
+    // Where the barrels are, for a gun whose barrel buffers also carry other
+    // parts inside the barrel's Z span. radius 0 = no mask: Z alone decides.
+    // Axes run along object-space Z at (+-x, y): twin barrels, or one at x 0.
+    struct BoreMask
+    {
+        float x = 0.0f, y = 0.0f, radius = 0.0f;
+    };
 
     // Stamp per-material heat onto a material on the barrel_heat shader. The one
     // definition of the encoding; OnSetConstants above is the only reader.
@@ -409,12 +427,23 @@ public:
     // muzzle), and cold a short way behind zMin — for a one-piece gun whose
     // receiver and stock share the barrel's buffer. Otherwise the minigun's
     // muzzle-hot ramp.
+    // heatLeft: the -X barrel's heat when the bore mask is on (heat is +X's);
+    // negative = the same as heat.
+    //
+    // Layout of the SLOT_SHADOW texture matrix (layer 3 carries no texture):
+    // [3] flag, [6] heatLeft, [7] profile, [8]/[9]/[11] bore x/y/radius,
+    // [12] heat, [13]/[14] Z range. Every field is written every call.
     static void writeMaterialHeat(irr::video::SMaterial& material, float heat,
-                                  float zMin, float zMax, bool chamberHot)
+                                  float zMin, float zMax, bool chamberHot,
+                                  float heatLeft = -1.0f, const BoreMask& bore = BoreMask())
     {
         irr::core::matrix4& m = material.getTextureMatrix(SLOT_SHADOW);
         m[3]  = 1.0f;
+        m[6]  = heatLeft < 0.0f ? heat : heatLeft;
         m[7]  = chamberHot ? 1.0f : 0.0f;
+        m[8]  = bore.x;
+        m[9]  = bore.y;
+        m[11] = bore.radius;
         m[12] = heat;
         m[13] = zMin;
         m[14] = zMax;

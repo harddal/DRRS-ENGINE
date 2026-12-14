@@ -163,6 +163,25 @@ namespace scene
 				IAnimatedMeshSceneNode* node,
 				ISceneManager* smgr);
 
+		//! ENGINE FORK #9 - per-node skinned copies (see CAnimatedMeshSceneNode).
+		//! Non-virtual on purpose: no vtable change, nothing outside the library calls them.
+
+		//! True when skinMesh() writes vertices at all (animated, software path).
+		bool canSkinNodeCopies() const { return HasAnimation && !HardwareSkinning; }
+
+		//! Current AnimateNormals flag (part of a node's skin-cache key).
+		bool animatesNormals() const { return AnimateNormals; }
+
+		//! Rebuild every joint's GlobalAnimatedMatrix from the installed local
+		//! pose without skinning a vertex: what skinMesh() does first.
+		void buildPoseMatrices() { buildAllGlobalAnimatedMatrices(); }
+
+		//! Skin the installed pose into \p target (same buffer order, vertex
+		//! layout and counts as LocalBuffers) instead of LocalBuffers. Always
+		//! skins, and leaves SkinnedLastFrame false so the next skinMesh() on
+		//! the shared buffers is not skipped.
+		void skinMeshInto(core::array<SSkinMeshBuffer*>& target);
+
 private:
 		void checkForAnimation();
 

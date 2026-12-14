@@ -15,6 +15,7 @@
 #include "Game/Gore/GoreManager.h"
 #include "Game/Gore/FractureManager.h"
 #include "Game/Behavior/HeldProp.h"
+#include "Game/Player/ThrownDynamite.h"
 #include "Editor/EditorState.h"
 #include "Editor/EditorGameState.h"
 #include "Game/IntroState.h"
@@ -383,7 +384,23 @@ void Engine::update()
 			m_accumulator -= m_fixedTimeStep;
 			FrameProfiler::addTick();
 		}
-		
+
+		// A scene transition asked for from inside the simulation — a trigger
+		// zone's script, an entity behaviour, a contact event — happens HERE,
+		// with the substep loop closed.
+		//
+		// It cannot happen where it is asked for. WorldManager::loadScene() runs
+		// killAllEntities() and PhysicsManager::destroyScene(); a script calling
+		// it from update() is being run by ScriptSystem mid-iteration and
+		// destroys the ScriptComponent whose AngelScript context is on the
+		// stack. Even from a behaviour, the substep's PhysicsManager::update()
+		// would then step a scene that had just been replaced.
+		//
+		// Before swapGameBuffers() below, so the frame that loads presents the
+		// new scene rather than one more frame of the old one's HUD.
+		if (m_worldManager.hasPendingSceneLoad())
+			m_worldManager.runPendingSceneLoad();
+
 		// Only swap the render buffer when logic actually produced new content
 		if (logicUpdated)
 		{
@@ -682,6 +699,10 @@ void Engine::clearScene()
 	// can still drop one), before the PhysX scene goes (their bodies are
 	// released against it).
 	HeldProp::clearDropped();
+
+	// Lit sticks the player threw: same kind of raw node + PhysX body, same
+	// ordering rule (before the scene they were added to goes).
+	ThrownDynamite::clearAll();
 
 	// Safety net: any viewmodel/LDR-effect registration still alive here points
 	// at a node deleted with the scene — drop them before the next render pass.

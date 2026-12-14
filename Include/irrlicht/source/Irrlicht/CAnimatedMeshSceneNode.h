@@ -16,6 +16,9 @@ namespace irr
 namespace scene
 {
 	class IDummyTransformationSceneNode;
+	class CSkinnedMesh;
+	struct SMesh;
+	struct SSkinMeshBuffer;
 
 	class CAnimatedMeshSceneNode : public IAnimatedMeshSceneNode
 	{
@@ -182,6 +185,11 @@ namespace scene
 		//! Get a static mesh for the current frame of this animated mesh
 		IMesh* getMeshForCurrentFrame();
 
+		//! ENGINE FORK #9 - node-owned skinned copies
+		IMesh* skinIntoNodeCopies(CSkinnedMesh* skinnedMesh);
+		bool ensureSkinCopies(CSkinnedMesh* skinnedMesh);
+		void releaseSkinCopies();
+
 		void buildFrameNr(u32 timeMs);
 		void checkJoints();
 		void beginTransition();
@@ -223,6 +231,20 @@ namespace scene
 		// 65-joint rig, against a dangling-pointer surface we do not want.
 		core::array<SJointPose> ExternalPose;
 		bool UseExternalPose;
+
+		// ENGINE FORK #9 - per-node skinned copies. Every node sharing a
+		// CSkinnedMesh used to re-skin the shared LocalBuffers on every call
+		// (OnAnimate, render, each manual pass: 3-7x a frame) and re-upload them
+		// each draw. The node now skins into its own SSkinMeshBuffer copies
+		// (vertex VBO EHM_STREAM) and skips the skin while its joints' global
+		// matrices match the last skin's. SkinCopyMesh owns the buffers.
+		SMesh* SkinCopyMesh;
+		core::array<SSkinMeshBuffer*> SkinCopies;
+		core::array<u32> SkinCopyIndexIDs;           // source ChangedID_Index when copied
+		u32 SkinCopyGeneration;                      // g_SkinCacheGeneration when copied
+		core::array<core::matrix4> SkinCopyKey;      // GlobalAnimatedMatrix per joint at last skin
+		bool SkinCopyNormals;                        // AnimateNormals at last skin
+		bool SkinCopyKeyValid;
 
 		// Quake3 Model
 		struct SMD3Special : public virtual IReferenceCounted

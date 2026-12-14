@@ -1,4 +1,5 @@
 #include "ProcessRunner.h"
+#include "Utility.h"
 
 #include <Windows.h>
 #include <spdlog/spdlog.h>
@@ -306,4 +307,25 @@ void ProcessRunner::cancel()
 
 	m_running.store(false);
 	closeHandles();
+}
+
+// ---------------------------------------------------------------------------
+// ToolsPython
+// ---------------------------------------------------------------------------
+std::string ToolsPython::toolsDir()
+{
+	return Utility::ExecutableDirectory() + "..\\Tools\\";
+}
+
+std::string ToolsPython::pythonExe()
+{
+	const std::string bundled = toolsDir() + "python\\python.exe";
+	if (GetFileAttributesA(bundled.c_str()) != INVALID_FILE_ATTRIBUTES)
+		return bundled;
+	return "python";
+}
+
+bool ToolsPython::isPortable()
+{
+	return pythonExe() != "python";
 }

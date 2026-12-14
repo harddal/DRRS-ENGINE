@@ -1,6 +1,8 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <irrlicht.h>
 #include <anax/anax.hpp>
@@ -29,6 +31,87 @@ struct GlobalCVar
         this->name = name;
         this->value = value;
     }
+};
+
+// ---------------------------------------------------------------------------
+// SaveManifest — the "manifest.sav" member of a SAVE pak.
+//
+// A saved game is a DELTA, not a map. Measured on the levels in content/scene,
+// between 99.3% and 99.85% of a .pak is data that cannot change while the game
+// is running: the CSG plane set (brushes.xml — 1.6 MB packed, 42 MB raw on
+// hollowmere_pinewood), the baked lightmaps, the static props and the navmesh.
+// The part that actually differs from the authored level — scene.scn,
+// player.sav, constraints.sav — is two to eight kilobytes.
+//
+// So a save pak omits every immutable member and names the map it was taken in.
+// importScene() mounts the save FIRST and the base map SECOND; Irrlicht's
+// CFileSystem::createAndOpenFile returns the first archive that has the file,
+// so the save's scene.scn wins and everything it leaves out falls through to
+// the base. A pak with no manifest is a full map and loads exactly as before,
+// which is what keeps every existing level and every existing save working.
+//
+// Phase 2 (several scenes in one save) extends this struct with the scene list;
+// that is why the base map is named here rather than squeezed into
+// SceneDescriptor.
+struct SaveManifest
+{
+	// v1: baseMap + the size/mtime pair.
+	// v2: + visitedScenes, the other scenes this run has been through.
+	static const int CURRENT_VERSION = 2;
+
+	int version = CURRENT_VERSION;
+
+	// Path as it was passed to importScene, e.g. "content/scene/vellmoor.pak".
+	std::string baseMap;
+
+	// What the base map looked like when the save was written. Checked on load
+	// and WARNED about, never refused: a designer who re-saves a level does not
+	// want their old saves to stop opening, they want to know the geometry has
+	// moved under them. Size and mtime rather than a hash because the base pak
+	// can be tens of megabytes once lightmaps are baked, and this has to be
+	// free at both ends.
+	long long baseSize  = 0;
+	long long baseMTime = 0;
+
+	// Base-map paths of the scenes this run has been through and left, in the
+	// order their blobs were written. Entry i is stored as the pak members
+	// "visited_i.scn" and (if it had any) "visited_i.con".
+	//
+	// The scene the player is standing in is NOT here — it is the save's own
+	// scene.scn, so the whole Phase 1 load path works unchanged and a
+	// single-scene save looks exactly like it did before this field existed.
+	//
+	// FLAT member names with an index, not "scenes/<name>.scn": importScene
+	// mounts with ignorePaths = true, which flattens directories, and a map
+	// name is not a safe zip member name anyway.
+	std::vector<std::string> visitedScenes;
+
+	template <class Archive>
+	void serialize(Archive& archive)
+	{
+		archive(CEREAL_NVP(version), CEREAL_NVP(baseMap));
+		try { archive(CEREAL_NVP(baseSize));  } catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(baseMTime)); } catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(visitedScenes)); } catch (cereal::Exception&) {}
+	}
+};
+
+// ---------------------------------------------------------------------------
+// VisitedScene — one scene's mutable state while it is NOT loaded.
+//
+// Walking out of a level has to leave it as you left it: the NPCs you killed
+// stay dead, the door you opened stays open, the ammunition you did not pick up
+// is still on the floor. The state is exactly what a save already stores for
+// the live scene, so it is kept in exactly that form — the serialized bytes —
+// rather than as a parallel structure that could drift from it.
+//
+// Both are kilobytes (2.5-8 KB packed for the levels in content/scene), so a
+// run through five interconnected levels costs tens of kilobytes of RAM and
+// the same on disk. See SaveManifest.
+struct VisitedScene
+{
+	std::string sceneData;        // what scene.scn would hold for it
+	std::string constraintData;   // what constraints.sav would hold; may be empty
 };
 
 struct EntitySpawnDescriptor
@@ -270,10 +353,60 @@ public:
 	// NOIMP
 	void exportPrefab(const std::string& file);
 	
-	void loadScene(const std::string& file);
+	// carryPlayerState: capture the live player (health, ammunition, weapons,
+	// magazines, items, skills) BEFORE the old scene is torn down and stage it
+	// for the new one — a level transition that must not strip the player. The
+	// destination's own player.sav, if it has one, overwrites the carry-over:
+	// loading a checkpoint restores THAT checkpoint's player, not whoever
+	// walked into the trigger. Defaults to false, which is the boot behaviour.
+	void loadScene(const std::string& file, bool carryPlayerState = false,
+	    const std::string& spawnTarget = std::string());
 	void importScene(const std::string& file);
 	void exportScene(const std::string& file);
 	void queueSceneSave(const std::string& file);
+
+	// --- Deferred scene load -------------------------------------------------
+	// loadScene() tears the world down synchronously: killAllEntities() and
+	// PhysicsManager::destroyScene(). Anything that asks for a load from INSIDE
+	// the fixed-step loop — a trigger-zone script, an entity behaviour, a
+	// contact event — is being run BY one of the systems doing the iterating,
+	// and a script calling it directly destroys the ScriptComponent whose
+	// AngelScript context is on the stack at that moment.
+	//
+	// So requests are queued and drained by Engine::update() once the substep loop
+	// has closed, with no system mid-iteration and PhysX's own step finished.
+	// Queuing twice in one frame keeps the FIRST request: two zones overlapping
+	// at a doorway must not load two levels.
+	// spawnTarget: the NAME of the marker entity to arrive at in the
+	// destination, for a level with more than one door. Empty keeps the old
+	// behaviour — the first MT_PLAYER_START in the scene wins — and a name that
+	// the destination does not have falls back to that with a warning, so a
+	// renamed marker gives you a playable level and a log line rather than an
+	// unspawnable one.
+	void queueSceneLoad(const std::string& file, bool carryPlayerState = true,
+	    const std::string& spawnTarget = std::string());
+
+	// Consumed by the MT_PLAYER_START case in GameplaySystem on the first
+	// game-mode frame of the new scene, and cleared as the player spawns.
+	const std::string& pendingSpawnTarget() const { return m_pendingSpawnTarget; }
+	void clearPendingSpawnTarget() { m_pendingSpawnTarget.clear(); }
+	bool hasPendingSceneLoad() const { return !m_pendingLoadFile.empty(); }
+
+	// Engine::update() only. Runs the queued load and clears the request.
+	void runPendingSceneLoad();
+
+	// --- Visited scenes ------------------------------------------------------
+	// The states of scenes this run has been through and walked out of, keyed
+	// by base-map path. The LIVE scene is never in here: it moves in when
+	// loadScene() leaves it and moves out when importScene() walks back into
+	// it, so the two can never disagree about which copy is authoritative.
+	//
+	// A scene with no entry loads from its authored map — which is both "never
+	// been there" and the reset primitive.
+	void snapshotCurrentScene();
+	void clearVisitedScenes();
+	size_t visitedSceneCount() const { return m_visitedScenes.size(); }
+	bool   hasVisited(const std::string& baseMap) const { return m_visitedScenes.count(baseMap) != 0; }
 
 	// --- Staged player state -------------------------------------------------
 	// importScene() only STAGES what it finds in a .pak's player.sav; it never
@@ -293,7 +426,28 @@ public:
 	bool hasPendingPlayerState() const { return m_hasPendingPlayerState; }
 
 	// One-shot: clears the flag, so two consumers cannot both apply it.
-	bool takePendingPlayerState(PlayerSaveState& out);
+	//
+	// fromSaveFile, when asked for, says where the state came from: a pak's own
+	// player.sav (true) or a carry-over captured on the way out of the previous
+	// scene (false). It decides whether the saved POSITION is restored -- a save
+	// resumes where you stood, a transition arrives at the destination's entry
+	// marker and must ignore where you were standing in the scene you left.
+	bool takePendingPlayerState(PlayerSaveState& out, bool* fromSaveFile = nullptr);
+
+	// Drops a staged state nobody consumed. Called by GameManager::destroy():
+	// leaving game mode ends the run, and a state staged by a load whose player
+	// never spawned (killed on the first frame, a map with no start marker)
+	// must not be handed to the next run's player. NOT called on a scene
+	// transition — that is exactly when the staged state has to survive.
+	void clearPendingPlayerState() { m_hasPendingPlayerState = false; }
+
+	// The authored map the live scene came from — the pak that owns its
+	// brushes, lightmaps, props and navmesh. Set by importScene(): a map pak
+	// names itself, a save pak names what its manifest points at, so saving a
+	// save still refers back to the original map and never chains. Empty means
+	// nothing was imported from a pak, and exportScene() then writes a full map
+	// rather than a delta that nothing could resolve.
+	const std::string& currentSceneBase() const { return m_currentSceneBase; }
 
 	SceneDescriptor getCurrentSceneDescriptor() const { return m_currentSceneDescriptor; }
 	void setCurrentSceneDescriptor(SceneDescriptor& desc) { m_currentSceneDescriptor = desc; }
@@ -354,6 +508,7 @@ private:
     static WorldManager* s_Instance;
 
 	SceneDescriptor m_currentSceneDescriptor;
+	std::string     m_currentSceneBase;   // see currentSceneBase()
 	
     anax::World m_gameWorld;
 
@@ -361,8 +516,30 @@ private:
     std::vector<EntitySpawnDescriptor> m_entitySpawnQueue;
     std::string m_pendingSaveFile;
 
+    // See queueSceneLoad(). Empty = nothing queued.
+    std::string m_pendingLoadFile;
+    bool        m_pendingLoadCarryPlayer = true;
+    std::string m_pendingLoadSpawnTarget;
+
+    // See pendingSpawnTarget(). Survives the load itself: it is set before
+    // clearScene() and read on the first frame after the new scene is in.
+    std::string m_pendingSpawnTarget;
+
     PlayerSaveState m_pendingPlayerState;
     bool            m_hasPendingPlayerState = false;
+    // true = staged from a pak's player.sav, false = carried through a
+    // transition. See takePendingPlayerState().
+    bool            m_pendingPlayerStateFromSave = false;
+
+    // See snapshotCurrentScene(). Keyed by base-map path.
+    std::unordered_map<std::string, VisitedScene> m_visitedScenes;
+
+    // The scene.scn / constraints.sav bytes for the live scene. Shared by
+    // exportScene() (which writes them into a pak) and snapshotCurrentScene()
+    // (which parks them in m_visitedScenes) so a saved scene and a remembered
+    // scene can never be serialized two different ways.
+    std::string serializeSceneEntities();
+    std::string serializeConstraints(size_t* outCount = nullptr);
 
     // While importScene() reads scene.scn, deserializeEntity() records the id
     // it gave each <entity> node, in file order (_entity_null_value for one
