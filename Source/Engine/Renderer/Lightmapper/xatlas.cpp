@@ -68,8 +68,14 @@ Copyright (c) 2012 Brandon Pelfrey
 #include <chrono>
 #endif
 
+// Single-threaded on purpose. LightmapBaker runs one xatlas Atlas PER BAKE
+// TARGET on its own thread pool (61 targets in one bake on SmallTestMap), so
+// xatlas' internal scheduler would spawn hardware_concurrency-1 workers inside
+// each of those - hundreds of threads, created and joined per target, fighting
+// over the same cores. Parallelism across targets beats parallelism within one
+// unwrap. xatlas ships this configuration (see the stub TaskScheduler below).
 #ifndef XA_MULTITHREADED
-#define XA_MULTITHREADED 1
+#define XA_MULTITHREADED 0
 #endif
 
 #define XA_STR(x) #x

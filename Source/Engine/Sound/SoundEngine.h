@@ -77,6 +77,8 @@ public:
 
 	void setPosition(float x, float y, float z);
 	void setPosition(const irr::core::vector3df& pos) { setPosition(pos.X, pos.Y, pos.Z); }
+	// This voice's own distance falloff -- see SoundEngine::setVoice3dRange.
+	void setRange(float minDist, float maxDist, int falloff, float rolloff);
 	void stop();
 	void setPaused(bool paused);
 	void drop() { m_handle = 0; m_engine = nullptr; }
@@ -134,6 +136,27 @@ public:
 
 	// Master volume (0.0 - 1.0)
 	void setSoundVolume(float volume);
+
+	// Move a live 3D voice. The one place Irrlicht's left-handed Z is flipped
+	// for SoLoud, so anything that moves a voice goes through here.
+	void setVoicePosition(SoLoud::handle h, const irr::core::vector3df& pos);
+
+	// --- Per-voice 3D range --------------------------------------------------
+	// Distance falloff for ONE voice: full volume out to minDist, silent past
+	// maxDist, curved between by the model and rolloff factor.
+	//
+	// Use this and not SoundSource::setDefaultMinDistance / set3dAttenuation.
+	// Sources are cached by FILE and shared by every voice of that file, so a
+	// source-level range is global: two emitters on the same .wav overwrite each
+	// other's radius, and the last one to spawn wins for the whole level. A
+	// voice's own 3D attributes are private to it.
+	//
+	// maxDist <= minDist is read as "no far limit". Safe to call every frame and
+	// on a dead handle (SoLoud ignores a stale one). Takes effect at the next
+	// update3dAudio(), like every other 3D attribute.
+	//   falloff: SoLoud::AudioSource::ATTENUATION_MODELS
+	//            0 none, 1 inverse, 2 linear, 3 exponential
+	void setVoice3dRange(SoLoud::handle h, float minDist, float maxDist, int falloff, float rolloff);
 
 	// Call once per frame after updating all 3D source positions
 	void update3dAudio();

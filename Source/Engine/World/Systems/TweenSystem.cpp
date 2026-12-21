@@ -11,6 +11,43 @@ using namespace irr::core;
 using namespace irr::scene;
 using namespace irr::video;
 
+namespace
+{
+    // Place the moving part for the tween's current t.
+    //
+    // start* is the pose the part was modelled in (inactive), target* the
+    // activated one, both read as an offset from the modelled pose.
+    //
+    // A node's rotation turns it about its own origin, which for a baked glTF
+    // buffer is the model origin rather than the part's hinge. Turning about
+    // `pivot` instead is the same rotation with the pivot put back where it
+    // started: T = pivot - R*pivot, added to the translation. A node's
+    // transform is T * R, so this lands exactly on R*(v - pivot) + pivot.
+    void applyTweenPose(TweenComponent& tw)
+    {
+        if (!tw.movingNode) return;
+
+        const vector3df pos = tw.startPosition + (tw.targetPosition - tw.startPosition) * tw.t;
+        const vector3df rot = tw.startRotation + (tw.targetRotation - tw.startRotation) * tw.t;
+
+        vector3df translation = pos;
+
+        if (!tw.pivot.equals(vector3df()))
+        {
+            matrix4 rotationMatrix;
+            rotationMatrix.setRotationDegrees(rot);
+
+            vector3df turnedPivot = tw.pivot;
+            rotationMatrix.transformVect(turnedPivot);
+
+            translation += tw.pivot - turnedPivot;
+        }
+
+        tw.movingNode->setPosition(translation);
+        tw.movingNode->setRotation(rot);
+    }
+}
+
 void TweenSystem::onEntityAdded(Entity& entity)
 {
     auto& mc = entity.getComponent<MeshComponent>();
@@ -64,12 +101,13 @@ void TweenSystem::onEntityAdded(Entity& entity)
     mc.node->getMaterial(tw.movingBufferIndex).ColorMask    = ECP_NONE;
     mc.node->getMaterial(tw.movingBufferIndex).ZWriteEnable = false;
 
-    childNode->setPosition(tw.startPosition);
-    childNode->setRotation(tw.startRotation);
-
     tw.movingNode = childNode;
     tw.t          = 0.0f;
     tw.active     = false;
+
+    // Through the same path update() uses, so the resting pose on spawn is the
+    // one the first frame interpolates away from rather than a near miss.
+    applyTweenPose(tw);
 }
 
 void TweenSystem::onEntityRemoved(Entity& entity)
@@ -90,7 +128,6 @@ void TweenSystem::update(irr::f32 dt)
         const float target = tw.active ? 1.0f : 0.0f;
         tw.t += (target - tw.t) * (1.0f - std::exp(-tw.speed * dt));
 
-        tw.movingNode->setPosition(tw.startPosition.getInterpolated(tw.targetPosition, tw.t));
-        tw.movingNode->setRotation(tw.startRotation.getInterpolated(tw.targetRotation, tw.t));
+        applyTweenPose(tw);
     }
 }

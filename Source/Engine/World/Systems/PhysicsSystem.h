@@ -77,9 +77,17 @@ public:
 	// DEPRECATED, NEEDS ALTERNATIVE
     void applyForce(std::string name, physx::PxVec3 force);
 
-    // Returns null vector if actor/pose does not exist
-    irr::core::vector3df getKinematicActorPosition(std::string name);
-    void setKinematicActorPosition(std::string name, irr::core::vector3df position);
+    // Kinematic movers, addressed by ENTITY -- an actor name is
+    // DescriptorComponent::name and nothing makes those unique, so two doors of
+    // the same kind in one scene would both answer to a name lookup.
+    //
+    // The getters return a null vector when there is no actor. The setters
+    // return false when there is nothing to drive (no actor, or a body the
+    // solver owns) so the caller can report it once instead of every frame.
+    irr::core::vector3df getKinematicActorPosition(anax::Entity& entity);
+    irr::core::vector3df getKinematicActorRotation(anax::Entity& entity);
+    bool setKinematicActorPosition(anax::Entity& entity, irr::core::vector3df position);
+    bool setKinematicActorPose(anax::Entity& entity, irr::core::vector3df position, irr::core::vector3df rotation);
 
     physx::PxMaterial* getDefaultMaterial()
     {

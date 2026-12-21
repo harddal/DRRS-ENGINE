@@ -259,6 +259,18 @@ struct ScriptInstance
             script_data = exposedValues();
     }
 
+    // A copy that owns nothing: same file, enabled flag and current values, but
+    // no module, hooks or globals. Duplicating an owner (prop paste, mesh-path
+    // change) must go through this -- a copied `module` would leave two owners
+    // of one AngelScript module, and the second teardown would discard it twice.
+    ScriptInstance detached() const
+    {
+        ScriptInstance s(file);
+        s.enabled     = enabled;
+        s.script_data = exposedValues();
+        return s;
+    }
+
     void parseData(const std::vector<std::string>& data)
     {
         for (const auto& entry : data)

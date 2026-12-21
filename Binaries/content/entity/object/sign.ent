@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<cereal>
+    <entity>
+        <descriptor>
+            <value0>
+                <name>sign</name>
+                <type>2</type>
+                <isDebug>false</isDebug>
+                <isSerializable>true</isSerializable>
+            </value0>
+        </descriptor>
+        <transform>
+            <value0>
+                <position.X>0</position.X>
+                <position.Y>0</position.Y>
+                <position.Z>0</position.Z>
+                <rotation.X>0</rotation.X>
+                <rotation.Y>0</rotation.Y>
+                <rotation.Z>0</rotation.Z>
+                <scale.X>1</scale.X>
+                <scale.Y>1</scale.Y>
+                <scale.Z>1</scale.Z>
+                <initialposition.X>0</initialposition.X>
+                <initialposition.Y>0</initialposition.Y>
+                <initialposition.Z>0</initialposition.Z>
+                <initialrotation.X>0</initialrotation.X>
+                <initialrotation.Y>0</initialrotation.Y>
+                <initialrotation.Z>0</initialrotation.Z>
+                <initialscale.X>1</initialscale.X>
+                <initialscale.Y>1</initialscale.Y>
+                <initialscale.Z>1</initialscale.Z>
+            </value0>
+        </transform>
+        <render>
+            <value0>
+                <isVisible>true</isVisible>
+            </value0>
+        </render>
+        <mesh>
+            <value0>
+                <mesh>content/mesh/object/blank_sign.glb</mesh>
+                <isAnimated>false</isAnimated>
+                <castShadows>true</castShadows>
+                <receiveShadows>true</receiveShadows>
+                <textures size="dynamic"/>
+                <isVisible>true</isVisible>
+                <transparent>false</transparent>
+                <disableZDraw>false</disableZDraw>
+                <recalculateNormals>false</recalculateNormals>
+                <texturePointFilter>false</texturePointFilter>
+                <disableDeferredRendering>false</disableDeferredRendering>
+                <renderMaterial>0</renderMaterial>
+                <isViewmodel>false</isViewmodel>
+                <navCookable>false</navCookable>
+            </value0>
+        </mesh>
+        <sign>
+            <value0>
+                <lines size="dynamic">
+                    <value0>KEEP OUT</value0>
+                    <value1>STAFF ONLY</value1>
+                </lines>
+                <font>roboto</font>
+                <capHeight>0.06</capHeight>
+                <lineSpacing>1.15</lineSpacing>
+                <tracking>0</tracking>
+                <align>1</align>
+                <anchorU>0</anchorU>
+                <anchorV>0</anchorV>
+                <surfaceOffset>0.002</surfaceOffset>
+                <faceAxis>-1</faceAxis>
+                <flipFace>false</flipFace>
+                <bold>false</bold>
+                <italic>false</italic>
+                <color.r>0.1</color.r>
+                <color.g>0.08</color.g>
+                <color.b>0.07</color.b>
+                <bakedTint.r>1</bakedTint.r>
+                <bakedTint.g>1</bakedTint.g>
+                <bakedTint.b>1</bakedTint.b>
+                <twoSided>false</twoSided>
+                <maxWidth>0.9</maxWidth>
+                <fadeDistance>0</fadeDistance>
+            </value0>
+        </sign>
+    </entity>
+</cereal>

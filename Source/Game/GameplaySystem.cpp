@@ -278,7 +278,21 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
     if (visited.count(id)) return;
     visited.insert(id);
 
-    if (entity.hasComponent<LogicComponent>() && entity.hasComponent<ScriptComponent>())
+    // Hands the signal to every name in a receiver list. It shares the caller's
+    // visited set, so a cycle (A -> B -> A) stops here instead of recursing
+    // until the stack runs out.
+    auto forward = [&](const std::string& csv)
+    {
+        for (auto& token : LogicLinks::splitNameList(csv))
+        {
+            for (auto* next : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
+                propagateLogicSignal(*next, visited);
+        }
+    };
+
+    const bool hasLogic = entity.hasComponent<LogicComponent>();
+
+    if (hasLogic && entity.hasComponent<ScriptComponent>())
     {
         auto& logic  = entity.getComponent<LogicComponent>();
         auto& script = entity.getComponent<ScriptComponent>();
@@ -297,17 +311,32 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
 
         if (logic.isActivated)
         {
-            for (auto& token : LogicLinks::splitNameList(logic.receiver))
-            {
-                for (auto* next : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
-                    propagateLogicSignal(*next, visited);
-            }
+            forward(logic.receiver);
             logic.isActivated = false;
         }
+        return;
     }
-    // After Logic+Script, so a script on the constraint entity takes the
-    // signal instead, as everywhere else.
-    else if (entity.hasComponent<ConstraintComponent>())
+
+    // --- No script on this entity ---------------------------------------
+    // Whichever component answers does its own thing below, and then the signal
+    // is passed along at the bottom. A script is the ONE thing that can stop it:
+    // the branch above only forwards when the LogicEvent hook leaves isActivated
+    // true, which is how a gate (and_gate, counter, sound2d's g_passSignal) says
+    // "swallow this one".
+
+    // Read the list BEFORE the handler runs: a behavior's onLogicSignal is
+    // virtual and may kill its own entity (a one-shot trap, a charge that blows
+    // up), which would leave the component reference below dangling.
+    const std::string receivers = hasLogic ? entity.getComponent<LogicComponent>().receiver
+                                           : std::string();
+
+    // Before the others, so a script on the constraint entity takes the signal
+    // instead, as everywhere else. onSignal fires the constraint's OWN receiver
+    // list (ConstraintComponent::receiver); that is a separate field from the
+    // Logic one forwarded below, so the two only overlap if a map names the
+    // same entity in both -- and then `visited` still lets it fire only once
+    // per signal within each walk.
+    if (entity.hasComponent<ConstraintComponent>())
     {
         WorldManager::Get()->constraintAuthoringSystem()->onSignal(entity);
     }
@@ -324,10 +353,18 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
         if (entity.hasComponent<ParticleComponent>())
             ParticleSystem::onLogicSignal(entity);
 
-        if (entity.hasComponent<LightComponent>())
+        if (entity.hasComponent<LightComponent>() && entity.hasComponent<RenderComponent>())
             entity.getComponent<RenderComponent>().isVisible =
                 !entity.getComponent<RenderComponent>().isVisible;
     }
+
+    // A Logic component without a script used to be a dead end -- the light
+    // toggled, the emitter fired, and the chain stopped there. Any entity
+    // carrying one now passes the signal on, so a light, a particle emitter or
+    // a sound entity can sit mid-chain and not just at the end of one.
+    // Empty receiver (the default in every .ent) = nothing to do.
+    if (!receivers.empty())
+        forward(receivers);
 }
 
 void GameplaySystem::fireReceivers(entityid source, const std::string& csv)
@@ -1315,7 +1352,13 @@ void GameplaySystem::update()
 						auto& entity = WorldManager::Get()->managerSystem()->getEntityByName(token);
 						if (entity.isValid())
 						{
-							if (entity.hasComponent<LogicComponent>() && entity.hasComponent<ScriptComponent>())
+							// A scripted target forwards its own receiver list in the
+							// first branch; an unscripted one is forwarded after the
+							// chain, so remember which path was taken.
+							const bool targetScripted = entity.hasComponent<LogicComponent>()
+							                         && entity.hasComponent<ScriptComponent>();
+
+							if (targetScripted)
 							{
 								auto& ent_logic = entity.getComponent<LogicComponent>();
 								auto& ent_script = entity.getComponent<ScriptComponent>();
@@ -1383,6 +1426,29 @@ void GameplaySystem::update()
 								}
 
 								triggerzoneComponent.reset = false;
+							}
+
+							// Pass the zone's signal on down the chain. The branches
+							// above only act on the entity the zone names -- without
+							// this, a light or a sound emitter sitting between a zone
+							// and the rest of a sequence would swallow the signal.
+							// A scripted target has already forwarded (and a gate
+							// script that leaves isActivated false has deliberately
+							// swallowed it), so it is skipped here.
+							if (!targetScripted && entity.hasComponent<LogicComponent>())
+							{
+								// Copied, not referenced: a receiver's behavior may
+								// kill this entity out from under the component.
+								const std::string recv = entity.getComponent<LogicComponent>().receiver;
+								if (!recv.empty())
+								{
+									fireReceivers(entity.getComponent<DescriptorComponent>().id, recv);
+
+									// One-shot, like every branch above: without this the
+									// zone would re-fire the chain on every frame the
+									// player stands inside it.
+									triggerzoneComponent.reset = false;
+								}
 							}
 						}
 					}

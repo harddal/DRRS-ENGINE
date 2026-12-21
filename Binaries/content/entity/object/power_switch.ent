@@ -94,17 +94,20 @@
             <value0>
                 <movingBufferIndex>1</movingBufferIndex>
                 <startPosition.X>0</startPosition.X>
-                <startPosition.Y>0.1</startPosition.Y>
+                <startPosition.Y>-0.1</startPosition.Y>
                 <startPosition.Z>0</startPosition.Z>
                 <startRotation.X>0</startRotation.X>
                 <startRotation.Y>0</startRotation.Y>
                 <startRotation.Z>0</startRotation.Z>
                 <targetPosition.X>0</targetPosition.X>
-                <targetPosition.Y>-0.1</targetPosition.Y>
+                <targetPosition.Y>0.1</targetPosition.Y>
                 <targetPosition.Z>0</targetPosition.Z>
                 <targetRotation.X>0</targetRotation.X>
                 <targetRotation.Y>0</targetRotation.Y>
                 <targetRotation.Z>0</targetRotation.Z>
+                <pivot.X>0</pivot.X>
+                <pivot.Y>0</pivot.Y>
+                <pivot.Z>0</pivot.Z>
                 <speed>0.01</speed>
             </value0>
         </tween>

@@ -136,6 +136,16 @@ void WorldManager::serializeEntity(Entity& entity, XMLOutputArchive& archive, bo
 			archive.finishNode();
 		}
 
+        if (entity.hasComponent<SignComponent>())
+        {
+            archive.setNextName("sign");
+            archive.startNode();
+
+            archive(entity.getComponent<SignComponent>());
+
+            archive.finishNode();
+        }
+
         if (entity.hasComponent<TweenComponent>())
         {
             archive.setNextName("tween");

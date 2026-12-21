@@ -297,6 +297,10 @@ void EditorInterface::draw_menubar_main()
 					WorldManager::Get()->killAllEntities();
 					g_sceneInteractor.clearSelectedEntities();
 					g_sceneInteractor.clearSelectedProp();
+					// The empty scene is not the file that was loaded: forget the
+					// path so the next Save asks for a name instead of silently
+					// overwriting the scene the editor opened with.
+					g_currentScenePath.clear();
 					break;
 				default: break;
 				}
@@ -489,7 +493,10 @@ void EditorInterface::draw_menubar_main()
 
 			ImGui::Separator();
 
-			if (ImGui::MenuItem("Console", "CTRL+TAB")) { m_windowData.draw_window_console = true; }
+			// Checked item: the console is a toggle (CTRL+TAB / tilde), and the
+			// drop-down covers the menu bar while it is open, so the menu has to
+			// be able to put it away again.
+			ImGui::MenuItem("Console", "CTRL+TAB", &m_windowData.draw_window_console);
 			if (ImGui::MenuItem("Log")) { m_windowData.draw_window_log = true; }
 			if (ImGui::MenuItem("Scene Statistics", "")) { m_windowData.draw_window_scene_stats = true; }
 

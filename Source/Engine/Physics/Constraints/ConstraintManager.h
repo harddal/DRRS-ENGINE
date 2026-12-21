@@ -134,6 +134,15 @@ public:
 	// a velocity drive.
 	void setServo(ConstraintHandle handle, float targetDegrees, float stiffness, float maxTorque);
 
+	// Decorative wires only (CT_DECOWIRE). Moves a WORLD end's anchor and the
+	// wire's length in place, without tearing the tube mesh down and building
+	// it again — what the editor calls every frame so a wire follows the points
+	// it is being dragged between. An end tied to a live body is left alone: it
+	// already follows that body. 'length' is the resolved full length (the span
+	// plus the sag), not the slack. False if the handle is not a decoration.
+	bool setDecorAnchors(ConstraintHandle handle, const irr::core::vector3df& a,
+	                     const irr::core::vector3df& b, float length);
+
 	// Axis / Motor in degrees, Slider in units, rebuilt on the live joint.
 	// lo > hi is swapped. Ballsocket: the cone half-angles (Y, Z) in degrees.
 	void setLimits(ConstraintHandle handle, float lo, float hi);

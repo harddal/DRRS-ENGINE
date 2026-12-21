@@ -49,7 +49,7 @@ struct MaterialDef
 
     bool  flipNormalGreen = false;  // DirectX-style (Y-) normal maps
     float normalStrength  = 1.0f;   // tangent XY multiplier (bump exaggeration)
-    float parallaxScale   = 0.04f;  // relief depth in texture repeats; needs a height map
+    float parallaxScale   = 0.004f; // relief depth in texture repeats; needs a height map
     float roughnessValue  = 1.0f;   // used where no roughness map
     float metallicValue   = 0.0f;   // used where no metallic map
 
@@ -139,6 +139,11 @@ public:
     // component maps in the texture browser).
     std::vector<std::string> mapsClaimedInFolder(const std::string& folder);
 
+    // Free the generated textures that updateDef replaced, once enough frames
+    // have passed that no in-flight draw can still name them.  Call once a
+    // frame; cheap and does nothing when nothing is pending.
+    void collectRetired();
+
 private:
     struct Bound
     {
@@ -159,9 +164,21 @@ private:
     void   writeSlots(const Bound& b, const MaterialDef& def,
                       irr::video::SMaterial& mat, const std::string& defaultShader) const;
 
+    // Queue a texture buildBound generated for deletion.  Ignores anything
+    // else: a map loaded straight from a file is the driver's shared copy and
+    // other materials are still drawing with it.
+    void   retire(irr::video::ITexture* tex);
+
     std::unordered_map<std::string, MaterialDef> m_defs;
     std::unordered_map<std::string, Bound>       m_bound;
     std::unordered_map<std::string, E_MANAGED_MATERIAL> m_surfaceByStem;
     bool m_surfacesIndexed = false;
     unsigned m_generation = 0;   // names generated textures so edits never collide
+
+    // Generated textures waiting to be freed, with the frame they were
+    // replaced on.  A 4096 material is 85 MB a map, so holding these for the
+    // whole session is what turned a few slider drags into gigabytes.
+    struct Retired { irr::video::ITexture* tex; unsigned long long frame; };
+    std::vector<Retired> m_retired;
+    unsigned long long   m_frame = 0;
 };

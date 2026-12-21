@@ -56,6 +56,28 @@ static void AS_StopSound(int handle)
 	SoundManager::Get()->sound()->stopHandle((SoLoud::handle)handle);
 }
 
+// Move a voice play3d() already started: what an emitter on a moving entity
+// calls from update(). A finished or stopped handle is ignored, so a script does
+// not have to track whether its one-shot is still running.
+static void AS_SetSoundPosition(int handle, irr::core::vector3df pos)
+{
+	SoundManager::Get()->sound()->setVoicePosition((SoLoud::handle)handle, pos);
+}
+
+// This voice's distance falloff. Per voice, so two emitters playing one file can
+// carry different radii -- see SoundEngine::setVoice3dRange.
+static void AS_SetSoundRange(int handle, float minDist, float maxDist, int falloff, float rolloff)
+{
+	SoundManager::Get()->sound()->setVoice3dRange(
+		(SoLoud::handle)handle, minDist, maxDist, falloff, rolloff);
+}
+
+static bool AS_IsSoundPlaying(int handle)
+{
+	if (!handle) return false;
+	return SoundManager::Get()->sound()->soloud().isValidVoiceHandle((SoLoud::handle)handle);
+}
+
 // Per-frame Geiger strength accumulator (max across all radiation sources).
 static float s_geigerAccum = 0.0f;
 
@@ -100,6 +122,15 @@ void ScriptBindings::RegisterSound(asIScriptEngine* engine)
 		engine->RegisterGlobalFunction("int play2dInterface(string file, float volume = 1.0f, bool loop = false)", asFUNCTION(AS_PlayInterface2D), asCALL_CDECL);
 		engine->RegisterGlobalFunction("int play3d(vector3d position, string file, float volume = 1.0f, bool loop = false)", asFUNCTION(AS_Play3D), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void stop(int handle)", asFUNCTION(AS_StopSound), asCALL_CDECL);
+
+		// Live control of a voice started by play3d(). setPosition is what makes
+		// an emitter follow its entity; setRange gives that emitter its own
+		// radius instead of the engine default.
+		//   falloff: 0 none, 1 inverse, 2 linear, 3 exponential
+		//   maxDistance <= minDistance means no far limit
+		engine->RegisterGlobalFunction("void setPosition(int handle, vector3d position)", asFUNCTION(AS_SetSoundPosition), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void setRange(int handle, float minDistance, float maxDistance, int falloff = 1, float rolloff = 2.0f)", asFUNCTION(AS_SetSoundRange), asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool isPlaying(int handle)", asFUNCTION(AS_IsSoundPlaying), asCALL_CDECL);
 
 		engine->RegisterGlobalFunction("void setGeigerEnabled(bool enabled)", asFUNCTION(AS_GeigerSetEnabled), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void setGeigerStrength(float strength)", asFUNCTION(AS_GeigerSetStrength), asCALL_CDECL);

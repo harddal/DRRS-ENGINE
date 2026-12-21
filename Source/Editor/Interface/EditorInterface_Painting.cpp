@@ -15,6 +15,20 @@
 #include <string>
 #include <functional>
 
+namespace
+{
+    // One modal scene tool at a time.  A painter owns the viewport click, so any
+    // brush mode stands down and the selection goes with it — a leftover gizmo
+    // would be dragged instead of painting a stroke.  The constraint tool drops
+    // itself (ConstraintTool::update() watches both painters), and the caller
+    // turns the OTHER painter off, since only it knows which one it is.
+    void enterPaintMode()
+    {
+        g_sceneInteractor.getBrushTool().setMode(BrushToolMode::OFF);
+        g_sceneInteractor.keepOnlySelection(SceneInteractionManager::SEL_NONE);
+    }
+}
+
 void EditorInterface::draw_window_vegetation_painter()
 {
     if (!m_windowData.draw_window_vegetation_painter) return;
@@ -37,7 +51,12 @@ void EditorInterface::draw_window_vegetation_painter()
     }
     else
     {
-        if (ImGui::Button("Paint Mode: OFF", ImVec2(-1, 0))) painter.m_active = true;
+        if (ImGui::Button("Paint Mode: OFF", ImVec2(-1, 0)))
+        {
+            painter.m_active = true;
+            g_sceneInteractor.getTexturePainter().active = false;
+            enterPaintMode();
+        }
     }
     ImGui::SetItemTooltip("While ON, click/drag in the viewport to scatter the palette meshes\nonto the surface under the cursor.");
 
@@ -245,7 +264,14 @@ void EditorInterface::draw_window_texture_painter()
         }
         else
         {
-            if (ImGui::Button("Paint Mode: OFF", ImVec2(-1, 0))) tp.active = true;
+            if (ImGui::Button("Paint Mode: OFF", ImVec2(-1, 0)))
+            {
+                tp.active = true;
+                g_sceneInteractor.getPainter().m_active = false;
+                // The paint target is the captured targetProp pointer, not the
+                // live selection, so dropping the selection costs nothing here.
+                enterPaintMode();
+            }
         }
     }
     else

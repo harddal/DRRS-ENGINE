@@ -6,7 +6,10 @@
 #include <cstdio>   // std::remove
 #include <fstream>  // std::ifstream (PNG temp read-back)
 #include <atomic>
+#include <chrono>
 #include <mutex>
+#include <functional>
+#include <condition_variable>
 #include <numeric>
 #include <thread>
 #include <unordered_map>
@@ -36,6 +39,131 @@ using namespace video;
 // ---------------------------------------------------------------------------
 static std::atomic<int> g_texelsDone{0};
 static std::atomic<int> g_texelsTotal{0};
+
+// ---------------------------------------------------------------------------
+// BakeThreadPool - one set of worker threads for a whole bake.
+//
+// Replaces two patterns that both cost more than the work they parallelised:
+// phase 1 (unwrap + rasterize) ran one target at a time on the bake thread,
+// and bake() spawned hardware_concurrency threads PER TARGET - 61 targets x 16
+// threads was ~1000 std::thread creations in one bake, which is most of the
+// per-target cost once texel counts are sane.
+//
+// parallelFor() runs on the pool AND on the calling thread, and does not
+// return until every index is done. It must never be called from inside
+// itself: the callers are the bake thread's phase loops, which are serial.
+// ---------------------------------------------------------------------------
+namespace {
+
+class BakeThreadPool
+{
+public:
+    explicit BakeThreadPool(uint32_t threadCount)
+        : m_size(std::max(1u, threadCount))
+    {
+        m_workers.reserve(m_size - 1);
+        for (uint32_t i = 1; i < m_size; ++i)
+            m_workers.emplace_back([this] { workerLoop(); });
+    }
+
+    ~BakeThreadPool()
+    {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            m_shutdown = true;
+        }
+        m_wake.notify_all();
+        for (auto& t : m_workers)
+            if (t.joinable()) t.join();
+    }
+
+    BakeThreadPool(const BakeThreadPool&)            = delete;
+    BakeThreadPool& operator=(const BakeThreadPool&) = delete;
+
+    uint32_t size() const { return m_size; }
+
+    void parallelFor(size_t count, const std::function<void(size_t)>& fn)
+    {
+        if (count == 0)
+            return;
+        if (m_workers.empty() || count == 1)
+        {
+            for (size_t i = 0; i < count; ++i)
+                fn(i);
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            m_fn     = &fn;
+            m_count  = count;
+            m_next.store(0, std::memory_order_relaxed);
+            m_active = m_workers.size();
+            ++m_generation;
+        }
+        m_wake.notify_all();
+
+        runJob();   // the calling thread is a worker too
+
+        std::unique_lock<std::mutex> lk(m_mutex);
+        m_done.wait(lk, [this] { return m_active == 0; });
+        m_fn = nullptr;
+    }
+
+private:
+    void runJob()
+    {
+        for (;;)
+        {
+            const size_t i = m_next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= m_count)
+                return;
+            (*m_fn)(i);
+        }
+    }
+
+    void workerLoop()
+    {
+        uint64_t seen = 0;
+        for (;;)
+        {
+            {
+                std::unique_lock<std::mutex> lk(m_mutex);
+                m_wake.wait(lk, [this, seen] { return m_shutdown || m_generation != seen; });
+                if (m_shutdown)
+                    return;
+                seen = m_generation;
+            }
+            runJob();
+            {
+                std::lock_guard<std::mutex> lk(m_mutex);
+                --m_active;
+            }
+            m_done.notify_one();
+        }
+    }
+
+    std::vector<std::thread>  m_workers;
+    std::mutex                m_mutex;
+    std::condition_variable   m_wake;
+    std::condition_variable   m_done;
+
+    const std::function<void(size_t)>* m_fn = nullptr;  // valid while a job runs
+    size_t                    m_count      = 0;
+    std::atomic<size_t>       m_next{0};
+    size_t                    m_active     = 0;
+    uint64_t                  m_generation = 0;
+    bool                      m_shutdown   = false;
+    uint32_t                  m_size       = 1;
+};
+
+} // namespace
+
+// The pool for the bake currently running, owned by the bake thread in
+// bakeSceneAsync(). Only ever read by bake(), which is called from that same
+// thread (one bake at a time - g_baking guards it). Null outside a bake, where
+// bake() falls back to spawning its own threads.
+static BakeThreadPool* g_bakePool = nullptr;
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -129,6 +257,62 @@ static bool extractBufferData(
 }
 
 // ---------------------------------------------------------------------------
+// meshIsAnimated
+// ---------------------------------------------------------------------------
+// Static lighting assumes a mesh's vertex buffers hold the geometry where it
+// actually is. For an animated mesh that is false, and in two different ways:
+//
+//   * Skinned buffers are placed by weights and joint matrices; the stored
+//     positions are a bind pose.
+//   * Rigidly animated glTF nodes keep their node transform OFF the vertices,
+//     live on SSkinMeshBuffer::Transformation, which CAnimatedMeshSceneNode::
+//     render() multiplies onto the world matrix per buffer. GltfImport's
+//     shouldBakeNodeTransform() folds that transform into the vertices for
+//     static nodes precisely so unwrap/rasterize read true world geometry, but
+//     it cannot do that for a node an animation drives.
+//
+// Every path in this file reads the buffers straight, so an animated mesh
+// would be unwrapped, lit and - worse - rebuilt by applyLightmapUVsToNode()
+// at raw buffer coordinates. That both destroys the skeleton (the rebuilt
+// SAnimatedMesh has no joints, so the prop stops moving) and stamps the
+// animated buffers wherever their un-applied transform left them: the first
+// animated prop to hit this, a 0.01-scaled Sketchfab steam engine, drew its
+// moving parts 100x oversized. An animated mesh also cannot be a meaningful
+// occluder for a view-independent bake, since its geometry is only in one
+// place for one frame.
+//
+// So such meshes are skipped by both the bake targets and the occluder set.
+// Animated props are the exception, not the rule - they take dynamic and
+// clustered light instead. Baking them properly needs a skinned-mesh clone
+// with UV2 written into the existing SSkinMeshBuffers, keeping joints and
+// Transformation intact; that is a separate job.
+// ---------------------------------------------------------------------------
+bool LightmapBaker::meshIsAnimated(const scene::IAnimatedMesh* mesh)
+{
+    if (!mesh)
+        return false;
+
+    // GltfImport returns an ISkinnedMesh for every glTF, animated or not, so
+    // the mesh type alone proves nothing: the joints have to be inspected.
+    if (mesh->getMeshType() != scene::EAMT_SKINNED)
+        return mesh->getFrameCount() > 1;
+
+    const auto* skinned = static_cast<const scene::ISkinnedMesh*>(mesh);
+    const core::array<scene::ISkinnedMesh::SJoint*>& joints = skinned->getAllJoints();
+    for (u32 j = 0; j < joints.size(); ++j)
+    {
+        const scene::ISkinnedMesh::SJoint* joint = joints[j];
+        if (!joint)
+            continue;
+        // AttachedMeshes = rigid animation (joint writes Transformation),
+        // Weights = software/GPU skinning. Either one moves the buffer.
+        if (!joint->AttachedMeshes.empty() || !joint->Weights.empty())
+            return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // Phase 1: unwrapMesh
 // ---------------------------------------------------------------------------
 bool LightmapBaker::unwrapMesh(
@@ -137,7 +321,18 @@ bool LightmapBaker::unwrapMesh(
     const BakeSettings& settings,
     MeshLightmap&       outLightmap)
 {
-    IMesh* mesh = animMesh->getMesh(0); // frame 0 — static geometry
+    // Frame 0 — static geometry. Serialised because phase 1 unwraps targets in
+    // parallel and two of them can share one mesh pointer (two props of the
+    // same .glb do): CSkinnedMesh::getMesh() still writes joint state even
+    // though every mesh the baker accepts has buffers that do not move
+    // (meshIsAnimated() rejects the rest). The call itself is a no-op for a
+    // mesh with no animation, so the lock costs nothing.
+    static std::mutex s_getMeshMutex;
+    IMesh* mesh = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(s_getMeshMutex);
+        mesh = animMesh->getMesh(0);
+    }
     if (!mesh)
     {
         spdlog::error("LightmapBaker::unwrapMesh: animMesh->getMesh(0) returned null");
@@ -219,13 +414,63 @@ bool LightmapBaker::unwrapMesh(
 
     // -----------------------------------------------------------------------
     // Generate lightmap UVs
+    //
+    // texelDensity (texels per world unit) is what actually sets bake cost and
+    // baked-shadow sharpness. Leaving PackOptions::texelsPerUnit at 0 - as this
+    // did - tells xatlas to *solve for the density that fills* `resolution`, so
+    // `resolution` was not a budget but a target the packer was obliged to hit:
+    // a 1 m crate and a whole building both came out with ~3.2 M covered
+    // texels, i.e. hundreds of texels per centimetre, far finer than the albedo
+    // texture that covers them and invisible in game. Density instead gives
+    // uniform sharpness across the map and makes cost proportional to area.
+    //
+    // The cap is enforced by RE-PACKING at a lower density, not by handing
+    // xatlas both numbers: with resolution and texelsPerUnit both set, xatlas
+    // pins the atlas to exactly that resolution and spills the overflow into
+    // further sub-atlases - and every line below (plus the UV read, the texel
+    // array and applyLightmapUVsToNode) assumes a single atlas. With
+    // resolution = 0 and a density, xatlas always produces exactly one atlas,
+    // sized to the charts. PackCharts rebuilds its packer from the chart
+    // parameterisation on each call, so re-packing is safe and repeatable.
     // -----------------------------------------------------------------------
     xatlas::PackOptions packOptions;
-    packOptions.resolution = settings.resolution; // target size; actual may vary
-    packOptions.padding    = settings.padding;
-    packOptions.bilinear   = true;
+    packOptions.padding  = settings.padding;
+    packOptions.bilinear = true;
 
-    xatlas::Generate(atlas, xatlas::ChartOptions(), packOptions);
+    if (settings.texelDensity <= 0.0f)
+    {
+        // Legacy "fill the atlas" behaviour - PropManager's splat-map UV
+        // generation wants exactly this.
+        packOptions.resolution = settings.resolution;
+        xatlas::Generate(atlas, xatlas::ChartOptions(), packOptions);
+    }
+    else
+    {
+        const uint32_t capRes = settings.resolution > 0 ? settings.resolution : 2048u;
+
+        xatlas::ComputeCharts(atlas, xatlas::ChartOptions());
+
+        float density = settings.texelDensity;
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            packOptions.resolution    = 0;        // one atlas, sized by density
+            packOptions.texelsPerUnit = density;
+            xatlas::PackCharts(atlas, packOptions);
+
+            const uint32_t longest = std::max(atlas->width, atlas->height);
+            if (longest <= capRes || atlas->width == 0 || atlas->height == 0)
+                break;
+
+            // Lower the density by just enough to fit, with a little slack for
+            // packing luck, and pack again.
+            const float shrink = std::max(0.05f,
+                static_cast<float>(capRes) / static_cast<float>(longest) * 0.95f);
+            spdlog::info("LightmapBaker: atlas {}x{} over the {} cap at {:.2f} texels/unit; "
+                         "re-packing at {:.2f}", atlas->width, atlas->height, capRes,
+                         density, density * shrink);
+            density *= shrink;
+        }
+    }
 
     if (atlas->width == 0 || atlas->height == 0)
     {
@@ -234,8 +479,21 @@ bool LightmapBaker::unwrapMesh(
         return false;
     }
 
-    spdlog::info("LightmapBaker: atlas {}x{}, {} charts across {} meshes",
-                 atlas->width, atlas->height, atlas->chartCount, atlas->meshCount);
+    // Everything downstream reads atlas->width/height and the per-vertex UVs
+    // without ever looking at xatlas::Vertex::atlasIndex, so more than one
+    // sub-atlas means charts silently overlapping in the same lightmap. The
+    // density path above can't produce that; the legacy path can, if a chart
+    // is too big for `resolution`.
+    if (atlas->atlasCount > 1)
+    {
+        spdlog::warn("LightmapBaker::unwrapMesh: xatlas packed {} sub-atlases at {}x{} - charts "
+                     "from all but the first will overlap. Raise Res or lower Density.",
+                     atlas->atlasCount, atlas->width, atlas->height);
+    }
+
+    spdlog::info("LightmapBaker: atlas {}x{}, {} charts across {} meshes, {:.2f} texels/unit",
+                 atlas->width, atlas->height, atlas->chartCount, atlas->meshCount,
+                 atlas->texelsPerUnit);
 
     // -----------------------------------------------------------------------
     // Build MeshLightmap from xatlas output
@@ -596,23 +854,81 @@ irr::video::ITexture* LightmapBaker::uploadLightmap(
         return nullptr;
     }
 
+    // --- Encoding (see the matching decode in phong_perpixel.frag) ---------
+    //
+    // Two problems with writing min(linear, 1.0) * 255 straight out, as this
+    // did:
+    //
+    //  1. The values were LINEAR, but the shader applied pow(texel, 2.2) as if
+    //     they were sRGB, so baked light was effectively raised to the 2.2 — a
+    //     half-lit texel read 0.21 instead of 0.5. (terrain_blend.frag read the
+    //     same PNG as linear and was the correct one of the two.) The fix is to
+    //     sRGB-ENCODE here, which also buys precision in the darks for the same
+    //     8 bits.
+    //  2. The clamp to 1.0 left no headroom: several overlapping lights, or any
+    //     light brighter than white, flattened into a solid ceiling, so there
+    //     was no bright range to drive a convincing highlight.
+    //
+    // So: divide by a scale that brings the brightest texel to 1.0, and store
+    // 1/scale in ALPHA. Alpha is used because it needs no format or container
+    // change -- the three persistence paths (entity, brush chunk, prop) all
+    // round-trip RGBA8 already, ETCF_ALWAYS_32_BIT is set and
+    // ETCF_NO_ALPHA_CHANNEL never is, and CImageWriterPNG writes
+    // PNG_COLOR_TYPE_RGB_ALPHA for A8R8G8B8.
+    //
+    // The scale is CONSTANT across the texture, unlike a per-texel RGBM
+    // multiplier, so bilinear taps and mip levels interpolate it exactly. A
+    // lightmap is magnified most of the time, which is RGBM's worst case.
+    //
+    // scale == 1 encodes as alpha 255, which is what every map baked before
+    // this change already stores -- so those keep decoding exactly as they did
+    // (still linear-written, hence still dark; they need a re-bake).
+    float peak = 0.0f;
+    for (float v : lightmap.pixels)
+        peak = std::max(peak, v);
+
+    // Quantise 1/scale to the byte we can actually store, then encode against
+    // the value that byte decodes to, so encode and decode agree exactly.
+    // TRUNCATE rather than round: that can only make scale LARGER than peak, so
+    // the brightest texel never clips against the std::min below. Rounding to
+    // nearest would land just under peak half the time (peak 2.0 -> byte 128 ->
+    // scale 1.992) and flat-top the highlight it exists to preserve.
+    // A bake peaking above 255 still clips, which the min() keeps safe.
+    const u32   invScaleByte = (peak > 1.0f)
+        ? static_cast<u32>(irr::core::clamp(
+              static_cast<int>(255.0f / peak), 1, 255))
+        : 255u;
+    const float scale = 255.0f / static_cast<float>(invScaleByte);
+
     for (uint32_t y = 0; y < H; y++)
     {
         for (uint32_t x = 0; x < W; x++)
         {
             const uint32_t idx = y * W + x;
-            const float r = std::min(lightmap.pixels[idx * 3 + 0], 1.0f);
-            const float g = std::min(lightmap.pixels[idx * 3 + 1], 1.0f);
-            const float b = std::min(lightmap.pixels[idx * 3 + 2], 1.0f);
+            const float r = std::min(lightmap.pixels[idx * 3 + 0] / scale, 1.0f);
+            const float g = std::min(lightmap.pixels[idx * 3 + 1] / scale, 1.0f);
+            const float b = std::min(lightmap.pixels[idx * 3 + 2] / scale, 1.0f);
 
+            // Linear -> sRGB. The shader's pow(x, 2.2) is the inverse.
+            const float er = std::pow(r, 1.0f / 2.2f);
+            const float eg = std::pow(g, 1.0f / 2.2f);
+            const float eb = std::pow(b, 1.0f / 2.2f);
+
+            // Round, don't truncate (the old code truncated): same cost, about
+            // half the quantisation error, and it matters more now that the
+            // encoded value is sRGB and one byte covers a wider linear range.
             img->setPixel(x, y,
                 SColor(
-                    255,
-                    static_cast<u32>(r * 255.0f),
-                    static_cast<u32>(g * 255.0f),
-                    static_cast<u32>(b * 255.0f)));
+                    invScaleByte,
+                    static_cast<u32>(er * 255.0f + 0.5f),
+                    static_cast<u32>(eg * 255.0f + 0.5f),
+                    static_cast<u32>(eb * 255.0f + 0.5f)));
         }
     }
+
+    if (scale > 1.0f)
+        spdlog::info("LightmapBaker::uploadLightmap: '{}' peak {:.2f}, stored at 1/{:.2f}",
+                     name, peak, scale);
 
     ITexture* tex = driver->addTexture(name.c_str(), img);
     img->drop();
@@ -620,7 +936,20 @@ irr::video::ITexture* LightmapBaker::uploadLightmap(
     if (!tex)
         spdlog::error("LightmapBaker::uploadLightmap: driver->addTexture failed for '{}'", name);
     else
-        spdlog::info("LightmapBaker::uploadLightmap: uploaded '{}' ({}x{})", name, W, H);
+    {
+        // The texture quality setting caps Driver->MaxTextureSize, and a
+        // lightmap goes up through the ordinary addTexture path, so a high Res
+        // can come back smaller than it was baked at. Harmless - UV2 is
+        // normalised, so it just renders softer - but say so, or someone will
+        // raise Res and wonder why nothing sharpened.
+        const core::dimension2du got = tex->getSize();
+        if (got.Width != W || got.Height != H)
+            spdlog::warn("LightmapBaker::uploadLightmap: '{}' baked at {}x{} but uploaded as {}x{} "
+                         "- the texture quality setting is capping it (r_texquality full to lift)",
+                         name, W, H, got.Width, got.Height);
+        else
+            spdlog::info("LightmapBaker::uploadLightmap: uploaded '{}' ({}x{})", name, W, H);
+    }
 
     lightmap.texture = tex;
     return tex;
@@ -991,7 +1320,9 @@ void LightmapBaker::bake(
     // Each thread writes to a disjoint slice of lightmap.pixels (indices [begin*3, end*3))
     // and only reads occluders/lights — no locks needed. The BVH is built once
     // per bake by the caller, not once per lightmap.
-    const uint32_t threadCount = std::max(1u, std::thread::hardware_concurrency());
+    const uint32_t threadCount = g_bakePool
+        ? g_bakePool->size()
+        : std::max(1u, std::thread::hardware_concurrency());
     const uint32_t chunk       = (texelCount + threadCount - 1) / threadCount;
 
     auto bakeRange = [&](uint32_t begin, uint32_t end)
@@ -1067,22 +1398,36 @@ void LightmapBaker::bake(
         }
     };
 
-    std::vector<std::thread> threads;
-    threads.reserve(threadCount);
+    const uint32_t rangeCount = chunk > 0
+        ? std::min(threadCount, (texelCount + chunk - 1) / chunk)
+        : 0u;
 
-    for (uint32_t t = 0; t < threadCount; t++)
+    if (g_bakePool)
     {
-        const uint32_t begin = t * chunk;
-        const uint32_t end   = std::min(begin + chunk, texelCount);
-        if (begin >= texelCount) break;
-        threads.emplace_back(bakeRange, begin, end);
+        // Pool threads already exist for the whole bake: no std::thread is
+        // created here, which used to cost ~16 creations per target.
+        const std::function<void(size_t)> job = [&](size_t t)
+        {
+            const uint32_t begin = static_cast<uint32_t>(t) * chunk;
+            bakeRange(begin, std::min(begin + chunk, texelCount));
+        };
+        g_bakePool->parallelFor(rangeCount, job);
+    }
+    else
+    {
+        std::vector<std::thread> threads;
+        threads.reserve(rangeCount);
+        for (uint32_t t = 0; t < rangeCount; t++)
+        {
+            const uint32_t begin = t * chunk;
+            threads.emplace_back(bakeRange, begin, std::min(begin + chunk, texelCount));
+        }
+        for (auto& th : threads)
+            th.join();
     }
 
-    for (auto& th : threads)
-        th.join();
-
-    spdlog::info("LightmapBaker::bake: {} texels, {} threads, BVH {} nodes / {} tris",
-                 texelCount, threads.size(), occluders.bvh.nodes.size(), occluders.tris.size());
+    spdlog::debug("LightmapBaker::bake: {} texels, {} ranges, BVH {} nodes / {} tris",
+                  texelCount, rangeCount, occluders.bvh.nodes.size(), occluders.tris.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -1628,6 +1973,24 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     auto* world    = WorldManager::Get()->world();
     auto  entities = world->getEntities();
 
+    // A prop baked before animated meshes were excluded still holds that
+    // lightmap, and collectPropLightmapFiles() would keep writing it into every
+    // save. Nothing below will ever replace it (the prop is no longer a bake
+    // target), so drop it here, while the GL context and the main thread are
+    // both ours. loadPropLightmaps() ignores such a file anyway; this only
+    // stops it being saved again.
+    if (PropManager::Get() && RenderManager::Get())
+    {
+        if (IVideoDriver* propDriver = RenderManager::Get()->driver())
+            for (auto& prop : PropManager::Get()->props())
+                if (prop.lightmap && meshIsAnimated(prop.trimesh))
+                {
+                    spdlog::info("LightmapBaker::bakeSceneAsync: dropping stale lightmap on animated "
+                                 "prop {} ('{}')", prop.id, prop.mesh);
+                    releaseLightmap(prop.lightmap, prop.node, propDriver);
+                }
+    }
+
     // ------------------------------------------------------------------
     // Collect everything we need from the main thread before launching.
     // This avoids any concurrent access to Irrlicht scene objects — and the
@@ -1635,7 +1998,9 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     // ------------------------------------------------------------------
 
     // Occluders: ET_STATIC entities, castShadows props, brush chunks.
+    // Animated meshes are skipped throughout - see meshIsAnimated().
     Occluders occluders;
+    size_t animatedSkipped = 0;
     for (auto& ent : entities)
     {
         if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<TransformComponent>() || !ent.hasComponent<DescriptorComponent>())
@@ -1643,6 +2008,7 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         if (ent.getComponent<DescriptorComponent>().type != ET_STATIC) continue;
         auto& mc = ent.getComponent<MeshComponent>();
         if (!mc.trimesh || !mc.node) continue;
+        if (meshIsAnimated(mc.trimesh)) { ++animatedSkipped; continue; }
         appendOccluderMesh(occluders, mc.trimesh->getMesh(0), mc.node->getAbsoluteTransformation(), mc.node);
     }
 
@@ -1654,6 +2020,7 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         for (const auto& prop : PropManager::Get()->getAllProps())
         {
             if (!prop.castShadows || !prop.trimesh || !prop.node) continue;
+            if (meshIsAnimated(prop.trimesh)) { ++animatedSkipped; continue; }
             appendOccluderMesh(occluders, prop.trimesh->getMesh(0),
                                prop.node->getAbsoluteTransformation(), prop.node);
             ++propCasters;
@@ -1679,10 +2046,15 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         bl.type      = static_cast<int>(lc.type);
         bl.outerCone = lc.outerCone;
         if (lc.type == LT_SPOT || lc.type == LT_AREA) {
-            matrix4 rotMat;
-            rotMat.setRotationDegrees(tc.node->getAbsoluteTransformation().getRotationDegrees());
-            vector3df dir(0.0f, 0.0f, -1.0f);
-            rotMat.rotateVect(dir);
+            // Local +Z is forward, exactly as every real-time consumer derives it
+            // (CLightSceneNode::render, ClusteredLightManager, the shadow pass) and
+            // as the yellow _primitive_pointer debug stick is drawn. This used to
+            // take local -Z, so a baked spot or area light shone the opposite way
+            // from its own editor arrow and from the same light in LM_DYNAMIC.
+            // Static spot/area lights authored against the old sign need turning
+            // 180 degrees and re-baking.
+            vector3df dir(0.0f, 0.0f, 1.0f);
+            tc.node->getAbsoluteTransformation().rotateVect(dir);
             bl.direction = dir.normalize();
         }
         lights.push_back(bl);
@@ -1698,6 +2070,7 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         if (dc.type != ET_STATIC) continue;
         auto& mc = ent.getComponent<MeshComponent>();
         if (!mc.trimesh || !mc.node) continue;
+        if (meshIsAnimated(mc.trimesh)) continue;   // counted with the occluders above
         auto& tc = ent.getComponent<TransformComponent>();
         if (!tc.node) continue;
         toBake.push_back({ &mc, tc.node->getAbsoluteTransformation(),
@@ -1796,6 +2169,10 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
                  toBake.size(), propsToBake.size(), chunksToBake.size(),
                  occluders.tris.size(), propCasters, occluders.masks.size(), lights.size());
 
+    if (animatedSkipped > 0)
+        spdlog::info("LightmapBaker::bakeSceneAsync: skipped {} animated mesh(es) - neither baked "
+                     "nor used as occluders; they take dynamic light instead", animatedSkipped);
+
     if (chunksUnlit > 0)
         spdlog::info("LightmapBaker::bakeSceneAsync: skipped {} brush chunk(s) no static light reaches",
                      chunksUnlit);
@@ -1813,84 +2190,123 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
                  chunksToBake   = std::move(chunksToBake),
                  propsToBake    = std::move(propsToBake)]() mutable
     {
+        using Clock = std::chrono::steady_clock;
+        const auto tStart = Clock::now();
+        auto msSince = [](Clock::time_point t)
+        {
+            return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+        };
+
+        // One pool of workers for this whole bake: phase 1 runs its targets on
+        // it, and bake() splits each target's texels across it.
+        BakeThreadPool pool(std::max(1u, std::thread::hardware_concurrency()));
+        g_bakePool = &pool;
+
         // Phase 0: one BVH over every occluder, shared by all targets.
         occluders.bvh = buildBvh(occluders.tris);
+        const double msPhase0 = msSince(tStart);
 
-        // Phase 1: unwrap + rasterize all entities to discover total covered texels.
-        struct ReadyEntity { MeshComponent* mc; MeshLightmap* lm; std::string texName; };
-        std::vector<ReadyEntity> ready;
-        ready.reserve(toBake.size());
+        // Phase 1: unwrap + rasterize every target to discover total covered
+        // texels. The targets share nothing but the read-only source meshes
+        // (grabbed on the main thread), so they run on the pool. A failed
+        // unwrap leaves a null slot, compacted out below.
+        const auto tPhase1 = Clock::now();
+        std::atomic<long long> totalCovered{0};
+        std::atomic<long long> totalAtlasTexels{0};
 
-        int totalCovered = 0;
-        for (const auto& ed : toBake)
+        auto unwrapOne = [&](IAnimatedMesh* mesh, const matrix4& world,
+                             const std::string& texName) -> MeshLightmap*
         {
             auto* lm = new MeshLightmap();
-            if (!unwrapMesh(ed.mc->trimesh, ed.worldTransform, settings, *lm))
+            if (!unwrapMesh(mesh, world, settings, *lm))
             {
-                spdlog::warn("LightmapBaker: unwrapMesh failed for '{}', skipping", ed.texName);
+                spdlog::warn("LightmapBaker: unwrapMesh failed for '{}', skipping", texName);
                 delete lm;
-                continue;
+                return nullptr;
             }
             rasterizeTexels(*lm);
+            long long covered = 0;
             for (const auto& t : lm->texels)
-                if (t.covered) totalCovered++;
-            ready.push_back({ ed.mc, lm, ed.texName });
+                if (t.covered) ++covered;
+            totalCovered.fetch_add(covered, std::memory_order_relaxed);
+            totalAtlasTexels.fetch_add(static_cast<long long>(lm->texels.size()),
+                                       std::memory_order_relaxed);
+            return lm;
+        };
+
+        struct ReadyEntity { MeshComponent* mc; MeshLightmap* lm; std::string texName; };
+        std::vector<ReadyEntity> ready(toBake.size());
+        {
+            const std::function<void(size_t)> job = [&](size_t i)
+            {
+                const auto& ed = toBake[i];
+                ready[i] = { ed.mc, unwrapOne(ed.mc->trimesh, ed.worldTransform, ed.texName),
+                             ed.texName };
+            };
+            pool.parallelFor(ready.size(), job);
         }
+        ready.erase(std::remove_if(ready.begin(), ready.end(),
+                                   [](const ReadyEntity& r) { return r.lm == nullptr; }),
+                    ready.end());
 
         // Phase 1b: unwrap + rasterize brush chunks (identity transform —
         // chunk verts are world-space).
         struct ReadyChunk { irr::s64 key; irr::u32 revision; MeshLightmap* lm; std::string texName; };
-        std::vector<ReadyChunk> readyChunks;
-        readyChunks.reserve(chunksToBake.size());
+        std::vector<ReadyChunk> readyChunks(chunksToBake.size());
 
-        const matrix4 identity;
-        for (const auto& cd : chunksToBake)
         {
-            auto* lm = new MeshLightmap();
-            const bool ok = unwrapMesh(cd.mesh, identity, settings, *lm);
-            cd.mesh->drop();
-            if (!ok)
+            const matrix4 identity;
+            const std::function<void(size_t)> job = [&](size_t i)
             {
-                spdlog::warn("LightmapBaker: unwrapMesh failed for '{}', skipping", cd.texName);
-                delete lm;
-                continue;
-            }
-            rasterizeTexels(*lm);
-            for (const auto& t : lm->texels)
-                if (t.covered) totalCovered++;
-            readyChunks.push_back({ cd.key, cd.revision, lm, cd.texName });
+                const auto& cd = chunksToBake[i];
+                MeshLightmap* lm = unwrapOne(cd.mesh, identity, cd.texName);
+                cd.mesh->drop();
+                readyChunks[i] = { cd.key, cd.revision, lm, cd.texName };
+            };
+            pool.parallelFor(readyChunks.size(), job);
         }
+        readyChunks.erase(std::remove_if(readyChunks.begin(), readyChunks.end(),
+                                         [](const ReadyChunk& r) { return r.lm == nullptr; }),
+                          readyChunks.end());
 
         // Phase 1c: unwrap + rasterize props. A failed unwrap still queues an
         // (empty) upload so the grabbed mesh is dropped on the main thread.
         struct ReadyProp { uint32_t id; IAnimatedMesh* mesh; MeshLightmap* lm; std::string texName; };
-        std::vector<ReadyProp> readyProps;
-        readyProps.reserve(propsToBake.size());
+        std::vector<ReadyProp> readyProps(propsToBake.size());
 
-        for (const auto& pd : propsToBake)
         {
-            auto* lm = new MeshLightmap();
-            if (!unwrapMesh(pd.mesh, pd.worldTransform, settings, *lm))
+            const std::function<void(size_t)> job = [&](size_t i)
             {
-                spdlog::warn("LightmapBaker: unwrapMesh failed for '{}', skipping", pd.texName);
-                delete lm;
-                PendingUpload up;
-                up.isProp   = true;
-                up.propId   = pd.id;
-                up.propMesh = pd.mesh;
-                std::lock_guard<std::mutex> lk(g_uploadMutex);
-                g_pendingUploads.push_back(std::move(up));
-                continue;
-            }
-            rasterizeTexels(*lm);
-            for (const auto& t : lm->texels)
-                if (t.covered) totalCovered++;
-            readyProps.push_back({ pd.id, pd.mesh, lm, pd.texName });
+                const auto& pd = propsToBake[i];
+                MeshLightmap* lm = unwrapOne(pd.mesh, pd.worldTransform, pd.texName);
+                if (!lm)
+                {
+                    PendingUpload up;
+                    up.isProp   = true;
+                    up.propId   = pd.id;
+                    up.propMesh = pd.mesh;
+                    std::lock_guard<std::mutex> lk(g_uploadMutex);
+                    g_pendingUploads.push_back(std::move(up));
+                }
+                readyProps[i] = { pd.id, pd.mesh, lm, pd.texName };
+            };
+            pool.parallelFor(readyProps.size(), job);
         }
+        readyProps.erase(std::remove_if(readyProps.begin(), readyProps.end(),
+                                        [](const ReadyProp& r) { return r.lm == nullptr; }),
+                         readyProps.end());
+
+        const double msPhase1 = msSince(tPhase1);
+        spdlog::info("LightmapBaker: phase 0 (BVH) {:.0f} ms, phase 1 (unwrap + rasterize) "
+                     "{:.0f} ms on {} threads: {} targets, {} atlas texels, {} covered",
+                     msPhase0, msPhase1, pool.size(),
+                     ready.size() + readyChunks.size() + readyProps.size(),
+                     totalAtlasTexels.load(), totalCovered.load());
 
         // Now we know total work; reset per-texel counters before baking.
+        const auto tPhase2 = Clock::now();
         g_texelsDone.store(0, std::memory_order_relaxed);
-        g_texelsTotal.store(totalCovered, std::memory_order_relaxed);
+        g_texelsTotal.store(static_cast<int>(totalCovered.load()), std::memory_order_relaxed);
 
         // Phase 2: bake (increments g_texelsDone per covered texel) + dilate + queue.
         for (auto& r : ready)
@@ -1899,6 +2315,13 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
             bake(*r.lm, lights, occluders, settings);
             blurLightmap(*r.lm, settings.blurRadius);
             dilate(*r.lm, settings.dilationPasses);
+            // texels are dead here - bake, blur and dilate are the only
+            // readers, and uploadLightmap takes pixels alone. They are 32 B a
+            // texel against pixels' 12, and every baked target sits in the
+            // upload queue until the main thread drains it a few frames later,
+            // so holding them is what made a large Res run the machine out of
+            // memory.
+            { std::vector<MeshLightmap::Texel>().swap(r.lm->texels); }
 
             {
                 std::lock_guard<std::mutex> lk(g_uploadMutex);
@@ -1916,11 +2339,20 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
             bake(*r.lm, lights, occluders, settings);
             blurLightmap(*r.lm, settings.blurRadius);
             dilate(*r.lm, settings.dilationPasses);
+            // texels are dead here - bake, blur and dilate are the only
+            // readers, and uploadLightmap takes pixels alone. They are 32 B a
+            // texel against pixels' 12, and every baked target sits in the
+            // upload queue until the main thread drains it a few frames later,
+            // so holding them is what made a large Res run the machine out of
+            // memory.
+            { std::vector<MeshLightmap::Texel>().swap(r.lm->texels); }
 
-            // In range of a light but fully shadowed: every texel would store
-            // as 0 (uploadLightmap truncates x*255), so the result is the same
-            // as no lightmap. Send a null upload, which clears the chunk's old
-            // lightmap on the main thread.
+            // In range of a light but fully shadowed: a peak below 1/255 in
+            // LINEAR terms is invisible against any albedo, so the result is the
+            // same as no lightmap. Send a null upload, which clears the chunk's
+            // old lightmap on the main thread. (The threshold stays linear on
+            // purpose -- uploadLightmap now sRGB-encodes, which would lift such
+            // a texel to a nonzero byte, but it still decodes to nothing.)
             float peak = 0.0f;
             for (float v : r.lm->pixels)
                 peak = std::max(peak, v);
@@ -1950,6 +2382,13 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
             bake(*r.lm, lights, occluders, settings);
             blurLightmap(*r.lm, settings.blurRadius);
             dilate(*r.lm, settings.dilationPasses);
+            // texels are dead here - bake, blur and dilate are the only
+            // readers, and uploadLightmap takes pixels alone. They are 32 B a
+            // texel against pixels' 12, and every baked target sits in the
+            // upload queue until the main thread drains it a few frames later,
+            // so holding them is what made a large Res run the machine out of
+            // memory.
+            { std::vector<MeshLightmap::Texel>().swap(r.lm->texels); }
 
             {
                 std::lock_guard<std::mutex> lk(g_uploadMutex);
@@ -1963,7 +2402,17 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
             }
         }
 
+        const double msPhase2 = msSince(tPhase2);
+
+        // Cleared before `pool` goes out of scope (which joins its workers),
+        // so bake() can never see a dangling pointer.
+        g_bakePool = nullptr;
+
         g_baking = false;
-        spdlog::info("LightmapBaker::bakeSceneAsync: CPU bake complete");
+        spdlog::info("LightmapBaker::bakeSceneAsync: CPU bake complete in {:.2f} s "
+                     "(phase 0 {:.0f} ms, phase 1 {:.0f} ms, phase 2 {:.0f} ms); "
+                     "{} covered texels, {} shadow rays",
+                     msSince(tStart) / 1000.0, msPhase0, msPhase1, msPhase2,
+                     totalCovered.load(), totalCovered.load() * (long long)lights.size());
     }).detach();
 }

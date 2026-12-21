@@ -163,6 +163,26 @@ public:
     BrushTool&         getBrushTool()      { return m_brushTool; }
     ConstraintTool&    getConstraintTool() { return m_constraintTool; }
 
+	// ---- modal tool switching -------------------------------------------
+	// The editor's tools do not all act on the same kind of object, but the
+	// transform gizmo is shared: a prop left selected in Entity mode still
+	// draws its gizmo once a brush tool is up, so one drag moves the prop AND
+	// the brush.  Switching INTO a mode therefore drops every selection kind
+	// that mode cannot act on.
+	enum SelectionKind : unsigned
+	{
+		SEL_NONE     = 0u,
+		SEL_ENTITIES = 1u << 0,
+		SEL_PROPS    = 1u << 1,
+		SEL_BRUSHES  = 1u << 2,
+		SEL_ALL      = SEL_ENTITIES | SEL_PROPS | SEL_BRUSHES
+	};
+
+	// Clears every selection kind NOT named in keepKinds (a SelectionKind
+	// bitmask).  Kinds that are already empty cost nothing, so this is safe to
+	// call unconditionally on a mode switch, including one that changes nothing.
+	void keepOnlySelection(unsigned keepKinds);
+
 	void setSelectedEntity(unsigned int ent)
 	{
         m_selectedEntities.clear();

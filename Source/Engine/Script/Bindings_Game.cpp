@@ -358,6 +358,29 @@ static void AS_Interaction_Set(entityid e, bool v)
     catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Interaction_Set", ex.what(), e); }
 }
 
+static std::string AS_Interaction_GetPrompt(entityid e)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<InteractionComponent>()) throw ex_ent_invalid_comp;
+        return entity.getComponent<InteractionComponent>().prompt;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Interaction_GetPrompt", ex.what(), e); }
+    return std::string();
+}
+
+static void AS_Interaction_SetPrompt(entityid e, std::string v)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<InteractionComponent>()) throw ex_ent_invalid_comp;
+        entity.getComponent<InteractionComponent>().prompt = v;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Interaction_SetPrompt", ex.what(), e); }
+}
+
 // ---- LogicComponent ----
 
 static bool AS_Logic_GetActive(entityid e)
@@ -794,6 +817,18 @@ static void AS_Data_Clear(entityid e)
 
 static std::unordered_map<std::string, std::string>* AS_Vars_Of(entityid e, const char* fn)
 {
+    // A prop script's hooks are handed a prop handle, not an entity id; its
+    // blackboard lives on the StaticProp. See Types.h.
+    if (isPropHandle(e))
+    {
+        auto* pm = PropManager::Get();
+        StaticProp* prop = pm ? pm->getPropFromHandle(e) : nullptr;
+        if (prop) return &prop->vars;
+
+        spdlog::error("No such prop '{}' Function: {}", e, fn);
+        return nullptr;
+    }
+
     try {
         auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
         if (!entity.isValid()) throw ex_ent_invalid_name;
@@ -1231,6 +1266,10 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 	{
 		engine->RegisterGlobalFunction("bool interact(int entityId)",              asFUNCTION(AS_Interaction_Get), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void interact(int entityId, bool state)", asFUNCTION(AS_Interaction_Set), asCALL_CDECL);
+
+		// What the crosshair offers to do. Empty = the stock "Interact".
+		engine->RegisterGlobalFunction("string prompt(int entityId)",              asFUNCTION(AS_Interaction_GetPrompt), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void prompt(int entityId, string text)",   asFUNCTION(AS_Interaction_SetPrompt), asCALL_CDECL);
 	}
 
 	engine->SetDefaultNamespace("logic");

@@ -83,6 +83,7 @@
     <ClCompile Include="Source\Application.cpp" />
     <ClCompile Include="Source\Editor\EditorCamera.cpp" />
     <ClCompile Include="Source\Editor\EditorViewport.cpp" />
+    <ClCompile Include="Source\Editor\SpawnDragDrop.cpp" />
     <ClCompile Include="Source\Editor\EditorGameState.cpp" />
     <ClCompile Include="Source\Editor\EditorState.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface.cpp" />
@@ -116,6 +117,7 @@
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">stdcpp17</LanguageStandard>
     </ClCompile>
     <ClCompile Include="Source\Editor\BrushTool.cpp" />
+    <ClCompile Include="Source\Editor\PropIconCache.cpp" />
     <ClCompile Include="Source\Editor\SceneInteractionManager.cpp" />
     <ClCompile Include="Source\Editor\TexturePainter.cpp" />
     <ClCompile Include="Source\Editor\VegetationPainter.cpp" />
@@ -221,6 +223,7 @@
     <ClCompile Include="Source\Engine\Renderer\Particle\ParticleSystemLoader.cpp" />
     <ClCompile Include="Source\Engine\Renderer\BitmapFont.cpp" />
     <ClCompile Include="Source\Engine\Renderer\DecalManager.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\SignTextMesh.cpp" />
     <ClCompile Include="Source\Engine\Renderer\ClusteredLightManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\GLExt.cpp" />
     <ClCompile Include="Source\Engine\Renderer\DxgiPresenter.cpp" />
@@ -302,6 +305,7 @@
     <ClCompile Include="Source\Engine\World\Systems\ScriptSystem.cpp" />
     <ClCompile Include="Source\Engine\World\Systems\SoundSystem.cpp" />
     <ClCompile Include="Source\Engine\World\Systems\TransformSystem.cpp" />
+    <ClCompile Include="Source\Engine\World\Systems\SignSystem.cpp" />
     <ClCompile Include="Source\Engine\World\Systems\TweenSystem.cpp" />
     <ClCompile Include="Source\Engine\Animation\AnimSampler.cpp" />
     <ClCompile Include="Source\Engine\Animation\AnimMask.cpp" />
@@ -541,9 +545,11 @@
     <ClInclude Include="Source\Engine\Sound\SoundEngine.h" />
     <ClInclude Include="Source\Engine\World\Components\NavAgentComponent.h" />
     <ClInclude Include="Source\Engine\World\Components\SkyboxComponent.h" />
+    <ClInclude Include="Source\Engine\World\Components\SignComponent.h" />
     <ClInclude Include="Source\Engine\World\Components\TweenComponent.h" />
     <ClInclude Include="Source\Engine\World\Components\ParticleComponent.h" />
     <ClInclude Include="Source\Engine\World\Systems\NavigationSystem.h" />
+    <ClInclude Include="Source\Engine\World\Systems\SignSystem.h" />
     <ClInclude Include="Source\Engine\World\Systems\TweenSystem.h" />
     <ClInclude Include="Source\Engine\Animation\AnimPose.h" />
     <ClInclude Include="Source\Engine\Animation\AnimClip.h" />
@@ -616,9 +622,11 @@
     <ClInclude Include="Source\Application.h" />
     <ClInclude Include="Source\Editor\EditorCamera.h" />
     <ClInclude Include="Source\Editor\EditorViewport.h" />
+    <ClInclude Include="Source\Editor\SpawnDragDrop.h" />
     <ClInclude Include="Source\Editor\EditorGameState.h" />
     <ClInclude Include="Source\Editor\EditorState.h" />
     <ClInclude Include="Source\Editor\Interface\EditorInterface.h" />
+    <ClInclude Include="Source\Editor\PropIconCache.h" />
     <ClInclude Include="Source\Editor\SceneInteractionManager.h" />
     <ClInclude Include="Source\Engine\Debug\DebugState.h" />
     <ClInclude Include="Source\Engine\Debug\FrameProfiler.h" />
@@ -671,6 +679,7 @@
     <ClInclude Include="Source\Engine\Physics\PhysicsManager.h" />
     <ClInclude Include="Source\Engine\Renderer\BitmapFont.h" />
     <ClInclude Include="Source\Engine\Renderer\DecalManager.h" />
+    <ClInclude Include="Source\Engine\Renderer\SignTextMesh.h" />
     <ClInclude Include="Source\Engine\Renderer\ClusteredLightManager.h" />
     <ClInclude Include="Source\Engine\Renderer\GLExt.h" />
     <ClInclude Include="Source\Engine\Renderer\DxgiPresenter.h" />

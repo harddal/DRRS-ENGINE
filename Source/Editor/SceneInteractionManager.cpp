@@ -163,6 +163,27 @@ void SceneInteractionManager::init()
 	cancelLinkPick();
 }
 
+void SceneInteractionManager::keepOnlySelection(unsigned keepKinds)
+{
+	if (!(keepKinds & SEL_ENTITIES) && !m_selectedEntities.empty())
+	{
+		clearSelectedEntities();
+		g_currentEntity = _entity_null_value;
+		g_currentSelectedObjectType = m_currentSelectedObject =
+			static_cast<unsigned int>(SELECTED_OBJECT_TYPE::NONE);
+	}
+
+	if (!(keepKinds & SEL_PROPS))
+		m_selectedPropId = UINT32_MAX;
+
+	if (!(keepKinds & SEL_BRUSHES) && !m_selectedBrushIds.empty())
+	{
+		m_selectedBrushIds.clear();
+		// Face picks hang off the brush selection, so they go with it.
+		m_brushTool.clearSelectedFaces();
+	}
+}
+
 void SceneInteractionManager::completeLinkPick(entityid pickedId)
 {
 	auto field = m_linkPickField;
@@ -937,6 +958,14 @@ void SceneInteractionManager::cutProp()
 	StaticProp* prop = PropManager::Get()->getProp(m_selectedPropId);
 	if (!prop) return;
 	m_propClipboard      = *prop;
+	// Runtime pointers belong to the source prop, not the clipboard: cutProp
+	// frees them right after, and a paste must build its own anyway.
+	m_propClipboard.lightmap     = nullptr;
+	m_propClipboard.splatMap     = nullptr;
+	m_propClipboard.node         = nullptr;
+	m_propClipboard.trimesh      = nullptr;
+	m_propClipboard.physicsActor = nullptr;
+	m_propClipboard.inBatch      = false;
 	m_propClipboardValid = true;
 	m_lastClipboardKind  = ClipboardKind::PROP;
 	PropManager::Get()->removeProp(m_selectedPropId);
@@ -949,6 +978,14 @@ void SceneInteractionManager::copyProp()
 	StaticProp* prop = PropManager::Get()->getProp(m_selectedPropId);
 	if (!prop) return;
 	m_propClipboard      = *prop;
+	// Runtime pointers belong to the source prop, not the clipboard: cutProp
+	// frees them right after, and a paste must build its own anyway.
+	m_propClipboard.lightmap     = nullptr;
+	m_propClipboard.splatMap     = nullptr;
+	m_propClipboard.node         = nullptr;
+	m_propClipboard.trimesh      = nullptr;
+	m_propClipboard.physicsActor = nullptr;
+	m_propClipboard.inBatch      = false;
 	m_propClipboardValid = true;
 	m_lastClipboardKind  = ClipboardKind::PROP;
 }

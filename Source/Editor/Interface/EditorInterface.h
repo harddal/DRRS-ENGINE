@@ -1,9 +1,11 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include "Editor/SceneInteractionManager.h"
 
 enum class ENTITY_COMPONENT;
+struct ScriptInstance;
 
 struct EditorWindowData
 {
@@ -123,6 +125,11 @@ namespace EditorInterface
     void show_window_texture_browser(const std::string& requestId);
 
 	bool draw_component_properties(ENTITY_COMPONENT component, anax::Entity &entity);
+
+	// The attached-script list UI, shared by an entity's ScriptComponent and a
+	// static prop's own list. ownerId is the id the hooks are dispatched with:
+	// an entity id, or propHandleFromId(prop.id) for a prop.
+	void draw_script_list(std::vector<ScriptInstance>& scripts, int ownerId);
 	void add_component(ENTITY_COMPONENT component, anax::Entity &entity);
 	bool has_component(ENTITY_COMPONENT component, anax::Entity &entity);
 };

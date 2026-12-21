@@ -34,7 +34,19 @@ void EditorInterface::draw_window_scene_stats()
 
 void EditorInterface::draw_window_console()
 {
-	if (!m_windowData.draw_window_console) { return; }
+	// The editor drives the engine's one GameConsole rather than a window of
+	// its own, so every registered command, every cvar and the log mirror
+	// behave exactly as they do in game mode. The menu item and the CTRL+TAB /
+	// tilde shortcuts only move the open flag.
+	//
+	// draw() is called every frame, not just while the flag is set: it owns the
+	// slide-down animation and returns immediately once fully retracted, so
+	// closing the console still animates out. ImGui's own delta is REAL frame
+	// time -- Engine::getDeltaTime() is the fixed logic step, which is not what
+	// the animation wants.
+	GameConsole& console = Engine::Get()->gameConsole();
+	console.setOpen(m_windowData.draw_window_console);
+	console.draw(ImGui::GetIO().DeltaTime * 1000.0f);
 }
 
 void EditorInterface::draw_window_log()

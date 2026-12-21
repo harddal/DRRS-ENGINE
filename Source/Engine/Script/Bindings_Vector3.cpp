@@ -62,9 +62,13 @@ static vector3df AddTwoVectors3(const vector3df& v, const vector3df& v2)
 	return v + v2;
 }
 
-static vector3df MinusTwoVectors3(const vector3df& v, const vector3df& v2)
+// lhs FIRST: registered asCALL_CDECL_OBJFIRST, so the object (the left-hand
+// side of the expression) arrives as the first argument. Registered OBJLAST --
+// as it was until 2026-12-18 -- the object arrives LAST and this returns
+// rhs - lhs, which silently mirrored every 'a - b' a script ever wrote.
+static vector3df MinusTwoVectors3(const vector3df& lhs, const vector3df& rhs)
 {
-	return v - v2;
+	return lhs - rhs;
 }
 
 static vector3df MulVectorScalar3(const vector3df& v, float f)
@@ -99,10 +103,10 @@ void ScriptBindings::RegisterVector3d(asIScriptEngine* engine)
     engine->RegisterObjectMethod("vector3d", "vector3d &opMulAssign(float)", asFUNCTION(MulAssignWithFloat3), asCALL_CDECL_OBJLAST);
     engine->RegisterObjectMethod("vector3d", "vector3d &opDivAssign(float)", asFUNCTION(DivAssignWithFloat3), asCALL_CDECL_OBJLAST);
 
-    engine->RegisterObjectMethod("vector3d", "vector3d opAdd(const vector3d &in)", asFUNCTION(AddTwoVectors3), asCALL_CDECL_OBJLAST);
-    engine->RegisterObjectMethod("vector3d", "vector3d opSub(const vector3d &in)", asFUNCTION(MinusTwoVectors3), asCALL_CDECL_OBJLAST);
+    engine->RegisterObjectMethod("vector3d", "vector3d opAdd(const vector3d &in)", asFUNCTION(AddTwoVectors3), asCALL_CDECL_OBJFIRST);
+    engine->RegisterObjectMethod("vector3d", "vector3d opSub(const vector3d &in)", asFUNCTION(MinusTwoVectors3), asCALL_CDECL_OBJFIRST);
     engine->RegisterObjectMethod("vector3d", "vector3d opMul(float)", asFUNCTION(MulVectorScalar3), asCALL_CDECL_OBJFIRST);
-    engine->RegisterObjectMethod("vector3d", "vector3d opMul_r(float)", asFUNCTION(MulVectorScalar3), asCALL_CDECL_OBJLAST);
+    engine->RegisterObjectMethod("vector3d", "vector3d opMul_r(float)", asFUNCTION(MulVectorScalar3), asCALL_CDECL_OBJFIRST);
     engine->RegisterObjectMethod("vector3d", "vector3d opDiv(float)", asFUNCTION(DivVectorScalar3), asCALL_CDECL_OBJFIRST);
     engine->RegisterObjectMethod("vector3d", "bool opEquals(const vector3d &in) const", asFUNCTION(VectorsEqual3), asCALL_CDECL_OBJFIRST);
 

@@ -33,13 +33,31 @@ enum CONSTRAINT_TYPE
 	CT_MOTOR,       // axis with a twist velocity drive
 	CT_NOCOLLIDE,   // D6, all axes free: a joint's only effect is no collision
 	CT_KEEPUPRIGHT, // D6 to the world, swing drive back to vertical
+	CT_DECOWIRE,    // NO joint at all: a hanging wire or rope that is only a picture
 	CT_COUNT
 };
+
+// The look a rope or wire is drawn with: which texture the tube gets.
+// THE ORDER IS A FILE FORMAT (ConstraintDesc::style stores the raw int).
+// Append only, keep RS_COUNT last. See RopeVisual.cpp for the texture table.
+enum ROPE_STYLE
+{
+	RS_ROPE,   // hemp rope (content/texture/rope/rope.png)
+	RS_WIRE,   // bare / insulated power wire, thin and dark
+	RS_CABLE,  // braided steel cable, lighter and shinier
+	RS_COUNT
+};
+
+const char* ropeStyleName(int style);
 
 const char* constraintTypeName(int type);
 
 // Which types are drawn as a rope or rod between their two anchors.
 bool constraintIsLengthType(int type);
+
+// A decorative type: no PhysX joint is ever built, both ends may be the world,
+// and it neither holds anything up nor breaks. Just a rope-shaped picture.
+bool constraintIsDecorative(int type);
 
 struct ConstraintDesc
 {
@@ -92,6 +110,9 @@ struct ConstraintDesc
 	// Visual thickness of a rope or rod, in units. 0 = not drawn.
 	float width = 0.0f;
 
+	// ROPE_STYLE: which texture the drawn tube gets. Purely cosmetic.
+	int style = RS_ROPE;
+
 	// --- Limits (added 2026-10-15) ---------------------------------------------
 	// All default to "off", which is the FREE behaviour these types always had.
 	//   Axis / Motor  twist about the frame's X, limitLo..limitHi in DEGREES,
@@ -135,6 +156,7 @@ struct ConstraintDesc
 		try { archive(CEREAL_NVP(servo));          } catch (cereal::Exception&) {}
 		try { archive(CEREAL_NVP(servoTarget));    } catch (cereal::Exception&) {}
 		try { archive(CEREAL_NVP(servoStiffness)); } catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(style));          } catch (cereal::Exception&) {}
 	}
 };
 

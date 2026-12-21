@@ -148,6 +148,10 @@ void VegetationPainter::paintAt(vector3df center)
         prop.defaultShader = m_shader;
         prop.isVegetation  = true;
         prop.cullDistance  = m_cullDistance;
+        // Painted vegetation is never baked: each baked prop costs its own
+        // lightmap texture, and play-mode merges these into a VegetationBatch
+        // that would discard per-prop lightmap UVs anyway.
+        prop.receivesLightmap = false;
         PropManager::Get()->addProp(prop);
     }
 }

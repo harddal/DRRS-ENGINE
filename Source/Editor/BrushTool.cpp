@@ -105,6 +105,11 @@ void BrushTool::setMode(BrushToolMode mode)
     commitPaintStroke();    // a mode change must not lose the stroke's undo entry
     commitSculptStroke();
     m_mode = mode;
+    // Entering a modal brush tool: an entity or prop still selected from before
+    // would keep its gizmo on screen next to the brush one, and a single drag
+    // would move both.  Brushes stay — they are what these modes edit.
+    if (m_mode != BrushToolMode::OFF && m_owner)
+        m_owner->keepOnlySelection(SceneInteractionManager::SEL_BRUSHES);
     // Never leave heavy rebuilds deferred across a mode change
     if (BrushManager::Get())
         BrushManager::Get()->setDeferHeavyRebuilds(false);

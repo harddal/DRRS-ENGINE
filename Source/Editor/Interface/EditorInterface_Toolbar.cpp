@@ -18,6 +18,21 @@
 #include <cmath>
 #include <algorithm>
 
+// Lightmap bake presets offered by the toolbar's three combo boxes. Free entry
+// was replaced by these because every one of the three has a handful of useful
+// values and a wide range of values that only waste memory or look wrong. A map
+// that stores something off-list keeps it until the field is picked from.
+// 4096 used to be refused because the OLD packer gave EVERY target a
+// cap-sized atlas, so a 4096 cap meant ~16.7 M texels x 63 targets x 44 bytes
+// = tens of GB and a bad_alloc. Now the cap only binds on a target whose
+// density-driven size exceeds it, so it is a ceiling for the few largest
+// surfaces rather than a size everything is inflated to.
+static const float s_bakeResPresets[]     = { 512.0f, 1024.0f, 2048.0f, 4096.0f };
+static const float s_bakeDensityPresets[] = { 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f };
+// Bias is in metres. 0.050 is the long-standing default and sits comfortably
+// under one texel at every density above 2.
+static const float s_bakeBiasPresets[]    = { 0.010f, 0.025f, 0.050f, 0.100f, 0.250f };
+
 void EditorInterface::draw_toolbar()
 {
 	if (!m_windowData.draw_toolbar) return;
@@ -72,8 +87,9 @@ void EditorInterface::draw_toolbar()
 	else
 		snprintf(snap_val_str, sizeof(snap_val_str), "%.4g", g_sceneInteractor.getSnapUnit());
 	float snap_text_w = ImGui::CalcTextSize(snap_val_str).x;
-	const float lm_res_w   = 70.0f;
-	const float lm_bias_w  = 100.0f;
+	const float lm_res_w   = 86.0f;   // combo: value + arrow
+	const float lm_den_w   = 76.0f;
+	const float lm_bias_w  = 92.0f;
 	const float lm_prog_w  = 100.0f;
 	auto textW = [](const char* text) { return ImGui::CalcTextSize(text).x; };
 
@@ -93,7 +109,7 @@ void EditorInterface::draw_toolbar()
 		gap + sep_w + gap +
 		btnW("Entity") + sp + btnW("Brush") + sp + btnW("Constraint") +
 		gap + sep_w + gap +
-		textW("Res:") + sp + lm_res_w + gap + textW("Bias:") + sp + lm_bias_w + sp + btnW("Bake Shadows") + sp + btnW("Clear") +
+		textW("Res:") + sp + lm_res_w + gap + textW("Density:") + sp + lm_den_w + gap + textW("Bias:") + sp + lm_bias_w + sp + btnW("Bake Shadows") + sp + btnW("Clear") +
 		gap + sep_w + gap +
 		textW("NavMesh:") + sp + textW("Not baked") + sp + btnW("Bake NavMesh") +
 		gap + sep_w + gap +
@@ -247,31 +263,126 @@ void EditorInterface::draw_toolbar()
 	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
 
 	// -- Lightmaps --
-	static LightmapBaker::BakeSettings s_bakeSettings;
-	static int s_bakeResolution = static_cast<int>(s_bakeSettings.resolution);
-	s_bakeSettings.blurRadius = 4;
+	// Density, not Res, is what sets baked quality: the packer sizes each
+	// atlas from it, and Res only caps the result. See LightmapBaker.h.
+	//
+	// Both live on the SCENE, not in a static here: the baked UVs ship inside
+	// the map's pak, so re-baking at a density the map was not tuned at
+	// silently rewrites its lighting. Read from the descriptor every frame
+	// (const ref, no copy) and write back only on an edit.
+	LightmapBaker::BakeSettings bakeSettings;
+	{
+		const SceneDescriptor& sd = WorldManager::Get()->currentSceneDescriptor();
+		bakeSettings.texelDensity = sd.lightmapDensity;
+		bakeSettings.resolution   = sd.lightmapResolution;
+		bakeSettings.shadowBias   = sd.lightmapShadowBias;
+	}
+	auto storeBakeSettings = [](const LightmapBaker::BakeSettings& b)
+	{
+		SceneDescriptor desc    = WorldManager::Get()->getCurrentSceneDescriptor();
+		desc.lightmapDensity    = b.texelDensity;
+		desc.lightmapResolution = b.resolution;
+		desc.lightmapShadowBias = b.shadowBias;
+		WorldManager::Get()->setCurrentSceneDescriptor(desc);
+	};
+	// Blur is measured in TEXELS, so what it smooths in world units follows the
+	// density. The old radius of 4 was set when a texel was under a millimetre
+	// across (the packer filled a 2048 atlas whatever the mesh's size); at 8
+	// texels/m the same number would smear every shadow edge over half a metre.
+	// 1 is a 3-tap smooth over roughly one texel of stair-stepping.
+	bakeSettings.blurRadius = (bakeSettings.texelDensity > 0.0f) ? 1u : 4u;
 
+	// The three bake fields are preset pickers rather than free entry: every
+	// one of them has a handful of values worth using and a wide range of
+	// values that waste memory or look wrong, and they are read far more often
+	// than they are changed. A value loaded from an older map that matches no
+	// preset is still shown as it is - the preview is formatted from the live
+	// value, not from the list - so nothing is silently rounded; picking an
+	// entry is what changes it.
+	auto presetCombo = [&](const char* id, const char* preview, const char* fmt,
+	                       const float* values, int count, float current,
+	                       float& out) -> bool
+	{
+		bool changed = false;
+		if (ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLargest))
+		{
+			for (int i = 0; i < count; ++i)
+			{
+				char label[32];
+				snprintf(label, sizeof(label), fmt, values[i]);
+				const bool selected = std::fabs(current - values[i]) < 1e-4f;
+				if (ImGui::Selectable(label, selected))
+				{
+					out     = values[i];
+					changed = true;
+				}
+				if (selected)
+					ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+		return changed;
+	};
+
+	char preview[32];
+
+	// -- Res: the atlas-size cap --
 	ImGui::SameLine(0.0f, gap);
 	ImGui::TextUnformatted("Res:");
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(lm_res_w);
-	ImGui::PushID("BakeResolution");
-	if (ImGui::InputInt("##res", &s_bakeResolution, 0, 0))
+	snprintf(preview, sizeof(preview), "%u", bakeSettings.resolution);
 	{
-		s_bakeResolution = irr::core::clamp(s_bakeResolution, 64, 2048);
-		s_bakeSettings.resolution = static_cast<uint32_t>(s_bakeResolution);
+		float picked = static_cast<float>(bakeSettings.resolution);
+		if (presetCombo("##res", preview, "%g", s_bakeResPresets,
+		                (int)(sizeof(s_bakeResPresets) / sizeof(float)),
+		                picked, picked))
+		{
+			bakeSettings.resolution = static_cast<uint32_t>(picked);
+			storeBakeSettings(bakeSettings);
+		}
 	}
-	ImGui::SetItemTooltip("Lightmap texture size per mesh (64-2048).\nHigher = sharper baked shadows but longer bakes and more memory.");
-	ImGui::PopID();
+	ImGui::SetItemTooltip("Upper limit on lightmap texture size per mesh.\n"
+	                      "A CAP, not a target: Density decides the real size. A mesh\n"
+	                      "too large for the cap is packed at a lower density to fit,\n"
+	                      "which is what keeps big brushes cheap while small props\n"
+	                      "still get the full Density.\n"
+	                      "Saved with the map.");
 
+	// -- Density: texels per metre, the real quality control --
+	ImGui::SameLine(0.0f, gap);
+	ImGui::TextUnformatted("Density:");
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(lm_den_w);
+	snprintf(preview, sizeof(preview), "%g", bakeSettings.texelDensity);
+	if (presetCombo("##density", preview, "%g", s_bakeDensityPresets,
+	                (int)(sizeof(s_bakeDensityPresets) / sizeof(float)),
+	                bakeSettings.texelDensity, bakeSettings.texelDensity))
+		storeBakeSettings(bakeSettings);
+	ImGui::SetItemTooltip("Lightmap texels per metre - this is the quality control.\n"
+	                      "One texel covers 1/Density metres: 8 = 12.5 cm, 32 = 3 cm.\n"
+	                      "Lightmap memory rises with its SQUARE: 16 costs 4x what 8 does.\n"
+	                      "8 suits room-scale geometry; raise it for sharp shadow\n"
+	                      "edges on small props, and raise Res with it or the cap\n"
+	                      "will coarsen your largest surfaces instead.\n"
+	                      "Saved with the map, so a re-bake reuses it.");
+
+	// -- Bias: shadow-ray offset along the normal --
 	ImGui::SameLine(0.0f, gap);
 	ImGui::TextUnformatted("Bias:");
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(lm_bias_w);
-	ImGui::PushID("BakeShadowBias");
-	ImGui::InputFloat("##bias", &s_bakeSettings.shadowBias, 0.0f, 0.0f, "%.3f");
-	ImGui::SetItemTooltip("Offset applied to bake shadow rays.\nRaise if surfaces show speckled self-shadowing (acne);\nlower if shadows visibly detach from objects.");
-	ImGui::PopID();
+	snprintf(preview, sizeof(preview), "%.3f", bakeSettings.shadowBias);
+	if (presetCombo("##bias", preview, "%.3f", s_bakeBiasPresets,
+	                (int)(sizeof(s_bakeBiasPresets) / sizeof(float)),
+	                bakeSettings.shadowBias, bakeSettings.shadowBias))
+		storeBakeSettings(bakeSettings);
+	ImGui::SetItemTooltip("How far a shadow ray starts off the surface, in metres.\n"
+	                      "Raise if surfaces show speckled self-shadowing (acne);\n"
+	                      "lower if shadows visibly detach from what casts them.\n"
+	                      "Keep it well under one texel: at Density 8 a texel is\n"
+	                      "12.5 cm, so 0.050 is the safe middle.\n"
+	                      "Saved with the map, like Res and Density.");
 
 	// Flush any completed CPU bakes to the GPU every frame
 	if (LightmapBaker::isBaking() || LightmapBaker::hasPendingUploads())
@@ -298,7 +409,7 @@ void EditorInterface::draw_toolbar()
 		if (ImGui::Button("Bake Shadows"))
 		{
 			spdlog::info("EditorInterface: starting lightmap bake...");
-			LightmapBaker::bakeSceneAsync(s_bakeSettings);
+			LightmapBaker::bakeSceneAsync(bakeSettings);
 		}
 		ImGui::SetItemTooltip("Bake static lighting into lightmap textures.\nUses STATIC entities and STATIC lights only; replaces any previous bake.\nBrush chunks no static light reaches get no lightmap.");
 

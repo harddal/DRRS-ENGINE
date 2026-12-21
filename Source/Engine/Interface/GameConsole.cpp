@@ -2,6 +2,7 @@
 #include "Engine/Debug/FrameProfiler.h"
 
 #include <algorithm>
+#include <set>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -15,11 +16,22 @@
 #include "Engine/Physics/Buoyancy.h"
 #include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Renderer/RenderManager.h"
+#include "Engine/Renderer/Lightmapper/LightmapBaker.h"
+#include "Engine/Resource/MaterialLibrary.h"
 #include "Engine/Resource/FilePaths.h"
 #include "Engine/Script/ScriptManager.h"
 #include "Engine/Sound/ReverbPresets.h"
 #include "Engine/Sound/SoundManager.h"
 #include "Editor/ImGuiLogSink.h"
+#include "Editor/PropIconCache.h"
+
+// Defined in Source/Editor/Interface/EditorInterface_Assets.cpp (declared there in
+// EditorInterface_Internal.h, which is editor-private -- hence the forward
+// declaration rather than an include).
+std::string thumbnailBenchmark(const std::string& folder, int limit);
+std::string thumbnailCacheCommand(const std::string& arg);
+
+#include <boost/filesystem.hpp>
 
 #include "Game/AI/AICoordinator.h"
 #include "Game/Components.h"
@@ -2852,6 +2864,287 @@ void GameConsole::registerBuiltins()
 		out("OnAnimate  whole graph  : %7.3f ms  (what drawAll() pays once per frame)", tGraph);
 	});
 
+	registerCommand("mat_reload", "<name.mat> re-read a material from disk and swap it into every face drawing it; textures it replaces are freed a few frames later",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty())
+		{
+			printLine(kColError, "mat_reload: expected a material name, e.g. content/texture/terrain/PBR/gold_coins.mat");
+			return;
+		}
+		MaterialLibrary::Get().reload(args[0]);
+		print(std::string("mat_reload: ") + args[0]);
+	});
+
+	registerCommand("prop_icons", "[bake|rebake|status] [path filter] spawn-menu mesh icons in content/mesh_icon/",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const std::string mode = args.empty() ? std::string("status") : args[0];
+
+		// Walk content/mesh/ the same way the spawn menu's list does, so the
+		// command and the panel always agree on what "every mesh" means.
+		std::vector<std::string> meshes;
+		{
+			const std::vector<std::string> exts = { "obj", "fbx", "glb", "gltf", "b3d" };
+			try
+			{
+				boost::filesystem::recursive_directory_iterator it("content/mesh/"), end;
+				for (; it != end; ++it)
+				{
+					if (!boost::filesystem::is_regular_file(it->path())) continue;
+					std::string path = it->path().generic_string();
+					const size_t dot = path.find_last_of('.');
+					if (dot == std::string::npos) continue;
+					std::string ext = path.substr(dot + 1);
+					for (auto& c : ext) c = (char)tolower((unsigned char)c);
+					if (std::find(exts.begin(), exts.end(), ext) == exts.end()) continue;
+					// Optional second argument narrows the set by substring, so a
+					// single folder can be baked or re-baked on its own.
+					if (args.size() > 1 && path.find(args[1]) == std::string::npos) continue;
+					meshes.push_back(path);
+				}
+			}
+			catch (...) {}
+		}
+
+		char line[512];
+		if (mode == "bake")
+		{
+			PropIconCache::enqueueMissing(meshes);
+			snprintf(line, sizeof(line), "prop_icons: %i queued of %i mesh(es)",
+			         PropIconCache::pending(), (int)meshes.size());
+			print(line);
+			spdlog::info("{}", line);
+			return;
+		}
+		if (mode == "rebake")
+		{
+			PropIconCache::rebakeAll(meshes);
+			snprintf(line, sizeof(line), "prop_icons: re-baking %i mesh(es)", (int)meshes.size());
+			print(line);
+			spdlog::info("{}", line);
+			return;
+		}
+
+		// The no-icon verdicts live in one index file (see PropIconCache).
+		std::set<std::string> noIcon;
+		{
+			std::ifstream in("content/mesh_icon/_noicon.txt");
+			std::string l;
+			while (std::getline(in, l))
+			{
+				if (!l.empty() && l.back() == '\r') l.pop_back();
+				if (!l.empty() && l[0] != '#') noIcon.insert(l);
+			}
+		}
+
+		int have = 0, none = 0;
+		for (const std::string& m : meshes)
+		{
+			// Same mapping as PropIconCache::iconPathFor: the mesh extension stays.
+			std::string icon = m;
+			const std::string prefix = "content/mesh/";
+			if (icon.compare(0, prefix.size(), prefix) == 0) icon = icon.substr(prefix.size());
+			if (boost::filesystem::exists("content/mesh_icon/" + icon + ".png")) ++have;
+			else if (noIcon.count(m))                                           ++none;
+		}
+		snprintf(line, sizeof(line),
+		         "prop_icons: %i baked, %i un-iconable, %i missing of %i mesh(es); %i in the queue",
+		         have, none, (int)meshes.size() - have - none, (int)meshes.size(),
+		         PropIconCache::pending());
+		print(line);
+		spdlog::info("{}", line);
+		if (!PropIconCache::currentJob().empty())
+			print(std::string("prop_icons: baking ") + PropIconCache::currentJob());
+	});
+
+	registerCommand("thumbbench", "<texture folder> [count=24] cold-load that many texture browser icons and time them",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty())
+		{
+			print("usage: thumbbench <folder under content/texture> [count]");
+			print("  e.g. thumbbench terrain/PBR 24");
+			print("  Frees every icon the texture browser loaded first, so the run starts cold.");
+			return;
+		}
+
+		int count = 24;   // one screenful -- the whole folder can be gigabytes
+		if (args.size() > 1)
+			count = atoi(args[1].c_str());
+
+		print(thumbnailBenchmark(args[0], count));
+	});
+
+	registerCommand("thumbcache", "[clear|off|on|cap <n>] texture browser icon cache: size on disk, or clear it",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		// "cap" takes a value, so rejoin the arguments rather than passing args[0].
+		std::string arg;
+		for (size_t i = 0; i < args.size(); ++i)
+			arg += (i ? " " : "") + args[i];
+		print(thumbnailCacheCommand(arg));
+	});
+
+	registerCommand("lm_bake", "[density] [cap] [blur] bake lightmaps; no args re-bakes at the map's own settings",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		// The editor toolbar's button is the other way in. This exists so a
+		// bake is scriptable and repeatable (-diagexec) - the timing table and
+		// the CPU/GPU parity harness in To Do Lists/gpu_lightmap_bake_plan.md
+		// both need the same bake run twice with one setting changed.
+		if (LightmapBaker::isBaking() || LightmapBaker::hasPendingUploads())
+		{
+			print("lm_bake: a bake is already running");
+			return;
+		}
+
+		// Defaults come from the map, which is where the toolbar stores them:
+		// baked UVs ship inside the pak, so a bare `lm_bake` must reproduce
+		// the bake that map was tuned for, not some global default.
+		const SceneDescriptor& sd = WorldManager::Get()->currentSceneDescriptor();
+
+		LightmapBaker::BakeSettings s;
+		s.shadowBias   = sd.lightmapShadowBias;
+		s.texelDensity = args.size() > 0 ? (float)atof(args[0].c_str()) : sd.lightmapDensity;
+		s.resolution   = args.size() > 1 ? (uint32_t)atoi(args[1].c_str()) : sd.lightmapResolution;
+		s.texelDensity = irr::core::clamp(s.texelDensity, 0.0f, 256.0f);
+		s.resolution   = (uint32_t)irr::core::clamp((int)s.resolution, 64, 4096);
+		// Blur is in texels, so it only means something next to the density -
+		// see the toolbar for why it is 1 and not 4.
+		s.blurRadius   = args.size() > 2
+		               ? (uint32_t)irr::core::clamp(atoi(args[2].c_str()), 0, 8)
+		               : (s.texelDensity > 0.0f ? 1u : 4u);
+
+		char line[192];
+		snprintf(line, sizeof(line), "lm_bake: density %.2f texels/m, res cap %u, blur %u%s",
+		         s.texelDensity, s.resolution, s.blurRadius,
+		         s.texelDensity <= 0.0f ? " (density 0 = legacy fill-the-atlas)" : "");
+		print(line);
+		spdlog::info("{}", line);
+
+		// Remember what this map was baked at, same as the toolbar does.
+		if (args.size() > 0)
+		{
+			SceneDescriptor desc    = WorldManager::Get()->getCurrentSceneDescriptor();
+			desc.lightmapDensity    = s.texelDensity;
+			desc.lightmapResolution = s.resolution;
+			WorldManager::Get()->setCurrentSceneDescriptor(desc);
+		}
+
+		LightmapBaker::bakeSceneAsync(s);
+	});
+
+	registerCommand("vram", "[list] texture memory: totals, or every texture largest first",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const RenderManager::VramStats& v = RenderManager::Get()->vramStats();
+		const double texMB = (double)v.textureBytes / (1024.0 * 1024.0);
+		const double rtMB  = (double)v.targetBytes  / (1024.0 * 1024.0);
+
+		char line[256];
+		snprintf(line, sizeof(line), "vram: textures %u = %.1f MB | render targets %u = %.1f MB | total %.1f MB",
+		         v.textureCount, texMB, v.targetCount, rtMB, texMB + rtMB);
+		print(line);
+		spdlog::info("{}", line);
+
+		if (v.gpuFreeKB >= 0)
+		{
+			if (v.gpuTotalKB > 0)
+				snprintf(line, sizeof(line), "vram: adapter %i MB free of %i MB",
+				         v.gpuFreeKB / 1024, v.gpuTotalKB / 1024);
+			else
+				snprintf(line, sizeof(line), "vram: adapter %i MB free (total not reported)",
+				         v.gpuFreeKB / 1024);
+			print(line);
+			spdlog::info("{}", line);
+		}
+		else
+		{
+			print("vram: adapter figures unavailable (no NVX/ATI memory extension)");
+		}
+
+		if (args.empty() || args[0] != "list")
+			return;
+
+		// Biggest first -- the point of the list is to find the one asset that
+		// is costing more than the rest put together.
+		irr::video::IVideoDriver* driver = RenderManager::Get()->driver();
+		struct Entry { irr::u64 bytes; irr::core::stringc name; irr::u32 w, h; bool rt, mips; };
+		std::vector<Entry> entries;
+		for (irr::u32 i = 0; i < driver->getTextureCount(); ++i)
+		{
+			irr::video::ITexture* t = driver->getTextureByIndex(i);
+			if (!t)
+				continue;
+			const irr::core::dimension2d<irr::u32>& d = t->getSize();
+			const irr::u32 bpp =
+				irr::video::IImage::getBitsPerPixelFromFormat(t->getColorFormat()) / 8;
+			irr::u64 bytes = (irr::u64)d.Width * d.Height * bpp;
+			if (t->hasMipMaps())
+				bytes += bytes / 3;
+			entries.push_back({ bytes, t->getName().getPath(), d.Width, d.Height,
+			                    t->isRenderTarget(), t->hasMipMaps() });
+		}
+		std::sort(entries.begin(), entries.end(),
+			[](const Entry& a, const Entry& b) { return a.bytes > b.bytes; });
+
+		for (const Entry& e : entries)
+		{
+			snprintf(line, sizeof(line), "  %7.2f MB  %ux%u%s%s  %s",
+			         (double)e.bytes / (1024.0 * 1024.0), e.w, e.h,
+			         e.mips ? " mip" : "", e.rt ? " RT" : "", e.name.c_str());
+			print(line);
+			spdlog::info("{}", line);
+		}
+	});
+
+	registerCommand("r_texquality", "[full|high|medium|low] texture upload cap (full/2048/1024/512); no arg prints. Only textures uploaded after the change are affected",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		RenderManager* rm = RenderManager::Get();
+
+		if (!args.empty())
+		{
+			const std::string& a = args[0];
+			int q = -1;
+			if      (a == "full"   || a == "0") q = RenderManager::TQ_FULL;
+			else if (a == "high"   || a == "1") q = RenderManager::TQ_HIGH;
+			else if (a == "medium" || a == "2") q = RenderManager::TQ_MEDIUM;
+			else if (a == "low"    || a == "3") q = RenderManager::TQ_LOW;
+
+			if (q < 0)
+			{
+				printLine(kColError, "r_texquality: expected full, high, medium, low or 0-3");
+				return;
+			}
+
+			// Logs the new cap itself; see RenderManager::applyTextureQuality.
+			rm->applyTextureQuality(q);
+
+			// Said plainly because the obvious test -- set it and look -- shows
+			// nothing: the driver's texture cache is keyed per file and holds the
+			// sizes it already uploaded. Only files this session has not touched
+			// yet come in at the new cap.
+			print("r_texquality: already-loaded textures keep their size; load a new scene,");
+			print("              or restart, for a figure that covers everything");
+		}
+
+		const int q = rm->getConfiguration().textureQuality;
+		const RenderManager::VramStats& v = rm->vramStats();
+
+		// TQ_FULL has no number of its own -- it is whatever the card reported.
+		const int      cap = RenderManager::textureQualityCap(q);
+		const irr::u32 eff = (cap > 0) ? (irr::u32)cap : rm->hardwareMaxTextureSize();
+
+		char line[256];
+		snprintf(line, sizeof(line), "r_texquality: %s | upload cap %u px (hardware max %u) | textures now %.1f MB (%u)",
+		         RenderManager::textureQualityName(q), eff, rm->hardwareMaxTextureSize(),
+		         (double)v.textureBytes / (1024.0 * 1024.0), v.textureCount);
+		print(line);
+		spdlog::info("{}", line);
+	});
+
 	// Irrlicht patch #9: per-node skinned copies (ISkinningOptions.h).
 	registerCommand("r_skincache", "[0|1] skinned nodes skin into their own buffers and re-skin only when the pose changes (default 1); no arg prints",
 		[this](const std::vector<std::string>& args, const std::string&)
@@ -3103,6 +3396,86 @@ void GameConsole::registerBuiltins()
 			on = (args[0] != "0" && args[0] != "off" && args[0] != "false");
 		g_swimTrace = on;
 		print(std::string("swim_trace ") + (on ? "on -> swim_trace.log" : "off"));
+	});
+
+	registerCommand("setpos", "<x> <y> <z> [yaw] put the player's feet here, facing yaw",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() < 3)
+		{
+			printLine(kColError, "usage: setpos <x> <y> <z> [yaw]");
+			return;
+		}
+		extern void PlayerSetPos(float, float, float, float);
+		PlayerSetPos(std::stof(args[0]), std::stof(args[1]), std::stof(args[2]),
+		             args.size() > 3 ? std::stof(args[3]) : 0.0f);
+		print("setpos queued");
+	});
+
+	// Does each entity's collider actually sit over the mesh it belongs to? A
+	// PCT_BOX/SPHERE/CAPSULE collider is built from the mesh's bounding box and
+	// then shifted by PhysicsComponent::colliderOffset, and nothing checks that
+	// the result lands on the model -- an offset authored with the wrong sign
+	// (door_prison's Z, which put the leaf's collider inside the wall behind it)
+	// leaves a door you can walk straight through, with nothing in the log.
+	// Also logged, so a scripted run (-diagexec) can read it.
+	registerCommand("collider_check", "report entity colliders that do not sit over their mesh",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const float tol = args.empty() ? 0.05f : std::stof(args[0]);
+		int checked = 0, bad = 0;
+
+		for (auto& e : WorldManager::Get()->world()->getEntities())
+		{
+			if (!e.isValid() || !e.hasComponent<PhysicsComponent>() ||
+			    !e.hasComponent<MeshComponent>() || !e.hasComponent<DescriptorComponent>())
+				continue;
+
+			auto* actor = reinterpret_cast<physx::PxRigidActor*>(e.getComponent<PhysicsComponent>().actor);
+			auto* node  = e.getComponent<MeshComponent>().node;
+			if (!actor || !node || actor->getNbShapes() != 1)
+				continue;
+
+			physx::PxShape* shape = nullptr;
+			actor->getShapes(&shape, 1);
+			if (!shape)
+				continue;
+
+			const physx::PxGeometryType::Enum type = shape->getGeometryType();
+			if (type != physx::PxGeometryType::eBOX && type != physx::PxGeometryType::eSPHERE &&
+			    type != physx::PxGeometryType::eCAPSULE)
+				continue;
+
+			++checked;
+
+			node->updateAbsolutePosition();
+			const irr::core::aabbox3df mesh = node->getTransformedBoundingBox();
+			const physx::PxBounds3     col  = physx::PxShapeExt::getWorldBounds(*shape, *actor);
+
+			const irr::core::vector3df mc = mesh.getCenter();
+			const physx::PxVec3        cc = col.getCenter();
+			const float dx = std::fabs(mc.X - cc.x), dy = std::fabs(mc.Y - cc.y), dz = std::fabs(mc.Z - cc.z);
+
+			if (dx <= tol && dy <= tol && dz <= tol)
+				continue;
+
+			++bad;
+			const std::string msg =
+				"collider_check: '" + e.getComponent<DescriptorComponent>().name +
+				"' collider centre is off its mesh by (" +
+				std::to_string(mc.X - cc.x) + ", " + std::to_string(mc.Y - cc.y) + ", " +
+				std::to_string(mc.Z - cc.z) + ") -- mesh centre (" +
+				std::to_string(mc.X) + ", " + std::to_string(mc.Y) + ", " + std::to_string(mc.Z) +
+				"), collider centre (" +
+				std::to_string(cc.x) + ", " + std::to_string(cc.y) + ", " + std::to_string(cc.z) + ")";
+			spdlog::warn(msg);
+			printLine(kColError, msg);
+		}
+
+		const std::string done = "collider_check: " + std::to_string(checked) +
+		                         " checked, " + std::to_string(bad) + " off their mesh";
+		spdlog::info(done);
+		print(done);
 	});
 
 	// --- Breath / drowning ---------------------------------------------------

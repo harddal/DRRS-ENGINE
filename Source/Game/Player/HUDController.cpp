@@ -13,6 +13,10 @@
 
 void HUDController::init()
 {
+	// The HUD draws sprite sub-rects in pixels (renderImage2DRegion), so these
+	// must not be downscaled by the texture quality cap.
+	RenderManager::ScopedUncappedTextures uncapped;
+
 	m_crosshair = RenderManager::Get()->driver()->getTexture("content/texture/ui/crosshair/crosshair001.png");
 	if (!m_crosshair) {
 		spdlog::error("Failed to load texture asset: m_crosshair");
@@ -87,6 +91,21 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 					true);
 
 				if (hit.node) {
+					// A static prop with an onInteraction script gets the same
+					// prompt. Checked first: prop nodes carry no entity id, so the
+					// lookup below would resolve one to whatever owns id 0.
+					if (PropManager::Get() && PropManager::Get()->isInteractableNode(hit.node) &&
+						Math::Stable_3D_Distance(player.getComponent<CameraComponent>().camera->getAbsolutePosition(), hit.point) < _player_interact_distance) {
+						auto value = irr::core::stringw(L"Interact");
+
+						RenderManager::Get()->renderText2D(
+							value,
+							TEXT_DEFAULT_FONT::SMALL,
+							irr::core::rect<irr::s32>(
+								crosshairCenter.X - (int)(value.size() * 4 / 2),
+								crosshairCenter.Y + S(48), 0, 0));
+					}
+
 					auto target = WorldManager::Get()->managerSystem()->getEntityByID(hit.node->getID());
 					if (target.isValid()) {
 						if ((target.hasComponent<InteractionComponent>() || target.hasComponent<ItemComponent>()) &&
@@ -108,7 +127,19 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 										crosshairCenter.Y + S(48), 0, 0));
 							}
 							else {
-								auto value = irr::core::stringw(L"Interact");
+								// The entity's own wording when it set one
+								// (interaction::prompt): "Open", "Close",
+								// "Locked". A locked door has nothing else to
+								// say it with, and "Interact" on one invites a
+								// press that does nothing.
+								const std::string custom =
+									target.hasComponent<InteractionComponent>()
+										? target.getComponent<InteractionComponent>().prompt
+										: std::string();
+
+								auto value = custom.empty()
+									? irr::core::stringw(L"Interact")
+									: irr::core::stringw(custom.c_str());
 
 								RenderManager::Get()->renderText2D(
 									value,

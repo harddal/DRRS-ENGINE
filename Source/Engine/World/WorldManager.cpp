@@ -2,6 +2,7 @@
 
 #include "Engine/Brush/BrushManager.h"
 #include "Engine/Script/Bindings.h"
+#include "Engine/Script/ScriptExceptions.h"
 #include "Engine/Navigation/NavigationManager.h"
 #include "Engine/Navigation/CrowdManager.h"
 #include "Engine/Physics/PhysicsManager.h"
@@ -62,6 +63,7 @@ WorldManager::WorldManager()
     m_gameWorld.addSystem(m_transformSystem);
     m_gameWorld.addSystem(m_renderSystem);
     m_gameWorld.addSystem(m_tweenSystem);
+    m_gameWorld.addSystem(m_signSystem);
     m_gameWorld.addSystem(m_physicsSystem);
     m_gameWorld.addSystem(m_cctSystem);
     m_gameWorld.addSystem(m_scriptSystem);
@@ -144,6 +146,11 @@ void WorldManager::update(irr::f32 dt)
 	m_gameplaySystem.drawEntityLinkDebug();
 	AICoordinator::Get()->drawDebug();
 
+	// Decorative wires own no joint, so the editor can show them for real while
+	// they are being strung. A no-op in game mode. See the class comment on
+	// ConstraintAuthoringSystem.
+	m_constraintAuthoring.resolveDecorative();
+
 	if (Engine::Get()->isGameMode())
 	{
 		// Constraints first: a game save's, then the authored recipes. Both
@@ -187,6 +194,10 @@ void WorldManager::update(irr::f32 dt)
 	// After the gameplay block in game mode: the behaviours above spawn and
 	// steer effects, and logic signals set entity effects active this frame.
 	updateParticles(dt);
+
+	// Signs reconcile in the editor too, or their text would only appear on
+	// Play. After RenderSystem, so the board's mesh node exists this frame.
+	m_signSystem.update();
 #else
 	m_worldCurrent = Engine::Get()->GetCounter();
 
@@ -214,6 +225,11 @@ void WorldManager::update(irr::f32 dt)
 	// Runs outside the game-mode gate so the F8 link view works in the editor
 	m_gameplaySystem.drawEntityLinkDebug();
 	AICoordinator::Get()->drawDebug();
+
+	// Decorative wires own no joint, so the editor can show them for real while
+	// they are being strung. A no-op in game mode. See the class comment on
+	// ConstraintAuthoringSystem.
+	m_constraintAuthoring.resolveDecorative();
 
     if (Engine::Get()->isGameMode())
     {
@@ -262,6 +278,8 @@ void WorldManager::update(irr::f32 dt)
 	m_particleCurrent = Engine::Get()->GetCounter();
 	updateParticles(dt);
 	m_particleTime = Engine::Get()->GetCounter() - m_particleCurrent;
+
+	m_signSystem.update();
 
 	m_worldTime = Engine::Get()->GetCounter() - m_worldCurrent;
 #endif
@@ -1145,6 +1163,10 @@ void WorldManager::importScene(const std::string& file)
 		PropManager::Get()->setVegetationBatched(true);
 
 	m_scriptSystem.logCompileStats(file);
+
+	// Report and forget the suppressed binding errors of the scene just left,
+	// so the new one logs its own first occurrence of each. See ScriptExceptions.h.
+	clearScriptIdErrorLog();
 
 	g_currentScene = Utility::FilenameFromPath(file);
 }

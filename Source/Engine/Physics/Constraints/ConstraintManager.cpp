@@ -34,14 +34,31 @@ const char* constraintTypeName(int type)
 	case CT_MOTOR:       return "Motor";
 	case CT_NOCOLLIDE:   return "No Collide";
 	case CT_KEEPUPRIGHT: return "Keep Upright";
+	case CT_DECOWIRE:    return "Wire (decor)";
 	default:             return "?";
+	}
+}
+
+const char* ropeStyleName(int style)
+{
+	switch (style)
+	{
+	case RS_ROPE:  return "Rope";
+	case RS_WIRE:  return "Power wire";
+	case RS_CABLE: return "Steel cable";
+	default:       return "?";
 	}
 }
 
 bool constraintIsLengthType(int type)
 {
 	return type == CT_ROPE || type == CT_ELASTIC || type == CT_WINCH
-		|| type == CT_HYDRAULIC || type == CT_MUSCLE;
+		|| type == CT_HYDRAULIC || type == CT_MUSCLE || type == CT_DECOWIRE;
+}
+
+bool constraintIsDecorative(int type)
+{
+	return type == CT_DECOWIRE;
 }
 
 bool constraintIsPivotType(int type)
@@ -117,6 +134,15 @@ ConstraintDesc constraintDefaults(int type, bool withKeys)
 	case CT_KEEPUPRIGHT:
 		d.stiffness = 2000.0f;
 		d.damping   = 200.0f;
+		break;
+
+	case CT_DECOWIRE:
+		// Slack, not taut: a hanging wire with nothing to hold it up wants a
+		// visible sag out of the box. Thin and dark by default.
+		d.width   = 0.02f;
+		d.length  = 0.5f;
+		d.style   = RS_WIRE;
+		d.collide = false; // means nothing here; kept off so the UI reads right
 		break;
 
 	default:
@@ -401,12 +427,6 @@ ConstraintHandle ConstraintManager::createWorld(const ConstraintDesc& settings, 
                                                 const PxTransform& worldA, const PxTransform& worldB,
                                                 const CreateOptions& options, std::string* error)
 {
-	if (!PhysicsManager::Get() || !PhysicsManager::Get()->scene())
-	{
-		if (error) *error = "no physics scene";
-		return kNoConstraint;
-	}
-
 	const int type = settings.type;
 	if (type < 0 || type >= CT_COUNT)
 	{
@@ -414,26 +434,50 @@ ConstraintHandle ConstraintManager::createWorld(const ConstraintDesc& settings, 
 		return kNoConstraint;
 	}
 
-	Endpoint ea, eb;
-	if (!resolve(idA, ea, error))
-		return kNoConstraint;
+	// A decorative wire builds no joint, so it needs no PhysX scene at all —
+	// that is what lets the editor show one while nothing is simulating.
+	const bool deco = constraintIsDecorative(type);
 
-	// Keep upright is a one-body constraint: it holds a body against the world.
-	if (type == CT_KEEPUPRIGHT)
-		eb = Endpoint();
-	else if (!resolve(idB, eb, error))
-		return kNoConstraint;
-
-	if (!ea.actor && !eb.actor)
+	if (!deco && (!PhysicsManager::Get() || !PhysicsManager::Get()->scene()))
 	{
-		if (error) *error = "needs at least one physics prop";
+		if (error) *error = "no physics scene";
 		return kNoConstraint;
 	}
 
-	if (ea.actor && ea.actor == eb.actor)
+	Endpoint ea, eb;
+
+	if (deco)
 	{
-		if (error) *error = "both ends are on the same prop";
-		return kNoConstraint;
+		// Never fails: an end that is not a live physics body (a brush, a static
+		// prop, the world, or anything at all in the editor) simply becomes a
+		// world end, and its frame is already the world point the caller wants.
+		// A decoration must always appear.
+		if (!resolve(idA, ea, nullptr)) ea = Endpoint();
+		if (!resolve(idB, eb, nullptr)) eb = Endpoint();
+	}
+	else
+	{
+		if (!resolve(idA, ea, error))
+			return kNoConstraint;
+
+		// Keep upright is a one-body constraint: it holds a body against the world.
+		if (type == CT_KEEPUPRIGHT)
+			eb = Endpoint();
+		else if (!resolve(idB, eb, error))
+			return kNoConstraint;
+
+		if (!ea.actor && !eb.actor)
+		{
+			if (error) *error = "needs at least one physics prop";
+			return kNoConstraint;
+		}
+
+		// A decoration may loop back onto the same prop; a joint may not.
+		if (ea.actor && ea.actor == eb.actor)
+		{
+			if (error) *error = "both ends are on the same prop";
+			return kNoConstraint;
+		}
 	}
 
 	const PxTransform poseA = ea.actor ? ea.actor->getGlobalPose() : PxTransform(PxIdentity);
@@ -662,6 +706,19 @@ bool ConstraintManager::activate(Slot& slot, std::string* error)
 	if (slot.joint)
 		return true;
 
+	// A decorative wire IS its rope visual and nothing else: no PxJoint, no
+	// solver boost, no damping floor, no break force. Whatever it hangs from is
+	// left exactly as it was found — that is the whole point of the type.
+	if (constraintIsDecorative(slot.desc.type))
+	{
+		slot.enabled = true;
+
+		if (slot.desc.width > 0.0f && !slot.rope)
+			slot.rope.reset(new RopeVisual(slot.desc.width, slot.desc.style));
+
+		return true;
+	}
+
 	PxJoint* joint = buildJoint(slot.desc, slot.a.actor, slot.b.actor);
 	if (!joint)
 	{
@@ -687,7 +744,7 @@ bool ConstraintManager::activate(Slot& slot, std::string* error)
 	applyDrives(slot, 0.0f);
 
 	if (slot.desc.width > 0.0f && (constraintIsLengthType(slot.desc.type) || slot.desc.type == CT_SLIDER))
-		slot.rope.reset(new RopeVisual(slot.desc.width));
+		slot.rope.reset(new RopeVisual(slot.desc.width, slot.desc.style));
 
 	wake(slot.a.actor);
 	wake(slot.b.actor);
@@ -1384,6 +1441,34 @@ void ConstraintManager::clearLimits(ConstraintHandle handle)
 	}
 }
 
+bool ConstraintManager::setDecorAnchors(ConstraintHandle handle, const core::vector3df& a,
+                                        const core::vector3df& b, float length)
+{
+	Slot* slot = slotFor(handle);
+	if (!slot || !constraintIsDecorative(slot->desc.type))
+		return false;
+
+	// A world end's frame IS a world point (see visualAnchor); an end on a body
+	// holds a local offset into that body and must not be overwritten.
+	if (!slot->a.actor)
+	{
+		slot->desc.frameA[0] = a.X;
+		slot->desc.frameA[1] = a.Y;
+		slot->desc.frameA[2] = a.Z;
+	}
+
+	if (!slot->b.actor)
+	{
+		slot->desc.frameB[0] = b.X;
+		slot->desc.frameB[1] = b.Y;
+		slot->desc.frameB[2] = b.Z;
+	}
+
+	slot->desc.length = length;
+	slot->curLength   = std::max(kMinLength, length);
+	return true;
+}
+
 void ConstraintManager::setBreakMult(ConstraintHandle handle, float mult)
 {
 	Slot* slot = slotFor(handle);
@@ -1531,7 +1616,8 @@ void ConstraintManager::updateVisuals(float dtMs)
 			continue;
 		}
 
-		const bool slack = slot.desc.type == CT_ROPE || slot.desc.type == CT_WINCH;
+		const bool slack = slot.desc.type == CT_ROPE || slot.desc.type == CT_WINCH
+			|| slot.desc.type == CT_DECOWIRE;
 		const bool rod   = !slack || (slot.desc.type == CT_ROPE && slot.desc.rigid);
 
 		slot.rope->update(a, b, std::max(kMinLength, slot.curLength), rod, dt);
@@ -1736,9 +1822,22 @@ void ConstraintManager::resolveStaged()
 		entityid idA, idB;
 		Endpoint ea, eb;
 
-		if (!idOf(saved.ordinalA, idA) || !idOf(saved.ordinalB, idB)
-			|| !resolve(idA, ea, nullptr) || !resolve(idB, eb, nullptr)
-			|| (!ea.actor && !eb.actor) || saved.desc.type < 0 || saved.desc.type >= CT_COUNT)
+		if (saved.desc.type < 0 || saved.desc.type >= CT_COUNT
+			|| !idOf(saved.ordinalA, idA) || !idOf(saved.ordinalB, idB))
+		{
+			++skipped;
+			continue;
+		}
+
+		// A decorative wire has no joint, so neither end has to be a body (and
+		// an end that no longer is one just becomes a world end again).
+		if (constraintIsDecorative(saved.desc.type))
+		{
+			if (!resolve(idA, ea, nullptr)) ea = Endpoint();
+			if (!resolve(idB, eb, nullptr)) eb = Endpoint();
+		}
+		else if (!resolve(idA, ea, nullptr) || !resolve(idB, eb, nullptr)
+			|| (!ea.actor && !eb.actor))
 		{
 			++skipped;
 			continue;

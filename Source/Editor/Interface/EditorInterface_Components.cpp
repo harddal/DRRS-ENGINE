@@ -22,11 +22,81 @@
 #include "Engine/Physics/Constraints/ConstraintManager.h"
 #include "Engine/Physics/Constraints/ConstraintSettingsUI.h"
 #include "Engine/Physics/Cloth/ClothManager.h"
+#include "Engine/Renderer/SignTextMesh.h"
 #include "Game/ConstraintAuthoringSystem.h"
 #include <tinyxml2.h>
+#include <boost/filesystem.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <initializer_list>
 #include <string>
+
+// Which file dialog an [export] string global should open, if any. A script
+// global is just a string to the engine, so the kind of file it names has to be
+// guessed: the extension it already holds decides it, and failing that the
+// variable's own name. A global that does not look like a path at all (an
+// entity name, an animation name) gets no button rather than a misleading one.
+//
+// Returning dialog_filter_* keeps every browse button on the same filters the
+// rest of the editor uses. The start directory is only a hint -- the dialog
+// remembers where the user went last.
+struct ScriptPathHint
+{
+	bool        isPath = false;
+	const char* filter = "Any File\0*.*\0";
+	const char* dir    = "content";
+};
+
+static ScriptPathHint scriptPathHintFor(const std::string& name, const std::string& value)
+{
+	auto hasExt = [&](std::initializer_list<const char*> exts)
+	{
+		const size_t dot = value.find_last_of('.');
+		if (dot == std::string::npos) return false;
+		std::string ext = value.substr(dot + 1);
+		for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		for (const char* e : exts)
+			if (ext == e) return true;
+		return false;
+	};
+
+	std::string lname = name;
+	for (auto& c : lname) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	auto named = [&](std::initializer_list<const char*> words)
+	{
+		for (const char* w : words)
+			if (lname.find(w) != std::string::npos) return true;
+		return false;
+	};
+
+	if (hasExt({ "wav", "ogg", "mp3", "flac" }) || named({ "sound", "audio", "sfx", "music", "noise" }))
+		return { true, dialog_filter_sound,     "content\\sound" };
+
+	if (hasExt({ "glb", "gltf", "obj", "fbx", "b3d", "x", "md2", "md3" }) || named({ "mesh", "model" }))
+		return { true, dialog_filter_mesh,      "content\\mesh" };
+
+	if (hasExt({ "png", "jpg", "jpeg", "bmp", "tga" }) || named({ "texture", "sprite", "image", "icon", "decal" }))
+		return { true, dialog_filter_image,     "content\\texture" };
+
+	if (hasExt({ "scn", "pak" }) || named({ "scene", "level", "map" }))
+		return { true, dialog_filter_scene_zip, "content\\scene" };
+
+	if (hasExt({ "ent" }) || named({ "entity", "prefab" }))
+		return { true, dialog_filter_entity,    "content\\entity" };
+
+	if (hasExt({ "asc" }) || named({ "script" }))
+		return { true, dialog_filter_script,    "content\\script" };
+
+	// Anything else that still reads as a path: a .psys emitter, a .mat, a
+	// .item, a folder-qualified name. Opens unfiltered at content/.
+	if (hasExt({ "psys", "mat", "item", "xml", "txt", "csv", "anim" })
+		|| value.find('/') != std::string::npos
+		|| named({ "file", "path" }))
+		return { true };
+
+	return {};
+}
 
 // The [export] globals of one script instance, edited in place. Writes go straight
 // into the module's globals; save() reads them back by name.
@@ -54,7 +124,30 @@ static void drawExposedGlobals(ScriptInstance& script)
 		case AS_DATA_TYPE::INT:
 			{
 				auto* value = reinterpret_cast<int*>(script.global_values.at(i).second);
-				ImGui::InputInt(var_name.c_str(), value, 1, 10);
+
+				// An int global named *falloff* is a distance-attenuation curve,
+				// the same four SoLoud offers everywhere else in the editor, and
+				// is worth a named list rather than a number nobody can read.
+				// (Same convention as the "g_" prefix above and the path hints
+				// below: the engine sees a plain int, the panel reads the name.)
+				std::string lower = var_name;
+				for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+				if (lower.find("falloff") != std::string::npos)
+				{
+					if (*value < 0 || *value > 3) *value = 1;
+					ImGui::Combo(var_name.c_str(), value, "None\0Inverse\0Linear\0Exponential\0");
+					ImGui::SetItemTooltip(
+						"How the volume falls off with distance.\n\n"
+						"None         no attenuation; direction still pans.\n"
+						"Inverse      natural, 1/distance. The engine default.\n"
+						"Linear       straight line to silence at the far range.\n"
+						"Exponential  drops away fast up close.");
+				}
+				else
+				{
+					ImGui::InputInt(var_name.c_str(), value, 1, 10);
+				}
 				break;
 			}
 		case AS_DATA_TYPE::BOOL:
@@ -75,8 +168,38 @@ static void drawExposedGlobals(ScriptInstance& script)
 				char strbuf[256];
 				memset(strbuf, 0, 256);
 				for (auto j = 0U; j < value->size() && j < 255; j++) strbuf[j] = value->at(j);
-				if (ImGui::InputText(var_name.c_str(), strbuf, 256, ImGuiInputTextFlags_EnterReturnsTrue))
+
+				// A global that names a file gets a browse button, so a path
+				// never has to be typed (or mistyped -- a wrong path is a silent
+				// failure in most scripts: a sound that just never plays).
+				const ScriptPathHint hint = scriptPathHintFor(var_name, *value);
+
+				if (hint.isPath)
+				{
+					const float btnW = ImGui::CalcTextSize("...").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+					ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - btnW - ImGui::GetStyle().ItemSpacing.x);
+				}
+
+				if (ImGui::InputText(hint.isPath ? "##script_gbl_path" : var_name.c_str(),
+					strbuf, 256, ImGuiInputTextFlags_EnterReturnsTrue))
 					value->assign(strbuf);
+
+				// The field itself only commits on Enter, which is easy to miss.
+				if (hint.isPath)
+					ImGui::SetItemTooltip("%s\n\nPress Enter to apply a typed path, or pick one with the button.", value->c_str());
+
+				if (hint.isPath)
+				{
+					ImGui::SameLine();
+					if (ImGui::Button("..."))
+					{
+						std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(hint.filter, hint.dir));
+						if (!chosen.empty())
+							value->assign(chosen);
+					}
+					ImGui::SameLine();
+					ImGui::TextUnformatted(var_name.c_str());
+				}
 				break;
 			}
 		case AS_DATA_TYPE::VECTOR2:
@@ -110,6 +233,122 @@ static void drawExposedGlobals(ScriptInstance& script)
 		ImGui::PopID();
 	}
 }
+
+// The attached-script list: add, remove, reorder, swap the file, open the editor
+// and edit each instance's [export] globals.
+//
+// Shared by the ScriptComponent of an entity and the Scripts section of a static
+// prop, which carries its own list (StaticProp::scripts) because props are not
+// ECS entities. ownerId is what the hooks are dispatched with -- an entity id,
+// or propHandleFromId(prop.id) for a prop.
+void EditorInterface::draw_script_list(std::vector<ScriptInstance>& scripts, int ownerId)
+{
+	// Structural edits are recorded during the loop and applied after it, so
+	// add, remove and move never invalidate the instance reference in use.
+	enum class ScriptOp { None, Remove, MoveUp, MoveDown };
+	ScriptOp op      = ScriptOp::None;
+	size_t   opIndex = 0;
+
+	ImGui::TextUnformatted("Scripts");
+	ImGui::SameLine();
+	if (ImGui::SmallButton("+ Add##script_add"))
+	{
+		std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(dialog_filter_script, "content\\script"));
+		if (!chosen.empty())
+		{
+			scripts.emplace_back(chosen);
+			WorldManager::Get()->scriptSystem()->compileInstance(scripts.back());
+		}
+	}
+
+	if (scripts.empty())
+		ImGui::TextDisabled("No scripts attached");
+
+	for (size_t idx = 0; idx < scripts.size(); ++idx)
+	{
+		auto& inst = scripts[idx];
+		ImGui::PushID(static_cast<int>(idx));
+
+		ImGui::Checkbox("##script_enabled", &inst.enabled);
+		ImGui::SetItemTooltip("Unchecked: update() and every other hook are skipped.\nRe-checking does not re-run init().");
+
+		ImGui::SameLine();
+		const std::string label = inst.file.empty() ? std::string("<no file>") : Utility::FilenameFromPath(inst.file) + ".asc";
+		ImGui::TextUnformatted(label.c_str());
+		if (!inst.file.empty())
+			ImGui::SetItemTooltip("%s\nmodule: %s", inst.file.c_str(), inst.module.c_str());
+
+		ImGui::SameLine();
+		ImGui::BeginDisabled(idx == 0);
+		if (ImGui::ArrowButton("##script_up", ImGuiDir_Up)) { op = ScriptOp::MoveUp; opIndex = idx; }
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		ImGui::BeginDisabled(idx + 1 >= scripts.size());
+		if (ImGui::ArrowButton("##script_down", ImGuiDir_Down)) { op = ScriptOp::MoveDown; opIndex = idx; }
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		ImGui::BeginDisabled(inst.file.empty());
+		if (ImGui::SmallButton("Edit##script_edit_open"))
+			EditorInterface::open_script_in_editor(inst.file);
+		ImGui::EndDisabled();
+
+		ImGui::SameLine();
+		if (ImGui::SmallButton("...##script_browse"))
+		{
+			std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(dialog_filter_script, "content\\script"));
+			if (!chosen.empty())
+			{
+				// destroy (if it ran init) -> discard -> fresh file and values
+				ScriptSystem::teardownInstance(inst, ownerId);
+				inst.script_data.clear();
+				inst.file = chosen;
+				WorldManager::Get()->scriptSystem()->compileInstance(inst);
+			}
+		}
+
+		ImGui::SameLine();
+		if (ImGui::SmallButton("x##script_remove")) { op = ScriptOp::Remove; opIndex = idx; }
+		ImGui::SetItemTooltip("Remove this script (runs its destroy() if it has started)");
+
+		if (inst.compileFailed)
+			ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Invalid script file!");
+
+		size_t sameFile = 0;
+		for (const auto& other : scripts)
+			if (!inst.file.empty() && other.file == inst.file) ++sameFile;
+		if (sameFile > 1)
+			ImGui::TextDisabled("(attached %zu times)", sameFile);
+
+		ImGui::Indent();
+		drawExposedGlobals(inst);
+		ImGui::Unindent();
+
+		if (idx + 1 < scripts.size())
+			ImGui::Separator();
+
+		ImGui::PopID();
+	}
+
+	switch (op)
+	{
+	case ScriptOp::Remove:
+		ScriptSystem::teardownInstance(scripts[opIndex], ownerId);
+		scripts.erase(scripts.begin() + opIndex);
+		break;
+	case ScriptOp::MoveUp:
+		std::swap(scripts[opIndex], scripts[opIndex - 1]);
+		break;
+	case ScriptOp::MoveDown:
+		std::swap(scripts[opIndex], scripts[opIndex + 1]);
+		break;
+	default:
+		break;
+	}
+}
+
+
 
 static void s_loadAnimList(MeshComponent& mc)
 {
@@ -193,9 +432,10 @@ void EditorInterface::draw_window_add_component()
 			"Behavior\0"
 			"Skybox\0"
 			"Constraint\0"
-			"Cloth\0\0"; // 32 - append only, index-aligned with ENTITY_COMPONENT
+			"Cloth\0"
+			"Sign\0\0"; // 33 - append only, index-aligned with ENTITY_COMPONENT
 
-		ImGui::Combo("Component", &current_selected_component, component_list, 32);
+		ImGui::Combo("Component", &current_selected_component, component_list, 33);
 		ImGui::SameLine();
 
 		{
@@ -339,6 +579,11 @@ void EditorInterface::draw_window_add_component()
 						entity.addComponent<ClothComponent>();
 						entity.activate();   // same anax re-filter as above (ClothSystem)
 						break;
+					case ENTITY_COMPONENT::SIGN:
+						if (entity.hasComponent<SignComponent>()) break;
+						entity.addComponent<SignComponent>();
+						entity.activate();   // same anax re-filter as above (SignSystem)
+						break;
 					}
 
 					WorldManager::Get()->world()->refresh();
@@ -356,6 +601,59 @@ void EditorInterface::draw_window_add_component()
 		}
 	}
 	ImGui::End();
+}
+
+// Font faces available to a sign: every .json under content/texture/font/.
+// Scanned rather than hard-coded, so baking a new family with
+// Tools/make_bitmap_font.py makes it appear in the combo with no code change.
+// Cached because this runs inside a per-frame panel; the Rescan button is the
+// way to pick up a sheet baked while the editor is open.
+static std::vector<std::string>& s_signFontList(bool rescan = false)
+{
+	static std::vector<std::string> s_fonts;
+	static bool s_scanned = false;
+	if (s_scanned && !rescan)
+		return s_fonts;
+
+	s_scanned = true;
+	s_fonts.clear();
+	boost::system::error_code ec;
+	for (boost::filesystem::directory_iterator it("content/texture/font", ec), end;
+	     !ec && it != end; it.increment(ec))
+	{
+		if (!boost::filesystem::is_regular_file(it->status()))
+			continue;
+		const boost::filesystem::path& path = it->path();
+		if (path.extension().string() != ".json")
+			continue;
+		s_fonts.push_back(path.stem().string());
+	}
+	std::sort(s_fonts.begin(), s_fonts.end());
+	return s_fonts;
+}
+
+// Does this family have a baked bold / italic face? The convention the baker
+// and SignTextMesh share is a "_bold" / "_italic" / "_bolditalic" suffix on the
+// stem, so the check is a lookup rather than anything cleverer.
+static bool s_signFaceExists(const std::string& base, const char* suffix)
+{
+	const std::vector<std::string>& fonts = s_signFontList();
+	return std::find(fonts.begin(), fonts.end(), base + suffix) != fonts.end();
+}
+
+// The family a stem belongs to, with any face suffix stripped, so switching
+// Bold off returns to "roboto" rather than leaving "roboto_bold" selected.
+static std::string s_signFontBase(const std::string& stem)
+{
+	static const char* kSuffixes[] = { "_bolditalic", "_bold", "_italic" };
+	for (int i = 0; i < 3; ++i)
+	{
+		const std::string suf = kSuffixes[i];
+		if (stem.size() > suf.size() &&
+		    stem.compare(stem.size() - suf.size(), suf.size(), suf) == 0)
+			return stem.substr(0, stem.size() - suf.size());
+	}
+	return stem;
 }
 
 // LINK button for an entity-name field: starts a one-shot pick handled by
@@ -1577,7 +1875,18 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 			if (!entity.hasComponent<InteractionComponent>())
 				return false;
 
-			ImGui::Text("Component contains no adjustable properties");
+			auto& interaction = entity.getComponent<InteractionComponent>();
+
+			char prompt[64] = {};
+			for (size_t i = 0; i < interaction.prompt.size() && i < sizeof(prompt) - 1; ++i)
+				prompt[i] = interaction.prompt[i];
+
+			ImGui::TextUnformatted("Prompt");
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(-1);
+			if (ImGui::InputText("##interact_prompt", prompt, sizeof(prompt)))
+				interaction.prompt = prompt;
+			ImGui::SetItemTooltip("What the crosshair offers to do at this entity.\nEmpty shows \"Interact\". A script may overwrite it\nas the entity's state changes (a door says Open,\nClose or Locked).");
 			break;
 		}
 	case ENTITY_COMPONENT::ITEM:
@@ -2379,6 +2688,12 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 					ImGui::SetItemTooltip("Body is moved only by code/animation: it pushes dynamic objects around\nbut ignores gravity and forces itself (moving platforms, doors).");
 
 					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Offset");
+					ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+					ImGui::DragFloat3("##phys_offset", &physics.colliderOffset.x, 0.01f, -100.0f, 100.0f, "%.3f");
+					ImGui::SetItemTooltip("Where the collider sits relative to the entity origin, in local space.\nZero centres it on the origin, which is right for a mesh modelled there.\nA door leaf is modelled with its origin AT THE HINGE so it can swing,\nso its box needs half a leaf of offset to cover the leaf and not the gap.\nTakes effect when the entity next enters the world.");
+
+					ImGui::TableNextRow();
 					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Density");
 					ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
 					// Fractional densities matter now that they decide float or sink,
@@ -2465,114 +2780,10 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 			if (!entity.hasComponent<ScriptComponent>())
 				return false;
 
-			auto& sc = entity.getComponent<ScriptComponent>();
 			const int entid = entity.hasComponent<DescriptorComponent>()
 				? static_cast<int>(entity.getComponent<DescriptorComponent>().id) : 0xFFFF;
 
-			// Structural edits are recorded during the loop and applied after it, so
-			// add, remove and move never invalidate the instance reference in use.
-			enum class ScriptOp { None, Remove, MoveUp, MoveDown };
-			ScriptOp op      = ScriptOp::None;
-			size_t   opIndex = 0;
-
-			ImGui::TextUnformatted("Scripts");
-			ImGui::SameLine();
-			if (ImGui::SmallButton("+ Add##script_add"))
-			{
-				std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(dialog_filter_script, "content\\script"));
-				if (!chosen.empty())
-				{
-					sc.scripts.emplace_back(chosen);
-					WorldManager::Get()->scriptSystem()->compileInstance(sc.scripts.back());
-				}
-			}
-
-			if (sc.scripts.empty())
-				ImGui::TextDisabled("No scripts attached");
-
-			for (size_t idx = 0; idx < sc.scripts.size(); ++idx)
-			{
-				auto& inst = sc.scripts[idx];
-				ImGui::PushID(static_cast<int>(idx));
-
-				ImGui::Checkbox("##script_enabled", &inst.enabled);
-				ImGui::SetItemTooltip("Unchecked: update() and every other hook are skipped.\nRe-checking does not re-run init().");
-
-				ImGui::SameLine();
-				const std::string label = inst.file.empty() ? std::string("<no file>") : Utility::FilenameFromPath(inst.file) + ".asc";
-				ImGui::TextUnformatted(label.c_str());
-				if (!inst.file.empty())
-					ImGui::SetItemTooltip("%s\nmodule: %s", inst.file.c_str(), inst.module.c_str());
-
-				ImGui::SameLine();
-				ImGui::BeginDisabled(idx == 0);
-				if (ImGui::ArrowButton("##script_up", ImGuiDir_Up)) { op = ScriptOp::MoveUp; opIndex = idx; }
-				ImGui::EndDisabled();
-
-				ImGui::SameLine();
-				ImGui::BeginDisabled(idx + 1 >= sc.scripts.size());
-				if (ImGui::ArrowButton("##script_down", ImGuiDir_Down)) { op = ScriptOp::MoveDown; opIndex = idx; }
-				ImGui::EndDisabled();
-
-				ImGui::SameLine();
-				ImGui::BeginDisabled(inst.file.empty());
-				if (ImGui::SmallButton("Edit##script_edit_open"))
-					EditorInterface::open_script_in_editor(inst.file);
-				ImGui::EndDisabled();
-
-				ImGui::SameLine();
-				if (ImGui::SmallButton("...##script_browse"))
-				{
-					std::string chosen = Utility::RemoveAbsDir(Utility::OpenFileDialog(dialog_filter_script, "content\\script"));
-					if (!chosen.empty())
-					{
-						// destroy (if it ran init) -> discard -> fresh file and values
-						ScriptSystem::teardownInstance(inst, entid);
-						inst.script_data.clear();
-						inst.file = chosen;
-						WorldManager::Get()->scriptSystem()->compileInstance(inst);
-					}
-				}
-
-				ImGui::SameLine();
-				if (ImGui::SmallButton("x##script_remove")) { op = ScriptOp::Remove; opIndex = idx; }
-				ImGui::SetItemTooltip("Remove this script (runs its destroy() if it has started)");
-
-				if (inst.compileFailed)
-					ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Invalid script file!");
-
-				size_t sameFile = 0;
-				for (const auto& other : sc.scripts)
-					if (!inst.file.empty() && other.file == inst.file) ++sameFile;
-				if (sameFile > 1)
-					ImGui::TextDisabled("(attached %zu times)", sameFile);
-
-				ImGui::Indent();
-				drawExposedGlobals(inst);
-				ImGui::Unindent();
-
-				if (idx + 1 < sc.scripts.size())
-					ImGui::Separator();
-
-				ImGui::PopID();
-			}
-
-			switch (op)
-			{
-			case ScriptOp::Remove:
-				ScriptSystem::teardownInstance(sc.scripts[opIndex], entid);
-				sc.scripts.erase(sc.scripts.begin() + opIndex);
-				break;
-			case ScriptOp::MoveUp:
-				std::swap(sc.scripts[opIndex], sc.scripts[opIndex - 1]);
-				break;
-			case ScriptOp::MoveDown:
-				std::swap(sc.scripts[opIndex], sc.scripts[opIndex + 1]);
-				break;
-			default:
-				break;
-			}
-
+			draw_script_list(entity.getComponent<ScriptComponent>().scripts, entid);
 			break;
 		}
 	case ENTITY_COMPONENT::BEHAVIOR:
@@ -2720,11 +2931,52 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 						ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
 						ImGui::DragFloat("##snd_vol", &s.volume, 1.0f, 0.0f, 100.0f, "%.0f");
 
+						// --- 3D range. Greyed out for a 2D sound, which has no
+						// distance to fall off over. The values are still edited
+						// and saved, so ticking 3D later finds them as set.
+						ImGui::BeginDisabled(!s.is3D);
+
 						ImGui::TableNextRow();
 						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Min Dist");
 						ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
-						ImGui::DragFloat("##snd_mindist", &s.minDist, 0.1f, 0.1f, 100.0f, "%.1f");
+						ImGui::DragFloat("##snd_mindist", &s.minDist, 0.1f, 0.1f, 10000.0f, "%.1f");
 						ImGui::SetItemTooltip("Distance within which the sound plays at full volume;\nit attenuates with distance beyond this.");
+						if (s.minDist < 0.01f) s.minDist = 0.01f;
+
+						ImGui::TableNextRow();
+						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Max Dist");
+						ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+						ImGui::DragFloat("##snd_maxdist", &s.maxDist, 1.0f, 0.0f, 100000.0f, "%.0f");
+						ImGui::SetItemTooltip("Distance at which the sound is inaudible. The curve below\nruns from Min Dist to here.\n\nAt or below Min Dist it means NO far limit: the sound keeps\nfading with distance but is never cut off. 100000 is the\nengine's own 'unlimited'.");
+
+						ImGui::TableNextRow();
+						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Falloff");
+						ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+						{
+							// Order matches SoLoud::AudioSource::ATTENUATION_MODELS.
+							const char* falloffNames = "None\0Inverse\0Linear\0Exponential\0";
+							if (s.falloff < 0 || s.falloff > 3) s.falloff = 1;
+							ImGui::Combo("##snd_falloff", &s.falloff, falloffNames);
+							ImGui::SetItemTooltip(
+								"How the volume falls between Min Dist and Max Dist.\n\n"
+								"None         full volume everywhere; direction still pans.\n"
+								"Inverse      natural, 1/distance. The engine default.\n"
+								"Linear       straight line to silence at Max Dist. Predictable\n"
+								"             edge, so it is the one for a sound that must not\n"
+								"             be heard outside a room.\n"
+								"Exponential  drops away fast up close.");
+						}
+
+						ImGui::TableNextRow();
+						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Rolloff");
+						ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+						ImGui::BeginDisabled(s.falloff == 0);
+						ImGui::DragFloat("##snd_rolloff", &s.rolloff, 0.05f, 0.1f, 10.0f, "%.2f");
+						ImGui::SetItemTooltip("Steepness of the curve. 1 is gentle and carries a long way,\n2 is the engine's long-standing default, higher keeps the\nsound close in. No effect on the None curve.");
+						ImGui::EndDisabled();
+						if (s.rolloff < 0.1f) s.rolloff = 0.1f;
+
+						ImGui::EndDisabled();
 
 						ImGui::TableNextRow();
 						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("3D");
@@ -3085,6 +3337,17 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				tw.targetRotation = irr::core::vector3df(target_rot[0], target_rot[1], target_rot[2]);
 
 			ImGui::Spacing();
+
+			float pivot[3];
+			tw.pivot.getAs3Values(pivot);
+			if (ImGui::InputFloat3("Pivot", pivot, "%.4f"))
+				tw.pivot = irr::core::vector3df(pivot[0], pivot[1], pivot[2]);
+			ImGui::SetItemTooltip("Point the moving part turns about, in the model's own space.\n"
+			                      "Leave at 0,0,0 for a part that only slides (a button).\n"
+			                      "A lever or toggle needs its hinge here, or it swings around\n"
+			                      "the model origin instead of the pin it is bolted to.");
+
+			ImGui::Spacing();
 			ImGui::SliderFloat("Speed", &tw.speed, 0.01f, 1.0f, "%.2f");
 			ImGui::SetItemTooltip("Interpolation speed between start and target - higher = snappier.");
 			ImGui::Spacing();
@@ -3346,7 +3609,24 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
 				if (ImGui::DragFloat("##pc_scale", &pc.scale, 0.01f, 0.01f, 100.0f, "%.2f"))
 					pc.scale = (std::max)(0.01f, pc.scale);
-				ImGui::SetItemTooltip("Size relative to the .psys as authored: sprite size,\nemitter zones and launch speed. Gravity is not scaled.");
+				ImGui::SetItemTooltip("Size relative to the .psys as authored: sprite size,\nemitter zones and launch speed. Gravity is not scaled.\n"
+					"Multiplied by the entity's own transform scale.");
+
+				// The transform scale multiplies this, so show what the effect
+				// actually runs at whenever the entity is not at size 1.
+				if (entity.hasComponent<TransformComponent>())
+				{
+					const auto s = entity.getComponent<TransformComponent>().getScale();
+					const float mean = (s.X + s.Y + s.Z) / 3.0f;
+					if (mean > 0.0001f && (mean < 0.999f || mean > 1.001f))
+					{
+						ImGui::TableNextRow();
+						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Effective");
+						ImGui::TableSetColumnIndex(1);
+						ImGui::TextDisabled("%.2f  (x%.2f entity scale)", pc.scale * mean, mean);
+						ImGui::SetItemTooltip("The entity transform's scale, averaged over XYZ,\nmultiplies the value above. Scale the entity with the\ngizmo to size the effect in the world.");
+					}
+				}
 
 				// Effect Name (cache key override)
 				char nameBuf[256] = {};
@@ -3394,6 +3674,255 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				return false;
 
 			s_drawConstraintInspector(entity);
+			break;
+		}
+	case ENTITY_COMPONENT::SIGN:
+		{
+			if (!entity.hasComponent<SignComponent>())
+				return false;
+
+			auto& sign = entity.getComponent<SignComponent>();
+			bool changed = false;
+
+			// ---- the text ------------------------------------------------
+			// The component keeps one string per line (cereal's XML archive
+			// normalises whitespace and would eat embedded newlines), so the
+			// editor joins for display and splits back on every edit.
+			{
+				std::string joined;
+				for (size_t i = 0; i < sign.lines.size(); ++i)
+				{
+					if (i) joined += "\n";
+					joined += sign.lines[i];
+				}
+
+				char buf[1024];
+				const size_t n = (std::min)(joined.size(), sizeof(buf) - 1);
+				memcpy(buf, joined.c_str(), n);
+				buf[n] = 0;
+
+				if (ImGui::InputTextMultiline("Text", buf, sizeof(buf),
+				        ImVec2(-1.0f, ImGui::GetTextLineHeight() * 6.0f)))
+				{
+					sign.lines.clear();
+					std::string line;
+					for (const char* c = buf; *c; ++c)
+					{
+						if (*c == '\n') { sign.lines.push_back(line); line.clear(); }
+						else if (*c != '\r') { line += *c; }
+					}
+					sign.lines.push_back(line);
+					changed = true;
+				}
+				ImGui::SetItemTooltip("What the sign says. One line per line.\n"
+				                      "Rebuilt as glyph geometry on the next frame.");
+			}
+
+			ImGui::Spacing();
+
+			// ---- font family and faces -----------------------------------
+			{
+				const std::string base = s_signFontBase(sign.font);
+				std::vector<std::string>& fonts = s_signFontList();
+
+				// Families only: a "_bold" sheet is reached through the Bold
+				// checkbox, not by picking it out of the list as its own font.
+				std::vector<const char*> items;
+				std::vector<std::string> families;
+				for (size_t i = 0; i < fonts.size(); ++i)
+					if (s_signFontBase(fonts[i]) == fonts[i])
+						families.push_back(fonts[i]);
+				int current = 0;
+				for (size_t i = 0; i < families.size(); ++i)
+				{
+					items.push_back(families[i].c_str());
+					if (families[i] == base) current = static_cast<int>(i);
+				}
+
+				if (!items.empty() &&
+				    ImGui::Combo("Font", &current, &items[0], static_cast<int>(items.size())))
+				{
+					sign.font = families[current];
+					changed = true;
+				}
+				if (items.empty())
+					ImGui::TextDisabled("No font sheets in content/texture/font/");
+				ImGui::SetItemTooltip("Bitmap font sheet baked by Tools/make_bitmap_font.py.\n"
+				                      "Bake a new family and press Rescan to see it here.");
+
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Rescan"))
+					s_signFontList(true);
+
+				// Bold is greyed without a sheet because weight is never
+				// synthesised -- smearing a bitmap glyph to fake it reads as a
+				// rendering fault. Italic stays available either way: the
+				// builder shears the regular face when there is no sheet, which
+				// reads as italic rather than as a bug.
+				const std::string family = s_signFontBase(sign.font);
+				const bool hasBold   = s_signFaceExists(family, "_bold");
+				const bool hasItalic = s_signFaceExists(family, "_italic");
+
+				ImGui::BeginDisabled(!hasBold);
+				if (ImGui::Checkbox("Bold", &sign.bold)) changed = true;
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip(hasBold
+					? "Uses the %s_bold sheet."
+					: "No %s_bold sheet baked. Bake one with\n"
+					  "Tools/make_bitmap_font.py to enable this.", family.c_str());
+
+				ImGui::SameLine();
+				if (ImGui::Checkbox("Italic", &sign.italic)) changed = true;
+				ImGui::SetItemTooltip(hasItalic
+					? "Uses the %s_italic sheet."
+					: "No %s_italic sheet baked, so the regular face is\n"
+					  "sheared about 12 degrees instead. A real sheet is\n"
+					  "cleaner: the shear resamples the bitmap.", family.c_str());
+
+				// Which sheet the two checkboxes actually landed on. Worth
+				// showing: "roboto + bold + italic" can resolve to any of four
+				// sheets depending on what was baked, and a fallback is
+				// otherwise invisible until someone looks closely at the text.
+				bool synth = false;
+				const std::string face =
+					SignTextMesh::resolveFace(family, sign.bold, sign.italic, &synth);
+				ImGui::SameLine();
+				ImGui::TextDisabled("-> %s%s", face.c_str(), synth ? " + shear" : "");
+				ImGui::SetItemTooltip("The sheet this resolves to, after falling back\n"
+				                      "through whatever faces the family has baked.");
+			}
+
+			ImGui::Spacing();
+
+			// ---- colour ---------------------------------------------------
+			{
+				float col[3] = { sign.color.r, sign.color.g, sign.color.b };
+				if (ImGui::ColorEdit3("Ink", col))
+				{
+					sign.color.r = col[0]; sign.color.g = col[1]; sign.color.b = col[2];
+					changed = true;
+				}
+				ImGui::SetItemTooltip("Colour of the lettering. The font sheet is white,\n"
+				                      "so this is the only thing colouring the text.");
+
+				// Read-only: stamped from the board's lightmap at bake time.
+				// Shown because a sign that looks too dark in a baked room is
+				// otherwise a mystery.
+				float baked[3] = { sign.bakedTint.r, sign.bakedTint.g, sign.bakedTint.b };
+				ImGui::BeginDisabled(true);
+				ImGui::ColorEdit3("Baked Tint", baked, ImGuiColorEditFlags_NoInputs);
+				ImGui::EndDisabled();
+				ImGui::SameLine();
+				ImGui::TextDisabled(sign.tintStamped ? "(from lightmap)" : "(not baked yet)");
+				ImGui::SetItemTooltip("Multiplied into the ink so text does not float unlit in a\n"
+				                      "baked room. Stamped by the lightmap bake, so it goes stale\n"
+				                      "exactly like the lightmap: move the sign, re-bake.");
+			}
+
+			ImGui::Spacing();
+			ImGui::Separator();
+			ImGui::Spacing();
+
+			// ---- size, which is the whole point ---------------------------
+			if (ImGui::SliderFloat("Cap Height", &sign.capHeight, 0.01f, 0.5f, "%.3f m"))
+				changed = true;
+			ImGui::SetItemTooltip("Height of a capital letter, in METRES.\n"
+			                      "INDEPENDENT of the entity's scale: resize the board and\n"
+			                      "the lettering stays exactly this tall. That is the point\n"
+			                      "of the component.");
+			ImGui::SameLine();
+			ImGui::TextDisabled("%.0f mm", sign.capHeight * 1000.0f);
+
+			{
+				const char* aligns[] = { "Left", "Centre", "Right" };
+				if (ImGui::Combo("Align", &sign.align, aligns, 3)) changed = true;
+				ImGui::SetItemTooltip("How lines sit relative to each other, and which edge of\n"
+				                      "the block the anchor pins: Left keeps the left edge put\n"
+				                      "as the text grows, Centre keeps the middle put.\n"
+				                      "Use Anchor U to move the block across the board.");
+			}
+
+			if (ImGui::SliderFloat("Line Spacing", &sign.lineSpacing, 0.5f, 3.0f, "%.2f"))
+				changed = true;
+			ImGui::SetItemTooltip("Multiples of the font sheet's own line height.");
+
+			if (ImGui::SliderFloat("Tracking", &sign.tracking, -0.3f, 1.0f, "%.3f"))
+				changed = true;
+			ImGui::SetItemTooltip("Extra space between glyphs, as a fraction of cap height.\n"
+			                      "Negative tightens.");
+
+			ImGui::Spacing();
+			ImGui::Separator();
+			ImGui::Spacing();
+
+			// ---- placement on the face ------------------------------------
+			if (ImGui::SliderFloat("Anchor U", &sign.anchorU, -1.0f, 1.0f, "%.2f"))
+				changed = true;
+			ImGui::SetItemTooltip("Across the face: 0 centre, -1 and +1 the edges.\n"
+			                      "A FRACTION of the board, so it survives a resize.");
+
+			if (ImGui::SliderFloat("Anchor V", &sign.anchorV, -1.0f, 1.0f, "%.2f"))
+				changed = true;
+			ImGui::SetItemTooltip("Up the face: 0 centre, -1 bottom, +1 top.\n"
+			                      "A FRACTION of the board, so it survives a resize.");
+
+			if (ImGui::SliderFloat("Surface Offset", &sign.surfaceOffset, 0.0f, 0.05f, "%.4f m"))
+				changed = true;
+			ImGui::SetItemTooltip("How far the text floats off the board, in metres.\n"
+			                      "Scale-compensated, so it stays this far out on a big board.\n"
+			                      "Raise it if the lettering shimmers against the surface.");
+
+			{
+				const char* axes[] = { "Auto (thinnest)", "X", "Y", "Z" };
+				int axisIdx = sign.faceAxis + 1;   // -1 auto -> 0
+				if (ImGui::Combo("Face Axis", &axisIdx, axes, 4))
+				{
+					sign.faceAxis = axisIdx - 1;
+					changed = true;
+				}
+				ImGui::SetItemTooltip("Which axis is the board's normal. Auto picks the thinnest\n"
+				                      "side of the bounding box, which is right for any plank or\n"
+				                      "plate. Override it for a cube or an odd mesh.");
+			}
+
+			if (ImGui::Checkbox("Flip Face", &sign.flipFace)) changed = true;
+			ImGui::SetItemTooltip("Put the text on the other side. A blank board is symmetric,\n"
+			                      "so nothing in the mesh says which side is the front.");
+
+			ImGui::Spacing();
+			ImGui::Separator();
+			ImGui::Spacing();
+
+			// ---- wrapping, sides, range -----------------------------------
+			if (ImGui::Checkbox("Two Sided", &sign.twoSided)) changed = true;
+			ImGui::SetItemTooltip("Mirrored copy of the text on the far face, so a hanging\n"
+			                      "sign reads from both sides. Doubles the glyph count.");
+
+			if (ImGui::SliderFloat("Max Width", &sign.maxWidth, 0.0f, 1.0f, "%.2f"))
+				changed = true;
+			ImGui::SetItemTooltip("Word wrap, as a fraction of the board's width; 0 never wraps.\n"
+			                      "The one setting a resize reaches: the letters keep their size\n"
+			                      "on a wider board, but more of them fit on a line, so the text\n"
+			                      "reflows. A word too long to fit is broken mid-word.");
+			ImGui::SameLine();
+			ImGui::TextDisabled(sign.maxWidth > 0.0f ? "wrapping" : "off");
+
+			if (ImGui::SliderFloat("Fade Distance", &sign.fadeDistance, 0.0f, 100.0f, "%.0f m"))
+				changed = true;
+			ImGui::SetItemTooltip("Hide the text past this range; 0 never hides. Small lettering\n"
+			                      "is a few pixels of noise at distance. The board itself stays.");
+
+			ImGui::Spacing();
+			ImGui::Separator();
+			ImGui::Spacing();
+			ImGui::Text("Glyph node: %s", sign.textNode ? "built" : "none");
+
+			// One flag for every field: a sign's mesh is a few hundred verts,
+			// so rebuilding on a keystroke is cheaper than tracking which
+			// fields need geometry and which only need a transform.
+			if (changed)
+				sign.dirty = true;
+
 			break;
 		}
 	case ENTITY_COMPONENT::CLOTH:
@@ -3447,6 +3976,7 @@ void EditorInterface::add_component(ENTITY_COMPONENT component, anax::Entity& en
 	case ENTITY_COMPONENT::SKYBOX:              entity.addComponent<SkyboxComponent>();            break;
 	case ENTITY_COMPONENT::CONSTRAINT:          entity.addComponent<ConstraintComponent>();        break;
 	case ENTITY_COMPONENT::CLOTH:               entity.addComponent<ClothComponent>();             break;
+	case ENTITY_COMPONENT::SIGN:                entity.addComponent<SignComponent>();              break;
 	}
 }
 
@@ -3486,6 +4016,7 @@ bool EditorInterface::has_component(ENTITY_COMPONENT component, anax::Entity& en
 	case ENTITY_COMPONENT::SKYBOX:              return entity.hasComponent<SkyboxComponent>();
 	case ENTITY_COMPONENT::CONSTRAINT:          return entity.hasComponent<ConstraintComponent>();
 	case ENTITY_COMPONENT::CLOTH:               return entity.hasComponent<ClothComponent>();
+	case ENTITY_COMPONENT::SIGN:                return entity.hasComponent<SignComponent>();
 	default:                                    return false;
 	}
 }

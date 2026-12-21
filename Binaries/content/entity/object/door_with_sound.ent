@@ -100,7 +100,7 @@
                 <sounds>
                     <value0>
                         <name>open</name>
-                        <file>content/sound/effect/switch7.wav</file>
+                        <file>content/sound/effect/door_open_1.wav</file>
                         <loop>0</loop>
                         <minDist>5</minDist>
                         <volume>100</volume>
@@ -108,14 +108,23 @@
                         <startPaused>1</startPaused>
                     </value0>
                     <value1>
-                        <name>close</name>
-                        <file>content/sound/effect/switch7.wav</file>
+                        <name>open2</name>
+                        <file>content/sound/effect/door_open_2.wav</file>
                         <loop>0</loop>
                         <minDist>5</minDist>
                         <volume>100</volume>
                         <is3D>1</is3D>
                         <startPaused>1</startPaused>
                     </value1>
+                    <value2>
+                        <name>close</name>
+                        <file>content/sound/effect/door_close.wav</file>
+                        <loop>0</loop>
+                        <minDist>5</minDist>
+                        <volume>100</volume>
+                        <is3D>1</is3D>
+                        <startPaused>1</startPaused>
+                    </value2>
                 </sounds>
             </value0>
         </sound>

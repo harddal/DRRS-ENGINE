@@ -64,6 +64,24 @@ void refreshTextureBrowser();
 // (the image was rewritten on disk).
 void invalidateTextureThumbnail(const std::string& fullPath);
 
+// Defined in EditorInterface_Assets.cpp — cold-fill benchmark for the texture
+// browser's icon loader, behind the `thumbbench` console command. Frees every
+// thumbnail it owns first, so a run always starts cold, then times the folder
+// down both the old synchronous path and the worker pipeline.
+std::string thumbnailBenchmark(const std::string& folder, int limit);
+
+// Defined in EditorInterface_Assets.cpp — the `thumbcache` console command:
+// no argument reports the icon cache's size on disk and how many icons are
+// live, "clear" deletes the files, "off"/"on" switch the disk cache for A/B
+// timing, "cap <n>" sets how many icons may be live at once.
+std::string thumbnailCacheCommand(const std::string& arg);
+
+// Defined in EditorInterface_Assets.cpp — joins the thumbnail decode workers and
+// drops anything still in flight. MUST run before the video driver goes away: a
+// worker mid-decode holds an IImage the driver allocated. Restartable; the
+// browser spins the pool back up on the next icon it needs.
+void shutdownTextureThumbnails();
+
 // Defined in EditorInterface_ScriptEditor.cpp — renders any pending script
 // editor modals at the top level, above all docked windows.
 void drawScriptEditorPopups();

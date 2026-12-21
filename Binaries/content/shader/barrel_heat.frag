@@ -645,14 +645,41 @@ void main()
     // Metallic surfaces have no diffuse — suppress it proportionally
     float diffuseFactor = 1.0 - metallic;
 
-    // Baked lightmap replaces the ambient floor when present.
-    // Dynamic lights still add on top, so explosions / flashlights remain visible
-    // on lightmapped surfaces.
+    // Baked lightmap ADDS to the dynamic lighting; scene ambient stays the floor.
+    //
+    // It used to be max(bakedLight, diffuseAccum), which made a baked room and a
+    // dynamic light COMPETE: a flashlight or an explosion only showed where it
+    // out-ran the bake. LM_STATIC lights never reach the clustered buffer or the
+    // fallback arrays (RenderSystem only calls addLightSceneNode for LM_DYNAMIC /
+    // LM_DYNAMIC_SHADOW, and ClusteredLightManager gathers ESNT_LIGHT nodes), so
+    // summing the two cannot double-count a light.
+    //
+    // Ambient keeps the max() treatment, so every scene WITHOUT a lightmap is
+    // pixel-identical to before: there, lightmapLight is zero.
+    //
     // Occlusion attenuates ambient/baked light only — direct lighting already
     // has shadows, and multiplying it again double-darkens creases.
-    vec3 bakedLight = ((uHasLightmap > 0.5)
-        ? pow(texture2D(tLightmap, vLightmapUV).rgb, vec3(2.2)) + uAmbientColor
-        : uAmbientColor) * occlusion;
+    vec3 lightmapLight = vec3(0.0);
+    if (uHasLightmap > 0.5)
+    {
+        vec4 lm = texture2D(tLightmap, vLightmapUV);
+        // RGB is sRGB-encoded and divided by a per-lightmap scale; ALPHA carries
+        // 1/scale so a bake may exceed 1.0 (see LightmapBaker::uploadLightmap).
+        // Maps baked before that encoding stored linear RGB with alpha = 255,
+        // which gives scale 1.0 and decodes exactly as this line always did.
+        // The scale is constant across the texture, so bilinear taps and mips
+        // interpolate it exactly — unlike a per-texel RGBM multiplier.
+        lightmapLight = pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
+    }
+
+    // Gate source for the env map below: the total baked irradiance BEFORE
+    // occlusion. envSample is already multiplied by occlusion, so folding it in
+    // here too would darken creases twice.
+    vec3  bakedLightRaw = lightmapLight + uAmbientColor;
+    float bakedLum      = dot(bakedLightRaw, vec3(0.2126, 0.7152, 0.0722));
+
+    vec3 ambientLight = uAmbientColor * occlusion;
+    vec3 bakedDiffuse = lightmapLight * occlusion;
 
     // --- Environment map reflection (ambient specular) ---
     // Samples the equirectangular env map using the world-space reflection vector.
@@ -692,12 +719,15 @@ void main()
         float roughFade   = (1.0 - roughness) * (1.0 - roughness);
         // Gate env map by scene ambient — fully off at true black, fully on above ~#0D0D0D.
         // Linear scale was too aggressive (12% at #1E1E1E); smoothstep gives a clean on/off.
-        float ambientLum = dot(uAmbientColor, vec3(0.2126, 0.7152, 0.0722));
+        // Gate on the BAKED light, not on uAmbientColor. A properly lightmapped
+        // room sets ambient near-black and lets the bake carry the light, which
+        // used to switch the env map — the only specular a baked surface had —
+        // fully off exactly where it was needed.
         specularAccum += envSample * envF * roughFade * occlusion
-                       * smoothstep(0.0, 0.05, ambientLum);
+                       * smoothstep(0.0, 0.05, bakedLum);
     }
 
-    vec3 color = albedo * max(bakedLight, diffuseAccum) * diffuseFactor
+    vec3 color = albedo * (max(ambientLight, diffuseAccum) + bakedDiffuse) * diffuseFactor
                + specularAccum;
 
     // Fresnel rim — view-angle glow for glassy/crystal surfaces.

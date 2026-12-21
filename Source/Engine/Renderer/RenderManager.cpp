@@ -26,6 +26,7 @@
 #include "Engine/Interface/ImTransformControl.h"
 
 #include <SSkinMeshBuffer.h>
+#include <irrlicht/source/Irrlicht/COpenGLDriver.h>
 
 #include <IMGUI/backends/imgui_impl_opengl3.h>
 #include <IMGUI/backends/imgui_impl_win32.h>
@@ -333,9 +334,76 @@ float ShaderMaterialManager::cutoutRef(const irr::video::SMaterial& material)
 // Legacy per-object lighting: gather the 8 closest lights on the CPU and upload
 // them as uniform arrays. Used for preview scenes and as the fallback when
 // clustered lighting is disabled or below the driver feature floor.
+// Prop icon bake rig. gatherClosestLights() uploads VIEW-space positions, so a
+// rig expressed in view space is camera-relative by construction: every icon
+// gets the same three-quarter key/fill/rim regardless of where the orbit camera
+// ended up. Positions are multiples of the camera distance, which PropIconCache
+// publishes here because it varies with the mesh's bounding sphere.
+static float s_iconRigDistance = 1.0f;
+
+
+static void uploadIconLightUniforms(IMaterialRendererServices* services)
+{
+    static constexpr int MAX_LIGHTS = 8;
+    const float D = s_iconRigDistance;
+
+    // {view-space position / D, r, g, b}. The subject sits at view-space
+    // (0, 0, -D); +Z is behind the camera, so a positive Z puts a light in
+    // front of the subject.
+    // Intensities are high for a scene light because an icon never reaches the
+    // tonemapper: drawScene's post chain owns exposure and the sRGB encode for
+    // everything else, and the icon pass writes straight to an 8-bit target.
+    // PropIconCache gamma-encodes on readback; the exposure has to come from here.
+    static const float rig[3][7] = {
+        { -0.90f,  1.05f,  0.35f,  1.75f, 1.70f, 1.61f },  // key, upper left, warm
+        {  1.15f, -0.15f,  0.45f,  0.62f, 0.68f, 0.82f },  // fill, lower right, cool
+        {  0.30f,  0.75f, -2.10f,  0.78f, 0.78f, 0.84f },  // rim, behind the subject
+    };
+
+    float lightPos     [MAX_LIGHTS * 3] = {};
+    float lightColor   [MAX_LIGHTS * 4] = {};
+    float lightRadius  [MAX_LIGHTS]     = {};
+    float lightDir     [MAX_LIGHTS * 3] = {};
+    float lightIsSpot  [MAX_LIGHTS]     = {};
+    float lightCosOuter[MAX_LIGHTS]     = {};
+    float lightCosInner[MAX_LIGHTS]     = {};
+
+    for (int i = 0; i < 3; ++i)
+    {
+        lightPos[i * 3 + 0] = rig[i][0] * D;
+        lightPos[i * 3 + 1] = rig[i][1] * D;
+        lightPos[i * 3 + 2] = rig[i][2] * D - D; // subject is at -D, not the origin
+        lightColor[i * 4 + 0] = rig[i][3];
+        lightColor[i * 4 + 1] = rig[i][4];
+        lightColor[i * 4 + 2] = rig[i][5];
+        lightColor[i * 4 + 3] = 1.0f;
+        lightRadius[i] = D * 8.0f;   // wide enough that falloff never darkens the subject
+    }
+
+    services->setPixelShaderConstant("uLightPos[0]",      lightPos,      MAX_LIGHTS * 3);
+    services->setPixelShaderConstant("uLightColor[0]",    lightColor,    MAX_LIGHTS * 4);
+    services->setPixelShaderConstant("uLightRadius[0]",   lightRadius,   MAX_LIGHTS);
+    services->setPixelShaderConstant("uLightDir[0]",      lightDir,      MAX_LIGHTS * 3);
+    services->setPixelShaderConstant("uLightIsSpot[0]",   lightIsSpot,   MAX_LIGHTS);
+    services->setPixelShaderConstant("uLightCosOuter[0]", lightCosOuter, MAX_LIGHTS);
+    services->setPixelShaderConstant("uLightCosInner[0]", lightCosInner, MAX_LIGHTS);
+    float fLightCount = 3.0f;
+    services->setPixelShaderConstant("uLightCount", &fLightCount, 1);
+}
+
 static void uploadClosestLightUniforms(IMaterialRendererServices* services, IVideoDriver* driver)
 {
     static constexpr int MAX_LIGHTS = 8;
+
+    // An icon must look the same whatever map is loaded, so it never gathers
+    // from the world -- gatherClosestLights() reads the MAIN scene manager, and
+    // the icon subject sits at the origin, where it would pick up whatever
+    // lights happen to be near the map's centre.
+    if (RenderManager::Get()->isRenderingIcon())
+    {
+        uploadIconLightUniforms(services);
+        return;
+    }
 
     // Object world-space position comes from the current WORLD transform origin
     vector3df objectPos = driver->getTransform(ETS_WORLD).getTranslation();
@@ -839,6 +907,17 @@ void RenderManager::updatePerFrameUBO(bool useClusters)
     d.ambientColor[1] = ambLight.getGreen();
     d.ambientColor[2] = ambLight.getBlue();
     d.hasShadow  = m_shadowMapRTT ? static_cast<float>(m_shadowCount) : 0.0f;
+
+    // Icon bake: fixed ambient, no shadows. The main scene manager's ambient is
+    // black (the per-pixel shader owns ambient), so without this every icon
+    // would be lit by the rig alone and read as near-silhouette in its shadows.
+    if (m_renderingIcon)
+    {
+        d.ambientColor[0] = 0.46f;
+        d.ambientColor[1] = 0.47f;
+        d.ambientColor[2] = 0.52f;
+        d.hasShadow = 0.0f;
+    }
     d.shadowBias = m_shadowBias;
 
     // Per-slot shadow matrices + atlas rects (filled by drawShadowPass; this
@@ -1308,6 +1387,7 @@ void RenderManager::drawShadowPass()
     // so the editor checkbox takes effect immediately and a removed prop can
     // never leave a dangling node pointer behind.
     m_nonShadowCasters.clear();
+    m_nonShadowCasters.insert(m_permanentNonShadowCasters.begin(), m_permanentNonShadowCasters.end());
     if (PropManager::Get())
         PropManager::Get()->collectNonShadowCasters(m_nonShadowCasters);
 
@@ -1963,6 +2043,17 @@ void RenderManager::drawHairBlendPass()
 // smooth — neighbouring texels on one surface differ by a fraction of a percent —
 // while a shaded render carries albedo texture detail and is one to two orders of
 // magnitude noisier. That number is printed below.
+void RenderManager::registerNonShadowCaster(irr::scene::ISceneNode* node)
+{
+    if (node)
+        m_permanentNonShadowCasters.insert(node);
+}
+
+void RenderManager::unregisterNonShadowCaster(irr::scene::ISceneNode* node)
+{
+    m_permanentNonShadowCasters.erase(node);
+}
+
 void RenderManager::dumpShadowAtlas()
 {
     if (!m_shadowMapRTT || !GLExt::ActiveTexture)
@@ -2429,6 +2520,20 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
         cereal::XMLInputArchive render_config(ifs_render);
 
         render_config(m_configuration);
+
+        // A later addition, so it lives OUTSIDE value0 (see the note in
+        // RenderConfiguration::serialize). A config written before this setting
+        // existed simply has no such node; that throw is expected and must not
+        // reach the outer handler, which would discard every other setting.
+        try
+        {
+            render_config(cereal::make_nvp("textureQuality", m_configuration.textureQuality));
+        }
+        catch (cereal::Exception&)
+        {
+            m_configuration.textureQuality = RenderConfiguration().textureQuality;
+            spdlog::info("render.xml predates textureQuality; defaulting to Full");
+        }
     }
     catch (cereal::Exception& ex)
     {
@@ -2440,6 +2545,7 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
         cereal::XMLOutputArchive render_config(ofs_render);
 
         render_config(m_configuration);
+        render_config(cereal::make_nvp("textureQuality", m_configuration.textureQuality));
     }
 
 	if (!Utility::GetCmdlOptionExists(args, "editor") || m_configuration.mode >= 0)
@@ -2494,6 +2600,10 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
 
     // Device creation made the GL context current — resolve modern entry points now.
     GLExt::load();
+
+    // Before any content loads: every texture uploaded from here on is clamped
+    // to the configured quality cap.
+    applyTextureQuality(m_configuration.textureQuality);
 
     // A/B isolation switch: restore pre-soft-particle fixed-function materials.
     m_softParticleShaderEnabled = !Utility::GetCmdlOptionExists(args, "nosoftparticles");
@@ -2588,6 +2698,7 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
     m_barrelHeatCallback = new BarrelHeatShaderCallback;
     m_terrainCallback    = new TerrainShaderCallback;
     m_skinCallback       = new SkinShaderCallback;
+    m_signTextCallback   = new SignTextShaderCallback;
     m_hairCallback       = new HairShaderCallback;
     m_hairBlendCallback  = new HairShaderCallback;
     m_hairBlendCallback->setBlendPass(true);
@@ -3485,6 +3596,28 @@ void RenderManager::draw(f32 dt)
     }
     // --- End preview pass ---
 
+    // --- Prop icon bake pass ---
+    // The same single-node scene drawn twice, over black and over white, so
+    // PropIconCache can difference the two into a matte (see setIconScene).
+    if (m_iconSM && m_iconRTTBlack && m_iconRTTWhite)
+    {
+        m_renderingPreview = true;   // same legacy-light/no-prepass concessions
+        m_renderingIcon    = true;
+        updatePerFrameUBO(false);
+
+        m_driver->setRenderTarget(m_iconRTTBlack, true, true, SColor(255, 0, 0, 0));
+        m_iconSM->drawAll();
+        m_driver->setRenderTarget(m_iconRTTWhite, true, true, SColor(255, 255, 255, 255));
+        m_iconSM->drawAll();
+
+        m_driver->setRenderTarget(nullptr, false, false);
+        m_renderingIcon    = false;
+        m_renderingPreview = false;
+        updatePerFrameUBO(clustersOn);
+        ++m_iconRenderCount;
+    }
+    // --- End prop icon bake pass ---
+
     // Redirect 3D scene into the RGBA16F scene RTT for post-processing
     if (m_sceneRTT)
     {
@@ -4122,6 +4255,25 @@ void RenderManager::createDefaultShaders()
             spdlog::error("RenderManager: {} FAILED to build - buffers assigned the "
                           "{} shader will render wrong", "skin.frag", "skin");
         ShaderMaterialManager::add(skinShader);
+    }
+
+    // Sign text shader — phong_perpixel plus one tint multiply into albedo,
+    // for the glyph geometry SignTextMesh generates. Same alpha-tested base as
+    // phong_perpixel_masked, so the lettering stays in the SOLID pass with
+    // depth writes and never sorts against the board it sits 2 mm in front of.
+    {
+        ShaderMaterial signText("sign_text");
+        signText.material = m_gpu->addHighLevelShaderMaterialFromFiles(
+            "content/shader/phong_perpixel.vert", "main", EVST_VS_2_0,
+            "content/shader/sign_text.frag",      "main", EPST_PS_2_0,
+            m_signTextCallback, EMT_TRANSPARENT_ALPHA_CHANNEL_REF, 0, EGSL_DEFAULT);
+        // Prepass cut-out at the same 0.5 the fixed-function alpha test uses,
+        // so the depth prepass carves the same glyph shapes the shaded pass draws.
+        signText.alphaCutoff = 0.5f;
+        if (signText.material < 0)
+            spdlog::error("RenderManager: sign_text FAILED to build - sign lettering "
+                          "will render wrong");
+        ShaderMaterialManager::add(signText);
     }
 
     // Hair shader — Kajiya-Kay dual anisotropic specular over the same
@@ -5418,6 +5570,27 @@ void RenderManager::setPreviewScene(irr::scene::ISceneManager* sm, irr::video::I
     m_previewRTT = rtt;
 }
 
+void RenderManager::setIconRigDistance(float d)
+{
+    s_iconRigDistance = (d > 0.0001f) ? d : 1.0f;
+}
+
+void RenderManager::setIconScene(irr::scene::ISceneManager* sm,
+                                 irr::video::ITexture* rttBlack,
+                                 irr::video::ITexture* rttWhite)
+{
+    m_iconSM       = sm;
+    m_iconRTTBlack = rttBlack;
+    m_iconRTTWhite = rttWhite;
+}
+
+void RenderManager::clearIconScene()
+{
+    m_iconSM       = nullptr;
+    m_iconRTTBlack = nullptr;
+    m_iconRTTWhite = nullptr;
+}
+
 void RenderManager::clearPreviewScene()
 {
     m_previewSM  = nullptr;
@@ -5676,6 +5849,7 @@ void RenderManager::saveConfiguration(RenderConfiguration& configuration)
 
 	m_configuration = configuration;
 	render_config(configuration);
+	render_config(cereal::make_nvp("textureQuality", configuration.textureQuality));
 }
 
 void RenderManager::getResolutionFromMode(int aspect, int mode, int& width, int& height)
@@ -6250,4 +6424,181 @@ void RenderManager::drawTransparentPass()
     irr::video::SMaterial restore;
     restore.ZWriteEnable = true;
     m_driver->setMaterial(restore);
+}
+
+// ---------------------------------------------------------------------------
+// Texture quality
+// ---------------------------------------------------------------------------
+
+int RenderManager::textureQualityCap(int quality)
+{
+    // Each step is a quarter of the memory of the one above it. "Full" is not a
+    // number: it leaves whatever the card reported, so a future 8K asset is not
+    // silently cut by a constant written today.
+    switch (quality)
+    {
+    case TQ_HIGH:   return 2048;
+    case TQ_MEDIUM: return 1024;
+    case TQ_LOW:    return 512;
+    default:        return 0;
+    }
+}
+
+const char* RenderManager::textureQualityName(int quality)
+{
+    switch (quality)
+    {
+    case TQ_HIGH:   return "High (2048)";
+    case TQ_MEDIUM: return "Medium (1024)";
+    case TQ_LOW:    return "Low (512)";
+    default:        return "Full";
+    }
+}
+
+void RenderManager::setTextureCapEnabled(bool enabled)
+{
+    if (!m_driver || m_driver->getDriverType() != irr::video::EDT_OPENGL)
+        return;
+
+    irr::video::COpenGLDriver* gl = static_cast<irr::video::COpenGLDriver*>(m_driver);
+    if (m_hwMaxTextureSize == 0)
+        m_hwMaxTextureSize = gl->MaxTextureSize;
+
+    const int cap = enabled ? textureQualityCap(m_configuration.textureQuality) : 0;
+    gl->MaxTextureSize = (cap > 0)
+        ? core::min_((irr::u32)cap, m_hwMaxTextureSize)
+        : m_hwMaxTextureSize;
+}
+
+void RenderManager::setTextureCapOverride(int px)
+{
+    if (!m_driver || m_driver->getDriverType() != irr::video::EDT_OPENGL)
+        return;
+
+    irr::video::COpenGLDriver* gl = static_cast<irr::video::COpenGLDriver*>(m_driver);
+    if (m_hwMaxTextureSize == 0)
+        m_hwMaxTextureSize = gl->MaxTextureSize;
+
+    if (px <= 0)
+    {
+        setTextureCapEnabled(true);
+        return;
+    }
+    gl->MaxTextureSize = core::min_((irr::u32)px, m_hwMaxTextureSize);
+}
+
+void RenderManager::applyTextureQuality(int quality)
+{
+    if (quality < 0 || quality >= TQ_COUNT)
+        quality = TQ_FULL;
+
+    // Store it before the driver check: setTextureCapEnabled() reads this field
+    // to restore the cap after a ScopedUncappedTextures, and saveConfiguration()
+    // writes it, so the two must agree even where the cap itself cannot be set.
+    m_configuration.textureQuality = quality;
+
+    // Only the OpenGL driver keeps the cap in a reachable member; on anything
+    // else this is a no-op rather than an error, since the setting is advisory.
+    if (!m_driver || m_driver->getDriverType() != irr::video::EDT_OPENGL)
+        return;
+
+    irr::video::COpenGLDriver* gl = static_cast<irr::video::COpenGLDriver*>(m_driver);
+
+    // Latch the hardware limit on the first call, before anything has moved it.
+    if (m_hwMaxTextureSize == 0)
+        m_hwMaxTextureSize = gl->MaxTextureSize;
+
+    const int cap = textureQualityCap(quality);
+    gl->MaxTextureSize = (cap > 0)
+        ? core::min_((irr::u32)cap, m_hwMaxTextureSize)
+        : m_hwMaxTextureSize;
+
+    spdlog::info("Texture quality: {} — upload cap {} px (hardware max {})",
+                 textureQualityName(quality), gl->MaxTextureSize, m_hwMaxTextureSize);
+}
+
+// ---------------------------------------------------------------------------
+// VRAM accounting
+// ---------------------------------------------------------------------------
+
+const RenderManager::VramStats& RenderManager::vramStats()
+{
+    // 500 ms. The texture cache only changes on a load, and the driver's own
+    // figure is a round-trip that can sync the pipeline on some drivers, so
+    // there is nothing to gain from asking every frame — and a number that
+    // flickers faster than it can be read is worse than useless anyway.
+    const irr::u32 nowMs = m_device ? m_device->getTimer()->getRealTime() : 0;
+    if (m_vramStatsAtMs != 0 && nowMs - m_vramStatsAtMs < 500)
+        return m_vramStats;
+    m_vramStatsAtMs = nowMs ? nowMs : 1;
+
+    VramStats s;
+
+    if (m_driver)
+    {
+        const irr::u32 count = m_driver->getTextureCount();
+        for (irr::u32 i = 0; i < count; ++i)
+        {
+            irr::video::ITexture* t = m_driver->getTextureByIndex(i);
+            if (!t)
+                continue;
+
+            // getSize() is the padded, uploaded size (Irrlicht rounds up to a
+            // power of two on drivers that need it), which is what the card
+            // actually holds — getOriginalSize() would under-report.
+            const irr::core::dimension2d<irr::u32>& dim = t->getSize();
+            const irr::u32 bpp =
+                irr::video::IImage::getBitsPerPixelFromFormat(t->getColorFormat()) / 8;
+
+            irr::u64 bytes = (irr::u64)dim.Width * dim.Height * bpp;
+
+            // A full mip chain adds a third: 1 + 1/4 + 1/16 + ... -> 4/3. The
+            // exact sum of max(w>>i,1) x max(h>>i,1) is a touch larger once a
+            // dimension clamps at 1, which matters only for strip textures.
+            if (t->hasMipMaps())
+                bytes += bytes / 3;
+
+            if (t->isRenderTarget())
+            {
+                ++s.targetCount;
+                s.targetBytes += bytes;
+            }
+            else
+            {
+                ++s.textureCount;
+                s.textureBytes += bytes;
+            }
+        }
+    }
+
+    // Driver-reported adapter memory. Rather than parse GL_EXTENSIONS — which
+    // a core profile will not even hand back — just ask and see whether the
+    // enum was understood: an unsupported one raises GL_INVALID_ENUM and
+    // leaves the destination alone. Both vendors report in KB.
+    GLint nvTotal = -1, nvFree = -1;
+    while (glGetError() != GL_NO_ERROR) {}
+    glGetIntegerv(0x9047 /*GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX*/, &nvTotal);
+    if (glGetError() == GL_NO_ERROR)
+    {
+        glGetIntegerv(0x9049 /*GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX*/, &nvFree);
+        if (glGetError() != GL_NO_ERROR)
+            nvFree = -1;
+        s.gpuTotalKB = nvTotal;
+        s.gpuFreeKB  = nvFree;
+    }
+    else
+    {
+        // GL_ATI_meminfo writes four ints: total free, largest free block, and
+        // the same pair again for auxiliary memory. Only the first is wanted,
+        // and it is free memory only — the extension never reports a total.
+        GLint ati[4] = { -1, -1, -1, -1 };
+        while (glGetError() != GL_NO_ERROR) {}
+        glGetIntegerv(0x87FC /*TEXTURE_FREE_MEMORY_ATI*/, ati);
+        if (glGetError() == GL_NO_ERROR)
+            s.gpuFreeKB = ati[0];
+    }
+    while (glGetError() != GL_NO_ERROR) {}
+
+    m_vramStats = s;
+    return m_vramStats;
 }

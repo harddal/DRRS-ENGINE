@@ -43,6 +43,22 @@ namespace
             rot = tc.rotation;
         }
     }
+
+    // The entity's own size, as one number. A .psys only scales uniformly --
+    // one factor drives sprite size, emitter zones and launch speed -- while a
+    // transform scale is a vector, so collapse it to its mean: identical to the
+    // slider for a uniform scale, and a sane middle for a stretched one. Read
+    // from the node when there is one so a parented entity inherits its
+    // parent's scale too.
+    float entityScale(const TransformComponent& tc)
+    {
+        irr::core::vector3df s = tc.node
+            ? tc.node->getAbsoluteTransformation().getScale()
+            : tc.scale;
+
+        const float mean = (s.X + s.Y + s.Z) / 3.0f;
+        return mean > 0.0001f ? mean : 1.0f;
+    }
 }
 
 std::string ParticleSystem::effectKey(const ParticleComponent& pc)
@@ -268,7 +284,8 @@ void ParticleSystem::update(irr::f32 dt, bool gameMode)
         pm->setPosition(pc.handle, pos);
         pm->setRotation(pc.handle, rot);
 
-        const float wantScale = pc.scale > 0.0f ? pc.scale : 1.0f;
+        // Authored size * the size the entity was placed at.
+        const float wantScale = (pc.scale > 0.0f ? pc.scale : 1.0f) * entityScale(tc);
         if (wantScale != pc.appliedScale)
         {
             pm->setScale(pc.handle, wantScale);

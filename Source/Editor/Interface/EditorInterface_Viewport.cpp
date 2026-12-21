@@ -6,6 +6,7 @@
 
 #include "Editor/EditorState.h"
 #include "Editor/EditorViewport.h"
+#include "Editor/SpawnDragDrop.h"
 #include "Engine/Renderer/RenderManager.h"
 
 // The 3D viewport panel.
@@ -120,6 +121,13 @@ void EditorInterface::draw_window_viewport()
     // SetDrawlist() captures ImGui::GetWindowDrawList(), so anywhere else it would draw
     // underneath the docked panels and outside this window's clip rect.
     g_sceneInteractor.draw();
+
+    // Drag-and-drop placement from the Entity / Prop spawn menus. Both calls need
+    // this window current: the preview's coordinate readout is an ImGui draw, and
+    // BeginDragDropTargetCustom checks the hovered window against the current one.
+    SpawnDragDrop::drawDropPreview();
+    if (SpawnDragDrop::acceptViewportDrop() != SpawnDragDrop::DropResult::NONE)
+        showExclusivePanel(ExclusivePanel::ENTITY);
 
     ImGui::End();
 }

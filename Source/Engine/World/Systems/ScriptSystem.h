@@ -43,6 +43,10 @@ public:
     void update();
 	void updateHotReloadWatch();
 
+	// The prop pass of update(). Props carry their own ScriptInstance list (see
+	// StaticProp::scripts) because they are not ECS entities.
+	void updateProps();
+
     // Items: module = file stem, no hot reload.
     void compile(ScriptInstance& script);
 

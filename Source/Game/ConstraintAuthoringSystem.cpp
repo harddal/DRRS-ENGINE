@@ -270,6 +270,11 @@ void ConstraintAuthoringSystem::onEntityAdded(anax::Entity& entity)
 	cc.handle  = 0;
 	cc.state   = CS_PENDING;
 	cc.retries = 0;
+
+	// A pasted wire must build its own preview rather than believe the one the
+	// entity it was copied from had.
+	cc.previewWidth = -1.0f;
+	cc.previewStyle = -1;
 }
 
 void ConstraintAuthoringSystem::onEntityRemoved(anax::Entity& entity)
@@ -337,6 +342,116 @@ void ConstraintAuthoringSystem::resolvePending()
 	if (fromSave)
 		spdlog::info("ConstraintAuthoringSystem: {} authored constraint(s) bound to the save, {} gone before it",
 			bound, gone);
+}
+
+// --- Decorative wires (edit mode) -----------------------------------------------------
+//
+// A CT_DECOWIRE has no joint, so there is nothing for the editor to be careful
+// about: it can be built, moved and dropped at will. That is what lets a wire
+// be strung between two points and SEEN while it is being strung, instead of
+// only once play starts.
+//
+// Anchors are pushed into the live visual every frame rather than rebuilt, so
+// dragging either end (or the prop it hangs from) costs a few float writes. Only
+// a change of look — width or style — makes a new tube.
+void ConstraintAuthoringSystem::resolveDecorative()
+{
+	if (Engine::Get()->isGameMode())
+		return;
+
+	ConstraintManager& cm = ConstraintManager::get();
+
+	for (auto entity : getEntities())
+	{
+		auto& cc = entity.getComponent<ConstraintComponent>();
+		const entityid self = idOf(entity);
+
+		// Is cc.handle a slot THIS pass made? Checked in full every frame, and
+		// never assumed: a handle may be stale, may belong to a real constraint
+		// that resolvePending() owns, or may be a live joint from a game run
+		// that is still being torn down (GameManager::destroy() clears game mode
+		// before Engine::clearScene() drops the scene). A preview must only ever
+		// remove its own decorations.
+		const bool ours = cc.handle != 0 && cm.isValid(cc.handle)
+			&& cm.owner(cc.handle) == self && constraintIsDecorative(cm.type(cc.handle));
+
+		auto drop = [&]()
+		{
+			if (ours)
+			{
+				cm.remove(cc.handle);
+				cc.handle = 0;
+				cc.state  = CS_PENDING;
+			}
+			cc.previewWidth = -1.0f;
+			cc.previewStyle = -1;
+		};
+
+		core::vector3df pa, pb;
+
+		const bool wanted = constraintIsDecorative(cc.params.type)
+			&& cc.params.width > 0.0f
+			&& anchorToWorld(cc.attachA, cc.anchorA, pa)
+			&& anchorToWorld(cc.attachB, cc.anchorB, pb);
+
+		if (!wanted)
+		{
+			// Covers a type changed away from Wire, a width taken to 0 and an
+			// attach whose entity went: the preview goes with it.
+			drop();
+			continue;
+		}
+
+		// A new tube only when the look changed (or there is none yet).
+		if (!ours || cc.previewWidth != cc.params.width || cc.previewStyle != cc.params.style)
+		{
+			drop();
+
+			// The same end rule as build(), without its retries: a named
+			// physics body with a live actor is a real end (the wire follows
+			// it), anything else is a world point. anchorToWorld() above has
+			// already placed both anchors either way.
+			entityid endIds[2] = { _entity_null_value, _entity_null_value };
+			for (int i = 0; i < 2; ++i)
+			{
+				const std::string& n = i ? cc.attachB : cc.attachA;
+				if (n.empty())
+					continue;
+
+				anax::Entity* body = findNamed(n);
+				if (body && isPhysicsBody(*body) && body->getComponent<PhysicsComponent>().actor)
+					endIds[i] = idOf(*body);
+			}
+
+			ConstraintAttach a, b;
+			a.id = endIds[0]; a.point = pa;
+			b.id = endIds[1]; b.point = pb;
+
+			const ConstraintFrames frames = deriveFromClicks(cc.params, a, b, toPx(pa));
+
+			ConstraintManager::CreateOptions options;
+			options.owner      = self;
+			options.enabled    = true;
+			options.persistent = false; // edit mode writes no constraints.sav anyway
+
+			cc.handle = cm.createWorld(frames.desc, a.id, b.id, frames.worldA, frames.worldB,
+				options, nullptr);
+
+			if (cc.handle == kNoConstraint)
+			{
+				cc.state = CS_GONE;
+				continue;
+			}
+
+			cc.state        = CS_LIVE;
+			cc.previewWidth = cc.params.width;
+			cc.previewStyle = cc.params.style;
+		}
+
+		// Every frame: follow the anchors and the sag.
+		cm.setDecorAnchors(cc.handle, pa, pb,
+			std::max(kConstraintMinLength, pa.getDistanceFrom(pb) + cc.params.length));
+	}
 }
 
 bool ConstraintAuthoringSystem::build(anax::Entity& entity, ConstraintComponent& cc)
@@ -596,6 +711,10 @@ void ConstraintAuthoringSystem::validateOne(anax::Entity& entity, std::vector<Is
 		return;
 	}
 
+	// A decoration holds nothing up: every rule below about bodies, mass and
+	// collision is about a joint it does not have. Only its anchors matter.
+	const bool deco = constraintIsDecorative(type);
+
 	const bool oneBody = type == CT_KEEPUPRIGHT;
 	const std::string* names[2] = { &cc.attachA, &cc.attachB };
 	anax::Entity* bodies[2] = { nullptr, nullptr };
@@ -619,9 +738,22 @@ void ConstraintAuthoringSystem::validateOne(anax::Entity& entity, std::vector<Is
 				+ " entities are named '" + n + "' (the first is used)");
 
 		physics[i] = isPhysicsBody(*bodies[i]);
-		if (!physics[i])
+		if (!physics[i] && !deco)
 			issue(false, std::string("Attach ") + (i ? "B" : "A") + ": '" + n
 				+ "' has no Physics component - it will be treated as the world");
+	}
+
+	if (deco)
+	{
+		core::vector3df pa, pb;
+		if (!anchorToWorld(cc.attachA, cc.anchorA, pa) || !anchorToWorld(cc.attachB, cc.anchorB, pb))
+			return; // a missing name is already an error above
+
+		if (cc.params.width <= 0.0f)
+			issue(false, "Width is 0 - the wire is not drawn");
+		if (pa.getDistanceFrom(pb) < kConstraintMinLength)
+			issue(false, "both anchors are in the same place - nothing to draw");
+		return;
 	}
 
 	if (oneBody)
@@ -887,6 +1019,7 @@ void ConstraintAuthoringSystem::drawGizmo(anax::Entity& entity, bool emphasised)
 	case CT_ELASTIC:
 	case CT_HYDRAULIC:
 	case CT_MUSCLE:
+	case CT_DECOWIRE:
 	{
 		core::vector3df pa, pb;
 		const bool okA = anchorToWorld(cc.attachA, cc.anchorA, pa);
@@ -902,7 +1035,7 @@ void ConstraintAuthoringSystem::drawGizmo(anax::Entity& entity, bool emphasised)
 
 		const float span = pa.getDistanceFrom(pb);
 
-		if (type == CT_ROPE || type == CT_WINCH)
+		if (type == CT_ROPE || type == CT_WINCH || type == CT_DECOWIRE)
 		{
 			const float length = std::max(kConstraintMinLength, span + cc.params.length);
 			if (cc.params.rigid && type == CT_ROPE)

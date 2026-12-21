@@ -56,5 +56,11 @@
                 <data/>
             </value0>
         </script>
+        <logic>
+            <value0>
+                <isActivated>false</isActivated>
+                <receiver></receiver>
+            </value0>
+        </logic>
     </entity>
 </cereal>

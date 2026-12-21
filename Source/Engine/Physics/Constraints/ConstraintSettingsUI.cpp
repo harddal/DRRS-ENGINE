@@ -6,7 +6,8 @@
 
 const int kConstraintMenuOrder[CT_COUNT] = {
 	CT_WELD, CT_NOCOLLIDE, CT_AXIS, CT_BALLSOCKET, CT_SLIDER, CT_MOTOR,
-	CT_ROPE, CT_ELASTIC, CT_WINCH, CT_HYDRAULIC, CT_MUSCLE, CT_KEEPUPRIGHT
+	CT_ROPE, CT_ELASTIC, CT_WINCH, CT_HYDRAULIC, CT_MUSCLE, CT_KEEPUPRIGHT,
+	CT_DECOWIRE
 };
 
 namespace
@@ -31,6 +32,25 @@ namespace
 			return true;
 		}
 		return false;
+	}
+
+	// The look of a drawn rope or wire. Shared by every type that draws one.
+	bool styleCombo(ConstraintDesc& s)
+	{
+		bool changed = false;
+
+		if (ImGui::BeginCombo("Look", ropeStyleName(s.style)))
+		{
+			for (int r = 0; r < RS_COUNT; ++r)
+				if (ImGui::Selectable(ropeStyleName(r), r == s.style) && r != s.style)
+				{
+					s.style = r;
+					changed = true;
+				}
+			ImGui::EndCombo();
+		}
+
+		return changed;
 	}
 
 	void hint(const char* text)
@@ -99,6 +119,7 @@ const char* constraintHelp(int type)
 	case CT_HYDRAULIC:   return "A rod that extends and retracts each time its key is pressed.";
 	case CT_MUSCLE:      return "A rod that keeps extending and retracting while switched on.";
 	case CT_KEEPUPRIGHT: return "Click one prop: it holds the tilt it has now (stand it straight first with the gravity gun). It still turns freely about vertical.";
+	case CT_DECOWIRE:    return "Scenery only: a wire or rope that hangs between two points and holds nothing up. Both ends may be plain world geometry, so no physics prop is needed.";
 	default:             return "";
 	}
 }
@@ -152,18 +173,29 @@ bool drawConstraintSettings(ConstraintDesc& s, int flags)
 		changed |= ImGui::Checkbox("Rigid", &s.rigid);
 		hint("Pushes as well as pulls: a rod instead of a rope.");
 		changed |= ImGui::SliderFloat("Width", &s.width, 0.0f, 0.2f, "%.3f");
+		changed |= styleCombo(s);
+		break;
+
+	case CT_DECOWIRE:
+		changed |= ImGui::SliderFloat("Sag", &s.length, 0.0f, 20.0f, "%.2f");
+		hint("Slack added to the distance between the two ends - nothing pulls on a decorative "
+		     "wire, so this is exactly how much it droops. 0 = dead straight.");
+		changed |= ImGui::SliderFloat("Width", &s.width, 0.0f, 0.2f, "%.3f");
+		changed |= styleCombo(s);
 		break;
 
 	case CT_ELASTIC:
 		changed |= ImGui::SliderFloat("Stiffness", &s.stiffness, 10.0f, 20000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
 		changed |= ImGui::SliderFloat("Damping", &s.damping, 0.0f, 1000.0f, "%.0f");
 		changed |= ImGui::SliderFloat("Width", &s.width, 0.0f, 0.2f, "%.3f");
+		changed |= styleCombo(s);
 		break;
 
 	case CT_WINCH:
 		changed |= ImGui::SliderFloat("Speed (units/s)", &s.speed, 0.1f, 30.0f, "%.1f");
 		changed |= ImGui::SliderFloat("Extra length", &s.length, -2.0f, 20.0f, "%.2f");
 		changed |= ImGui::SliderFloat("Width", &s.width, 0.0f, 0.2f, "%.3f");
+		changed |= styleCombo(s);
 		break;
 
 	case CT_HYDRAULIC:
@@ -175,12 +207,14 @@ bool drawConstraintSettings(ConstraintDesc& s, int flags)
 		if (s.stiffness > 0.0f)
 			changed |= ImGui::SliderFloat("Damping", &s.damping, 0.0f, 1000.0f, "%.0f");
 		changed |= ImGui::SliderFloat("Width", &s.width, 0.0f, 0.2f, "%.3f");
+		changed |= styleCombo(s);
 		break;
 
 	case CT_MUSCLE:
 		changed |= ImGui::SliderFloat("Extends by", &s.length2, -10.0f, 10.0f, "%.2f");
 		changed |= ImGui::SliderFloat("Seconds per cycle", &s.speed, 0.1f, 10.0f, "%.2f");
 		changed |= ImGui::SliderFloat("Width", &s.width, 0.0f, 0.2f, "%.3f");
+		changed |= styleCombo(s);
 		break;
 
 	case CT_SLIDER:
@@ -257,8 +291,9 @@ bool drawConstraintSettings(ConstraintDesc& s, int flags)
 		}
 	}
 
-	// --- Common
-	if (t != CT_NOCOLLIDE && t != CT_KEEPUPRIGHT)
+	// --- Common. A decorative wire has no joint, so break strength and collision
+	// have nothing to act on.
+	if (t != CT_NOCOLLIDE && t != CT_KEEPUPRIGHT && !constraintIsDecorative(t))
 	{
 		ImGui::Spacing();
 		ImGui::Separator();

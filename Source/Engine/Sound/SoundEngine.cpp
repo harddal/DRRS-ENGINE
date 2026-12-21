@@ -12,7 +12,13 @@
 void SoundHandle::setPosition(float x, float y, float z)
 {
 	if (m_handle && m_engine)
-		m_engine->soloud().set3dSourcePosition(m_handle, x, y, -z);
+		m_engine->setVoicePosition(m_handle, irr::core::vector3df(x, y, z));
+}
+
+void SoundHandle::setRange(float minDist, float maxDist, int falloff, float rolloff)
+{
+	if (m_handle && m_engine)
+		m_engine->setVoice3dRange(m_handle, minDist, maxDist, falloff, rolloff);
 }
 
 void SoundHandle::stop()
@@ -435,6 +441,44 @@ void SoundEngine::setUnderwaterParams(float cutoffHz, float resonance)
 		SoLoud::BiquadResonantFilter::FREQUENCY, cutoffHz);
 	m_soloud.setFilterParameter(0, k_underwaterSlot,
 		SoLoud::BiquadResonantFilter::RESONANCE, resonance);
+}
+
+// --- Per-voice 3D range ---
+
+void SoundEngine::setVoicePosition(SoLoud::handle h, const irr::core::vector3df& pos)
+{
+	// Z negated: Irrlicht is left-handed, SoLoud right-handed. Same flip
+	// play3dOnBus() applies when the voice starts.
+	if (h)
+		m_soloud.set3dSourcePosition(h, pos.X, pos.Y, -pos.Z);
+}
+
+void SoundEngine::setVoice3dRange(SoLoud::handle h, float minDist, float maxDist, int falloff, float rolloff)
+{
+	if (!h) return;
+
+	// No isValidVoiceHandle() guard on purpose. A finished voice is not an
+	// error here -- emitters push their range every frame and a one-shot can end
+	// between two of them -- and SoLoud's own per-voice setters already ignore a
+	// stale handle (they match m3dData[ch].mHandle before writing). The validity
+	// check would only add an audio-mutex lock per emitter per frame, contending
+	// with the mixer thread for nothing.
+
+	// SoLoud divides by minDist in every model but NO_ATTENUATION, so it can
+	// never reach zero.
+	if (!(minDist > 0.0f)) minDist = 0.01f;
+
+	// "No far limit" -- the value loadOrGetSource() has always used for it.
+	if (!(maxDist > minDist)) maxDist = 100000.0f;
+
+	// A negative or zero factor would invert or flatten the curve.
+	if (!(rolloff > 0.0f)) rolloff = 1.0f;
+
+	if (falloff < 0 || falloff > int(SoLoud::AudioSource::EXPONENTIAL_DISTANCE))
+		falloff = int(SoLoud::AudioSource::INVERSE_DISTANCE);
+
+	m_soloud.set3dSourceMinMaxDistance(h, minDist, maxDist);
+	m_soloud.set3dSourceAttenuation(h, (unsigned int)falloff, rolloff);
 }
 
 SoundSource* SoundEngine::loadOrGetSource(const char* file)

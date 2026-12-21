@@ -56,6 +56,36 @@ namespace
 // TODO: Flushs simulation memory, implement a fixed call every ~1000 frames or so?
 // gScene->flushSimulation(false);
 
+namespace
+{
+    // PhysicsComponent::colliderOffset applied to the shape the actor was just
+    // built with. Composed with whatever local pose the shape already carries --
+    // the capsule's upright quarter turn is one, and dropping it would lay every
+    // capsule body on its side.
+    //
+    // Zero offset is a no-op in all but name, so every entity authored before
+    // the field existed builds exactly the shape it used to.
+    void applyColliderOffset(physx::PxRigidActor& actor, const physx::PxVec3& offset, const vector3df& scale)
+    {
+        if (offset.isZero())
+            return;
+
+        physx::PxShape* shape = nullptr;
+        if (actor.getShapes(&shape, 1) != 1 || !shape)
+            return;
+
+        // Scaled like the dimensions beside it: a box sized from the node's
+        // TRANSFORMED bounding box already has the entity scale in it, so an
+        // offset authored in the same units has to pick it up too.
+        const physx::PxVec3 scaled(offset.x * scale.X * IRR_PHYSX_DIM_SCALAR,
+                                   offset.y * scale.Y * IRR_PHYSX_DIM_SCALAR,
+                                   offset.z * scale.Z * IRR_PHYSX_DIM_SCALAR);
+
+        const physx::PxTransform local = shape->getLocalPose();
+        shape->setLocalPose(physx::PxTransform(local.p + scaled, local.q));
+    }
+}
+
 void PhysicsSystem::onEntityAdded(Entity& entity)
 {
     vector3df
@@ -90,13 +120,25 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
                             scale.Z * IRR_PHYSX_DIM_SCALAR);
                 }
                 else {
+                    // The mesh's OWN bounding box, times the entity scale. Not
+                    // getTransformedBoundingBox(): the mesh node is parented to
+                    // the transform node, and nothing has refreshed that node's
+                    // absolute transformation by the time this runs (TransformSystem
+                    // ::onEntityAdded only sets the relative one), so the
+                    // "transformed" box comes back UNSCALED -- a door placed at
+                    // scale 1.25/1.1/1.3 got a collider the size of the raw mesh
+                    // while applyColliderOffset below scaled its offset, leaving the
+                    // box smaller than, and off-centre from, what is drawn.
+                    // Local-space is also the right frame: PxBoxGeometry's half
+                    // extents are the ACTOR's, and the actor already carries the
+                    // entity rotation.
                     // getExtent() is the FULL box size; PxBoxGeometry wants half-extents.
-                    auto extent = entity.getComponent<MeshComponent>().node->getTransformedBoundingBox().getExtent();
+                    auto extent = entity.getComponent<MeshComponent>().node->getBoundingBox().getExtent();
                     entity.getComponent<PhysicsComponent>().dimensions = new
                         PxVec3(
-                            extent.X * 0.5f * IRR_PHYSX_DIM_SCALAR,
-                            extent.Y * 0.5f * IRR_PHYSX_DIM_SCALAR,
-                            extent.Z * 0.5f * IRR_PHYSX_DIM_SCALAR);
+                            extent.X * 0.5f * scale.X * IRR_PHYSX_DIM_SCALAR,
+                            extent.Y * 0.5f * scale.Y * IRR_PHYSX_DIM_SCALAR,
+                            extent.Z * 0.5f * scale.Z * IRR_PHYSX_DIM_SCALAR);
                 }
             }
             else {
@@ -127,6 +169,8 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
                 s->setQueryFilterData(fd);
             }
 
+            applyColliderOffset(*actor, entity.getComponent<PhysicsComponent>().colliderOffset, scale);
+
 			PhysicsManager::Get()->scene()->addActor(*actor);
         }
             break;
@@ -151,13 +195,15 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
                             scale.Z * IRR_PHYSX_DIM_SCALAR);
                 }
                 else {
+                    // Mesh-local box times the entity scale -- see the note in
+                    // PCT_BOX for why the TRANSFORMED box is unscaled here.
                     // getExtent() is the FULL box size; sphere radius wants a half-extent.
-                    auto extent = entity.getComponent<MeshComponent>().node->getTransformedBoundingBox().getExtent();
+                    auto extent = entity.getComponent<MeshComponent>().node->getBoundingBox().getExtent();
                     entity.getComponent<PhysicsComponent>().dimensions = new
                         PxVec3(
-                            extent.X * 0.5f * IRR_PHYSX_DIM_SCALAR,
-                            extent.Y * 0.5f * IRR_PHYSX_DIM_SCALAR,
-                            extent.Z * 0.5f * IRR_PHYSX_DIM_SCALAR);
+                            extent.X * 0.5f * scale.X * IRR_PHYSX_DIM_SCALAR,
+                            extent.Y * 0.5f * scale.Y * IRR_PHYSX_DIM_SCALAR,
+                            extent.Z * 0.5f * scale.Z * IRR_PHYSX_DIM_SCALAR);
                 }
             }
             else {
@@ -189,6 +235,8 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
                 s->setQueryFilterData(fd);
             }
 
+            applyColliderOffset(*actor, entity.getComponent<PhysicsComponent>().colliderOffset, scale);
+
 			PhysicsManager::Get()->scene()->addActor(*actor);
         }
             break;
@@ -205,11 +253,13 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
                 Math::EulerToQuaternion(rotation));
 
             if (entity.hasComponent<MeshComponent>() && !entity.getComponent<MeshComponent>().isPrimitive) {
-                auto extent = entity.getComponent<MeshComponent>().node->getTransformedBoundingBox().getExtent();
+                // Mesh-local box times the entity scale -- see the note in
+                // PCT_BOX for why the TRANSFORMED box is unscaled here.
+                auto extent = entity.getComponent<MeshComponent>().node->getBoundingBox().getExtent();
                 pc.dimensions = new PxVec3(
-                    extent.X * IRR_PHYSX_DIM_SCALAR,
-                    extent.Y * IRR_PHYSX_DIM_SCALAR,
-                    extent.Z * IRR_PHYSX_DIM_SCALAR);
+                    extent.X * scale.X * IRR_PHYSX_DIM_SCALAR,
+                    extent.Y * scale.Y * IRR_PHYSX_DIM_SCALAR,
+                    extent.Z * scale.Z * IRR_PHYSX_DIM_SCALAR);
             }
             else {
                 pc.dimensions = new PxVec3(
@@ -243,6 +293,8 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
                 PxFilterData fd; fd.word0 = RAYCAST_HIT_GROUP::RHG_DYNAMIC;
                 s->setQueryFilterData(fd);
             }
+
+            applyColliderOffset(*actor, pc.colliderOffset, scale);
 
             PhysicsManager::Get()->scene()->addActor(*actor);
         }
@@ -420,24 +472,16 @@ void PhysicsSystem::update(float dt)
                     }
                         break;
                     case PxGeometryType::eBOX:
-                    {
-                        PxTransform pT = PxShapeExt::getGlobalPose(*shapes[nShapes], *actor);
-
-                        //PxBoxGeometry bg; // Is this neccesary?
-                        //shapes[nShapes]->getBoxGeometry(bg); <-
-
-                        auto& transform = entity.getComponent<TransformComponent>();
-                        transform.setPosition(vector3df(pT.p.x, pT.p.y, pT.p.z));
-                        transform.setRotation(Math::QuaternionToEuler(pT.q));
-                    }
-                        break;
                     case PxGeometryType::eSPHERE:
                     {
-                        PxTransform pT = PxShapeExt::getGlobalPose(*shapes[nShapes],
-                                                                   *actor);
-
-                        //PxSphereGeometry bg; // Is this neccesary?
-                        //shapes[nShapes]->getSphereGeometry(bg); <-
+                        // The ACTOR pose, not the shape's. They differ by
+                        // PhysicsComponent::colliderOffset, and reading the
+                        // shape would plant the entity -- and its mesh -- at the
+                        // collider instead of at its own origin, then offset it
+                        // again on the next frame. Identical for the centred
+                        // colliders that are the default, which is why the shape
+                        // pose read correctly for as long as it did.
+                        PxTransform pT = actor->getGlobalPose();
 
                         auto& transform = entity.getComponent<TransformComponent>();
                         transform.setPosition(vector3df(pT.p.x, pT.p.y, pT.p.z));
@@ -521,133 +565,99 @@ void PhysicsSystem::applyForce(std::string name, PxVec3 force)
     }
 }
 
-vector3df PhysicsSystem::getKinematicActorPosition(std::string name)
+// ---- Kinematic movers ------------------------------------------------------
+// A kinematic body is driven entirely from outside the solver: a script (or a
+// behaviour) names where it should be and PhysX sweeps it there, pushing
+// whatever is in the way. The entity transform then follows the ACTOR, not the
+// other way round -- writing tc.position on a physics entity is overwritten by
+// the readback in update().
+//
+// Addressed by entity, not by actor name. Actor names come from
+// DescriptorComponent::name and nothing makes those unique: place two
+// door_wooden_old entities in a scene and a name lookup moves whichever one the
+// system happens to list first. The entity already holds its actor pointer.
+
+namespace
 {
-    auto& entities = getEntities();
-
-    for (auto& entity : entities) {
-        auto actor = entity.getComponent<PhysicsComponent>().actor;
-        if (actor) {
-            const char* actorName = actor->getName();
-            if (actorName && std::string(actorName) == name) {
-                PxTransform t;
-                if (actor->getKinematicTarget(t)) {
-                    return vector3df(t.p.x, t.p.y, t.p.z);
-                }
-            }
-        }
+    // The pose the entity transform should read after the actor has been told to
+    // move. Normally the actor pose itself; see the comment in applyPoseToTransform.
+    void applyPoseToTransform(anax::Entity& entity, const PxTransform& pose)
+    {
+        // The ACTOR pose, never the shape's: with a non-zero colliderOffset the
+        // shape sits away from the origin, and writing its pose here would walk
+        // the entity (and its mesh) off by the offset on every call. For a
+        // centred collider the two are identical, which is why reading the shape
+        // ever worked.
+        auto& transform = entity.getComponent<TransformComponent>();
+        transform.setPosition(vector3df(pose.p.x, pose.p.y, pose.p.z));
+        transform.setRotation(Math::QuaternionToEuler(pose.q));
     }
-
-    spdlog::error("PhysX actor \'" + name + "\' is not kinematic in \'PhysicsSystem::getKinematicActorPosition\'");
-    return vector3df();
 }
-void PhysicsSystem::setKinematicActorPosition(std::string name, vector3df position)
+
+vector3df PhysicsSystem::getKinematicActorPosition(anax::Entity& entity)
 {
-    auto& entities = getEntities();
+    if (!entity.isValid() || !entity.hasComponent<PhysicsComponent>())
+        return vector3df();
 
-    for (auto& entity : entities) {
-        auto actor = entity.getComponent<PhysicsComponent>().actor;
-        if (actor) {
-            const char* actorName = actor->getName();
-            if (actorName && std::string(actorName) == name) {
-                auto& tr = entity.getComponent<TransformComponent>();
+    auto* actor = entity.getComponent<PhysicsComponent>().actor;
+    if (!actor)
+        return vector3df();
 
-                PxQuat q = actor->getGlobalPose().q;
-                q.normalize();
-                actor->setKinematicTarget(PxTransform(PxVec3(position.X, position.Y, position.Z), q));
+    PxTransform t;
+    if (actor->getKinematicTarget(t))
+        return vector3df(t.p.x, t.p.y, t.p.z);
 
-                // DEBUG: Same code as PhysicsSystem::Update(), forces transform update on kinematic actor position change
-                // DEBUG: Set the ID to the actors userdata
-                actor->userData = reinterpret_cast<void*>(entity.getComponent<DescriptorComponent>().id);
+    // Not kinematic, or kinematic with no target set yet: the current pose is
+    // the honest answer, and is what the target would be.
+    const PxTransform p = actor->getGlobalPose();
+    return vector3df(p.p.x, p.p.y, p.p.z);
+}
 
-                PxU32 nShapes = entity.getComponent<PhysicsComponent>().actor->getNbShapes();
-                PxShape** shapes = new PxShape *[nShapes];
-                entity.getComponent<PhysicsComponent>().actor->getShapes(shapes, nShapes);
+vector3df PhysicsSystem::getKinematicActorRotation(anax::Entity& entity)
+{
+    if (!entity.isValid() || !entity.hasComponent<PhysicsComponent>())
+        return vector3df();
 
-                PxFilterData filterData;
+    auto* actor = entity.getComponent<PhysicsComponent>().actor;
+    if (!actor)
+        return vector3df();
 
-                while (nShapes--) {
-                    // NOTE: Move this possibly for optimization
-                    filterData.word0 = RAYCAST_HIT_GROUP::RHG_DYNAMIC;
-                    shapes[nShapes]->setQueryFilterData(filterData);
+    PxTransform t;
+    if (!actor->getKinematicTarget(t))
+        t = actor->getGlobalPose();
 
-                    PxGeometryType::Enum type = shapes[nShapes]->getGeometryType();
+    return Math::QuaternionToEuler(t.q);
+}
 
-                    switch (type) {
-                    case PxGeometryType::ePLANE:
-                        {
-                            //PxTransform pT = PxShapeExt::getGlobalPose(*shapes[nShapes],
-                            //                                           *actor);
+// False when there is nothing to drive: no actor, or a body the solver owns.
+// The caller reports that -- the bindings do it through logScriptIdError, which
+// a per-frame update() needs and this system has no business knowing about.
+bool PhysicsSystem::setKinematicActorPose(anax::Entity& entity, vector3df position, vector3df rotation)
+{
+    if (!entity.isValid() || !entity.hasComponent<PhysicsComponent>())
+        return false;
 
-                            ////PxPlaneGeometry bg; // Is this neccesary?
-                            ////shapes[nShapes]->getPlaneGeometry(bg); <-
+    auto& pc = entity.getComponent<PhysicsComponent>();
+    if (!pc.actor || !pc.kinematic)
+        return false;
 
-                            //auto& transform = entity.getComponent<TransformComponent>();
-                            //transform.position = vector3df(pT.p.x, pT.p.y, pT.p.z);
-                            //transform.rotation = math::quaternionToEuler(pT.q);
-                        }
-                        break;
-                    case PxGeometryType::eBOX:
-                        {
-                            PxTransform pT = PxShapeExt::getGlobalPose(*shapes[nShapes],
-                                                                       *actor);
+    const PxTransform target(PxVec3(position.X, position.Y, position.Z),
+                             Math::EulerToQuaternion(rotation));
 
-                            //PxBoxGeometry bg; // Is this neccesary?
-                            //shapes[nShapes]->getBoxGeometry(bg); <-
+    pc.actor->setKinematicTarget(target);
 
-                            auto& transform = entity.getComponent<TransformComponent>();
-                            transform.setPosition(vector3df(pT.p.x, pT.p.y, pT.p.z));
-                            transform.setRotation(Math::QuaternionToEuler(pT.q));
-                        }
-                        break;
-                    case PxGeometryType::eSPHERE:
-                        {
-                            PxTransform pT = PxShapeExt::getGlobalPose(*shapes[nShapes],
-                                                                       *actor);
+    // The caller reads the transform back in the same frame -- a door script
+    // asks where its leaf is to decide the next step -- so push it now instead
+    // of waiting for the next update(). PhysX has not simulated yet, but a
+    // kinematic target IS the pose: nothing can refuse it.
+    applyPoseToTransform(entity, target);
 
-                            //PxSphereGeometry bg; // Is this neccesary?
-                            //shapes[nShapes]->getSphereGeometry(bg); <-
+    return true;
+}
 
-                            auto& transform = entity.getComponent<TransformComponent>();
-                            transform.setPosition(vector3df(pT.p.x, pT.p.y, pT.p.z));
-                            transform.setRotation(Math::QuaternionToEuler(pT.q));
-                        }
-                        break;
-                    case PxGeometryType::eCAPSULE:
-                        {
-                            PxTransform pT = actor->getGlobalPose();
-                            auto& transform = entity.getComponent<TransformComponent>();
-                            transform.setPosition(vector3df(pT.p.x, pT.p.y, pT.p.z));
-                            transform.setRotation(Math::QuaternionToEuler(pT.q));
-                        }
-                        break;
-                    case PxGeometryType::eCONVEXMESH:
-                        {
-                            //PxTransform pT = PxShapeExt::getGlobalPose(*shapes[nShapes],
-                            //	*actor);
-
-                            ////PxBoxGeometry bg; // Is this neccesary?
-                            ////shapes[nShapes]->getBoxGeometry(bg); <-
-
-                            //auto& transform = entity.getComponent<TransformComponent>();
-                            //transform.setPosition(vector3df(pT.p.x, pT.p.y, pT.p.z));
-                            //transform.setRotation(math::quaternionToEuler(pT.q));
-                        }
-                        break;
-                    default:
-                        break;
-                    }
-                }
-
-                delete[] shapes;
-                shapes = nullptr;
-                
-                return;
-            }
-        }
-    }
-
-    spdlog::error("PhysX actor \'" + name + "\' is not kinematic in \'PhysicsSystem::getKinematicActorPosition\'");
+bool PhysicsSystem::setKinematicActorPosition(anax::Entity& entity, vector3df position)
+{
+    return setKinematicActorPose(entity, position, getKinematicActorRotation(entity));
 }
 
 void CCTSubsystem::onEntityAdded(anax::Entity& entity)

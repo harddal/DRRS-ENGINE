@@ -36,7 +36,10 @@ void resolveLengths(ConstraintDesc& desc, const ConstraintDesc& settings, float 
 	{
 	case CT_ROPE:
 	case CT_WINCH:
-		// settings.length is the slack ADDED to the span.
+	case CT_DECOWIRE:
+		// settings.length is the slack ADDED to the span. For a decorative wire
+		// that is the only thing it means: nothing pulls on it, so the slack IS
+		// the sag.
 		desc.length = std::max(kConstraintMinLength, span + settings.length);
 		break;
 
@@ -118,6 +121,7 @@ ConstraintFrames deriveFromClicks(const ConstraintDesc& settings, const Constrai
 	case CT_ELASTIC:
 	case CT_HYDRAULIC:
 	case CT_MUSCLE:
+	case CT_DECOWIRE:
 		out.worldA = PxTransform(pa);
 		out.worldB = PxTransform(pb);
 		resolveLengths(out.desc, settings, (pb - pa).magnitude());

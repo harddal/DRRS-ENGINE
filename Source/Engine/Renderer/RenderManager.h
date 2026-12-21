@@ -54,7 +54,11 @@ struct RenderConfiguration
 		dpi_scale,
         anisotropyFactor,
         antialiasingFactor,
-        frameLimit;
+        frameLimit,
+        // 0 Full, 1 High (2048), 2 Medium (1024), 3 Low (512). Caps texture
+        // dimensions at upload; see RenderManager::applyTextureQuality.
+        // NOT in serialize() below -- stored separately, see the note there.
+        textureQuality;
 
     template <class Archive>
     void serialize(Archive& archive)
@@ -75,6 +79,12 @@ struct RenderConfiguration
             CEREAL_NVP(anisotropyFactor),
             CEREAL_NVP(antialiasingFactor),
             CEREAL_NVP(frameLimit));
+        // textureQuality is deliberately absent. cereal's XML input THROWS on a
+        // missing NVP, and the loader in RenderManager's constructor answers any
+        // throw by resetting the whole struct to defaults -- so adding a field
+        // here would silently wipe an existing user's resolution, fullscreen and
+        // vsync the first time they ran the new build. It is read and written as
+        // a sibling of <value0> instead, where its absence is recoverable.
     }
 
     RenderConfiguration() :
@@ -92,7 +102,8 @@ struct RenderConfiguration
 		dpi_scale(1),
         anisotropyFactor(0),
         antialiasingFactor(0),
-        frameLimit(60)
+        frameLimit(60),
+        textureQuality(0)
     {}
 };
 
@@ -457,6 +468,52 @@ private:
     float m_heatLevel  = 0.0f;
     float m_barrelZMin = 0.0f;
     float m_barrelZMax = 1.0f;  // safe default: no divide-by-zero until init sets real bounds
+};
+
+// Callback for the sign text shader (sign_text.frag).
+//
+// One job: push the tint the generated glyph geometry is coloured with. The
+// font atlas is white in RGB with the glyph shape entirely in alpha, so this
+// value is the ONLY thing that colours sign lettering.
+//
+// The tint rides SMaterial::DiffuseColor's RGB, which is INERT on this shader:
+// phong_perpixel takes albedo from the texture alone and the base callback
+// feeds only DiffuseColor's ALPHA through, as uAlpha.
+//
+// NOT MaterialTypeParams. sign_text.frag keeps phong_perpixel's whole prefix
+// so it can reuse phong's own main(), which means it still declares uTexTiling,
+// uFresnel* and uTexScroll -- and the base callback fills those from
+// MaterialTypeParams[0..7]. ALL EIGHT slots are spoken for. Writing a tint into
+// slots 0..2 sets a UV tiling of (r, g) instead, which re-samples the glyph
+// atlas at a fraction of its size and renders the lettering as slivers. That
+// was the first attempt (2026-12-20); the hair shaders get away with those
+// slots only because they strip the declarations and use their own main().
+class SignTextShaderCallback : public ShaderConstantSetCallBack
+{
+public:
+    void OnSetMaterial(const irr::video::SMaterial& material) override
+    {
+        ShaderConstantSetCallBack::OnSetMaterial(material);
+    }
+
+    void OnSetConstants(irr::video::IMaterialRendererServices* services, irr::s32 userData) override
+    {
+        ShaderConstantSetCallBack::OnSetConstants(services, userData);
+
+        // SignSystem writes the sign's colour times its baked lightmap tint
+        // into DiffuseColor, so the shader stays a single multiply whatever the
+        // baked-lighting work does later. 8 bits a channel, which is all a
+        // colour picker offers anyway.
+        //
+        // Irrlicht's own default is opaque white, so a material nobody has
+        // touched tints to white rather than black -- an unstyled sign is
+        // readable instead of invisible.
+        const irr::video::SColor& c = currentMaterial().DiffuseColor;
+        irr::f32 tint[3] = { c.getRed()   / 255.0f,
+                             c.getGreen() / 255.0f,
+                             c.getBlue()  / 255.0f };
+        services->setPixelShaderConstant("uSignTint", tint, 3);
+    }
 };
 
 // Callback for the skin shader (skin.frag).
@@ -1038,6 +1095,7 @@ public:
     BarrelHeatShaderCallback*            barrelHeatCallback()  const { return m_barrelHeatCallback; }
     TerrainShaderCallback*               terrainCallback()     const { return m_terrainCallback; }
     SkinShaderCallback*                  skinCallback()        const { return m_skinCallback; }
+    SignTextShaderCallback*              signTextCallback()    const { return m_signTextCallback; }
     HairShaderCallback*                  hairCallback()        const { return m_hairCallback; }
     // The fringe pass runs on its OWN callback instance. Anything set per
     // instance — the debug tint above all — has to be set on both or the two
@@ -1047,6 +1105,79 @@ public:
 	irr::scene::IMeshManipulator*        manipulator()  const { return m_manipulator; }
 	IrrAssimp*                           assimp()       const { return m_assimpLoader; }
 	GltfImport*                          gltf()         const { return m_gltfLoader; }
+
+    // What our textures cost on the GPU. The driver-reported figures come from
+    // GL_NVX_gpu_memory_info or GL_ATI_meminfo and cover the whole adapter
+    // (back buffers, VBOs and other processes included); the texture totals are
+    // ours alone, summed from the driver's texture cache. Both are worth having:
+    // the first says how close the card is to full, the second how much of that
+    // we put there. -1 means the card exposes neither extension (Intel does not).
+    struct VramStats
+    {
+        irr::u32 textureCount = 0;   // cache entries that are not render targets
+        irr::u64 textureBytes = 0;   // their footprint, mip chains included
+        irr::u32 targetCount  = 0;   // render targets (shadow atlas, bloom, RTT panels)
+        irr::u64 targetBytes  = 0;
+        irr::s32 gpuTotalKB   = -1;  // dedicated video memory on the adapter
+        irr::s32 gpuFreeKB    = -1;  // still unallocated, as the driver sees it
+    };
+
+    // Cached and refreshed on an interval -- walking the texture cache and
+    // round-tripping to the driver every frame would cost more than the number
+    // is worth. Safe to call from UI code once a frame.
+    const VramStats& vramStats();
+
+    // Texture quality. Irrlicht clamps every texture to Driver->MaxTextureSize
+    // at upload time, preserving aspect ratio (COpenGLTexture::getImageValues,
+    // then copyToScaling), so lowering that one value downsizes the whole
+    // content set with no per-asset work and no change to any call site. Render
+    // targets are NOT affected: COpenGLFBOTexture sets ImageSize directly and
+    // never consults the cap, so the shadow atlas and bloom chain keep their
+    // resolution. Only textures uploaded AFTER the change are affected, which is
+    // why the menu says it applies on restart.
+    enum TextureQuality { TQ_FULL = 0, TQ_HIGH, TQ_MEDIUM, TQ_LOW, TQ_COUNT };
+
+    static int         textureQualityCap(int quality);    // pixels; 0 = hardware max
+    static const char* textureQualityName(int quality);
+    void               applyTextureQuality(int quality);
+
+    // What the card actually reported, before any cap was applied. Zero until
+    // the first applyTextureQuality(); the live cap is the driver's own
+    // MaxTextureSize, which this is the ceiling for.
+    irr::u32 hardwareMaxTextureSize() const { return m_hwMaxTextureSize; }
+
+    // Turn the cap off and on again without changing the configured quality.
+    void setTextureCapEnabled(bool enabled);
+
+    // Some atlases are addressed in PIXELS, not normalised UVs: bitmap font
+    // glyph cells (BitmapFont.cpp builds rects from cellW/cellH) and the HUD's
+    // sprite rects. Downscaling one of those leaves every source rect pointing
+    // at the wrong region -- the glyphs do not get smaller, they get wrong. Any
+    // texture loaded inside this scope bypasses the cap. They are small, so the
+    // exemption costs almost nothing.
+    struct ScopedUncappedTextures
+    {
+        ScopedUncappedTextures()  { RenderManager::Get()->setTextureCapEnabled(false); }
+        ~ScopedUncappedTextures() { RenderManager::Get()->setTextureCapEnabled(true);  }
+        ScopedUncappedTextures(const ScopedUncappedTextures&) = delete;
+        ScopedUncappedTextures& operator=(const ScopedUncappedTextures&) = delete;
+    };
+
+    // The opposite exemption: clamp uploads HARDER than the configured quality
+    // for the duration of a scope. Prop icon baking loads ~500 meshes one after
+    // another purely to photograph them at 128px; at full resolution a single
+    // three-map PBR prop costs ~67 MB of VRAM (2048^2 x 3, ALWAYS_32_BIT + mips)
+    // and the texture cache is keyed per FILE, so nothing is shared between them.
+    // Capping to 256 makes that ~1 MB with no visible difference in the icon.
+    void setTextureCapOverride(int px);
+
+    struct ScopedTextureSizeCap
+    {
+        explicit ScopedTextureSizeCap(int px) { RenderManager::Get()->setTextureCapOverride(px); }
+        ~ScopedTextureSizeCap()               { RenderManager::Get()->setTextureCapEnabled(true); }
+        ScopedTextureSizeCap(const ScopedTextureSizeCap&) = delete;
+        ScopedTextureSizeCap& operator=(const ScopedTextureSizeCap&) = delete;
+    };
 
 	// Which backend handles glTF (.glb/.gltf).  Ignored for other formats.
 	enum class GltfBackend
@@ -1146,6 +1277,31 @@ public:
 
     void setPreviewScene(irr::scene::ISceneManager* sm, irr::video::ITexture* rtt);
     void clearPreviewScene();
+
+    // Prop icon bake — a SECOND, independent preview slot. Kept separate from
+    // the one above so baking icons never fights the Entity Builder or Particle
+    // Designer for m_previewSM (both can be open while the spawn menu bakes).
+    // Uses a fixed, camera-relative light rig so an icon never depends on what
+    // is near the world origin in whatever map happens to be open.
+    //
+    // The scene is drawn TWICE, over black and over white, because the icon's
+    // cut-out cannot be taken from the shader's alpha: gl_FragColor.a is
+    // texColor.a, and plenty of base-colour maps carry an alpha channel that
+    // means nothing (foetus_in_jar's jar is alpha-0 everywhere). Differencing
+    // the two gives an exact matte, and gives partial coverage for genuinely
+    // blended surfaces instead of losing them. PropIconCache composites them.
+    void setIconScene(irr::scene::ISceneManager* sm,
+                      irr::video::ITexture* rttBlack,
+                      irr::video::ITexture* rttWhite);
+    void clearIconScene();
+    // Bumped once per icon pass. PropIconCache arms a bake, remembers this
+    // value, and only reads the RTT back once it has moved -- which makes the
+    // readback correct whichever order the engine loop builds UI and draws in.
+    unsigned int iconRenderCount() const { return m_iconRenderCount; }
+    bool isRenderingIcon() const { return m_renderingIcon; }
+    // Camera distance of the bake currently armed, so the icon light rig can
+    // scale with it (the rig lives in view space, see RenderManager.cpp).
+    void setIconRigDistance(float d);
 
     void setPreviewParticle(irr::scene::ISceneNode* node) { m_previewParticle = node; }
     void clearPreviewParticle()                           { m_previewParticle = nullptr; }
@@ -1444,6 +1600,17 @@ public:
     // each); casters are assigned per frame by ClusteredLightManager.
     void  setShadowBias(float b)     { m_shadowBias = b; }
     float getShadowBias()    const   { return m_shadowBias; }
+
+    // Nodes that must never cast a shadow, for systems that own generated
+    // geometry the prop checkbox cannot reach (sign text). Unlike PropManager's
+    // per-prop flag, which is collected fresh every shadow pass, this registry
+    // PERSISTS, so an owner should unregister before its node is destroyed
+    // (SignSystem does it in onEntityRemoved). A missed one is untidy rather
+    // than dangerous: the set is only ever tested with count(), never
+    // dereferenced, so a stale address at worst spares an unrelated node that
+    // later reuses it from casting.
+    void registerNonShadowCaster(irr::scene::ISceneNode* node);
+    void unregisterNonShadowCaster(irr::scene::ISceneNode* node);
     bool  hasShadowLight()   const   { return m_shadowCount > 0; }
     irr::video::ITexture* getShadowMapRTT()       const { return m_shadowMapRTT; }
 
@@ -1543,12 +1710,20 @@ private:
 	irr::scene::IMeshManipulator* m_manipulator;
     irr::scene::ISceneManager* m_sceneManager;
 
+    VramStats m_vramStats;
+    irr::u32  m_vramStatsAtMs = 0;   // real-time stamp of the last refresh
+
+    // The card's own limit, read once before any quality cap is applied, so
+    // "Full" can be restored exactly rather than guessed at.
+    irr::u32  m_hwMaxTextureSize = 0;
+
     ShaderConstantSetCallBack* m_shaderConstantCallBack;
     AdditiveColorCallback*     m_additiveColorCallback = nullptr;
     WaterShaderCallback*       m_waterCallback;
     BarrelHeatShaderCallback*  m_barrelHeatCallback;
     TerrainShaderCallback*     m_terrainCallback;
     SkinShaderCallback*        m_skinCallback    = nullptr;
+    SignTextShaderCallback*    m_signTextCallback = nullptr;
     HairShaderCallback*        m_hairCallback    = nullptr;
     HairShaderCallback*        m_hairBlendCallback = nullptr;
     // Two instances because the discard threshold differs: foliage 0.5, grass 0.4.
@@ -1558,6 +1733,10 @@ private:
     // Nodes drawSceneDepth() skips: props with castShadows off. Refilled at the
     // start of every drawShadowPass(); a member only to reuse the allocation.
     std::unordered_set<irr::scene::ISceneNode*> m_nonShadowCasters;
+
+    // Merged into the above at the start of each pass. See
+    // registerNonShadowCaster().
+    std::unordered_set<irr::scene::ISceneNode*> m_permanentNonShadowCasters;
 
     // Material type of the blended fringe pass, and the core it pairs with.
     // Cached because drawHairBlendPass() runs per frame over the whole graph.
@@ -1599,6 +1778,12 @@ private:
     irr::scene::ISceneManager* m_previewSM       = nullptr;
     irr::video::ITexture*      m_previewRTT      = nullptr;
     irr::scene::ISceneNode*    m_previewParticle = nullptr;
+
+    // Prop icon bake slot (see setIconScene)
+    irr::scene::ISceneManager* m_iconSM          = nullptr;
+    irr::video::ITexture*      m_iconRTTBlack    = nullptr;
+    irr::video::ITexture*      m_iconRTTWhite    = nullptr;
+    unsigned int               m_iconRenderCount = 0;
 
 	AnimatedSpriteLoader m_AnimatedSpriteLoader;
 
@@ -1795,6 +1980,10 @@ public:
     // Clustered lighting
     ClusteredLightManager* m_clusteredLights  = nullptr;
     bool                   m_renderingPreview = false;
+    // True only inside the icon pass. Makes the legacy light upload substitute
+    // its fixed rig and the per-frame UBO substitute a fixed ambient, so icons
+    // are reproducible instead of inheriting the open map's lighting.
+    bool                   m_renderingIcon    = false;
 
     // Screen-space decals
     DecalManager*          m_decalManager     = nullptr;

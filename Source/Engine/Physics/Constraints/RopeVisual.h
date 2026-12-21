@@ -2,6 +2,8 @@
 
 #include <irrlicht.h>
 
+#include "ConstraintTypes.h" // ROPE_STYLE
+
 // A lit rope or rod between two moving points: a tube mesh around a verlet
 // centreline pinned at both ends. Source's move_rope idea — the rope is a
 // picture, not a body. The physics is the distance joint; this only has to
@@ -10,12 +12,13 @@
 //
 // It does not collide with anything. Neither does GMod's.
 //
-// Texture: content/texture/rope/rope.png when present (see RopeVisual.cpp),
-// otherwise a generated plain stand-in, so ropes need no art to work.
+// Texture: one per ROPE_STYLE, from content/texture/rope/ when present (see
+// RopeVisual.cpp), otherwise a generated stand-in in the style's own colours,
+// so ropes and wires need no art to work.
 class RopeVisual
 {
 public:
-	explicit RopeVisual(float width);
+	explicit RopeVisual(float width, int style = RS_ROPE);
 	~RopeVisual();
 
 	RopeVisual(const RopeVisual&) = delete;
@@ -33,8 +36,10 @@ private:
 	static const int kPoints = 16;
 	static const int kSides  = 6;
 
-	void simulate(const irr::core::vector3df& a, const irr::core::vector3df& b,
-	              float length, float dtSeconds);
+	// Returns the largest distance any point moved, so update() can tell when
+	// the curve has stopped settling.
+	float simulate(const irr::core::vector3df& a, const irr::core::vector3df& b,
+	               float length, float dtSeconds);
 	void rebuildMesh();
 
 	irr::scene::IMeshSceneNode* m_node = nullptr;
@@ -44,4 +49,14 @@ private:
 	irr::core::vector3df m_prev[kPoints];
 	bool  m_initialised = false;
 	float m_width;
+	int   m_style;
+
+	// What the last update() was given, and whether the verlet has come to
+	// rest since. A rope whose ends and length have not moved and whose curve
+	// has settled is skipped entirely: no simulate, no vertex upload. That is
+	// the normal state of a decorative wire, of which a level may hold dozens.
+	irr::core::vector3df m_endA, m_endB;
+	float m_lastLength = -1.0f;
+	bool  m_lastStraight = false;
+	bool  m_settled = false;
 };

@@ -11,6 +11,7 @@
 #include "Engine/World/Components/PhysicsComponent.h"
 #include "Engine/World/Components/RenderComponent.h"
 #include "Engine/World/Components/ScriptComponent.h"
+#include "Engine/World/Components/SignComponent.h"
 #include "Engine/World/Components/SkyboxComponent.h"
 #include "Engine/World/Components/SoundComponent.h"
 #include "Engine/World/Components/SoundListenerComponent.h"

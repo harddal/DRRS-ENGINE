@@ -13,7 +13,10 @@
 #include "Engine/Renderer/Lightmapper/LightmapBaker.h"
 #include "Engine/Renderer/SplatMap.h"
 #include "Engine/Physics/PhysicsManager.h"
+#include "Engine/Script/ScriptManager.h"
 #include "Engine/Types.h"
+#include "Engine/World/WorldManager.h"
+#include "Engine/World/Systems/ScriptSystem.h"
 #include "Utility/Utility.h"
 
 using namespace irr;
@@ -41,13 +44,43 @@ PropManager::~PropManager()
 uint32_t PropManager::addProp(StaticProp prop)
 {
     prop.id = m_nextId++;
+
+    // Runtime-only members are never inherited. Callers hand us a *copy* of an
+    // existing prop (editor paste, mesh-path change, asset drop), and that copy
+    // carries the source prop's lightmap / splat map / node / actor pointers.
+    // Two props aliasing one MeshLightmap means the second lightmap bake frees
+    // it twice (releaseLightmap in flushPendingUploads), and when the source was
+    // removed first the pointer is already dangling. spawnNode fills node,
+    // trimesh and (with collision on) physicsActor; the rest must start null.
+    prop.lightmap     = nullptr;
+    prop.splatMap     = nullptr;
+    prop.node         = nullptr;
+    prop.trimesh      = nullptr;
+    prop.physicsActor = nullptr;
+    prop.inBatch      = false;
+    prop.interact     = false;
+    prop.vars.clear();
+
+    // Same reason as the pointers above: a copied ScriptInstance carries the
+    // source's module name and hook pointers. detached() keeps the file, the
+    // enabled flag and the tweaked [export] values, and drops the ownership.
+    for (auto& script : prop.scripts)
+        script = script.detached();
+
     spawnNode(prop);
     m_props.push_back(std::move(prop));
+
+    compileScripts(m_props.back().id);
     return m_props.back().id;
 }
 
 void PropManager::removeProp(uint32_t id)
 {
+    // Scripts first, in a pass of their own: destroy() can call back in and add
+    // or remove props, which reallocates m_props. Nothing below may hold an
+    // iterator across it.
+    teardownScripts(id);
+
     for (auto it = m_props.begin(); it != m_props.end(); ++it)
     {
         if (it->id != id) continue;
@@ -91,6 +124,12 @@ void PropManager::clearAll()
         }
     m_vegetationBatches.clear();
     m_batchedMode = false;
+
+    // Same reason as removeProp: destroy() can add or remove props, so every
+    // script comes down first, by index, before anything holds a reference.
+    for (size_t i = 0; i < m_props.size(); ++i)
+        if (!m_props[i].scripts.empty())
+            teardownScripts(m_props[i].id);
 
     for (auto& prop : m_props)
     {
@@ -161,6 +200,13 @@ void PropManager::applyShaders(uint32_t id)
     applyNodeShaders(*prop);
 }
 
+void PropManager::applyAnimation(uint32_t id)
+{
+    StaticProp* prop = getProp(id);
+    if (!prop) return;
+    applyNodeAnimation(*prop);
+}
+
 void PropManager::applyCollision(uint32_t id)
 {
     StaticProp* prop = getProp(id);
@@ -191,6 +237,93 @@ StaticProp* PropManager::getPropFromNode(irr::scene::ISceneNode* node)
     for (auto& prop : m_props)
         if (prop.node == node) return &prop;
     return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Scripting
+// ---------------------------------------------------------------------------
+
+StaticProp* PropManager::getPropFromHandle(unsigned int handle)
+{
+    if (!isPropHandle(handle)) return nullptr;
+    return getProp(propIdFromHandle(handle));
+}
+
+void PropManager::compileScripts(uint32_t id)
+{
+    StaticProp* prop = getProp(id);
+    if (!prop) return;
+
+    auto* world = WorldManager::Get();
+    if (!world || !ScriptManager::Get()) return;
+
+    for (auto& script : prop->scripts)
+    {
+        // An instance the editor already compiled keeps its module.
+        if (script.file.empty() || !script.module.empty()) continue;
+
+        // compileInstance, not compile: it registers the file for hot reload.
+        world->scriptSystem()->compileInstance(script);
+    }
+}
+
+void PropManager::teardownScripts(uint32_t id)
+{
+    if (!ScriptManager::Get()) return;
+
+    const int handle = static_cast<int>(propHandleFromId(id));
+
+    StaticProp* prop = getProp(id);
+    if (!prop) return;
+
+    // Reverse list order, mirroring setup. The prop is re-resolved on every
+    // step: destroy() can add or remove props and reallocate m_props.
+    for (size_t i = prop->scripts.size(); i-- > 0; )
+    {
+        // A previous destroy() may have removed instances from this very prop.
+        if (i >= prop->scripts.size()) continue;
+
+        ScriptSystem::teardownInstance(prop->scripts[i], handle);
+
+        prop = getProp(id);
+        if (!prop) return;
+    }
+
+    prop->vars.clear();
+    prop->interact = false;
+}
+
+bool PropManager::hasAnyScripts() const
+{
+    for (const auto& prop : m_props)
+        if (!prop.scripts.empty()) return true;
+    return false;
+}
+
+bool PropManager::requestInteract(irr::scene::ISceneNode* node)
+{
+    StaticProp* prop = getPropFromNode(node);
+    if (!prop) return false;
+
+    bool any = false;
+    for (const auto& script : prop->scripts)
+        if (script.enabled && script.hook(ScriptHook::Interaction)) { any = true; break; }
+
+    if (!any) return false;
+
+    prop->interact = true;
+    return true;
+}
+
+bool PropManager::isInteractableNode(irr::scene::ISceneNode* node)
+{
+    StaticProp* prop = getPropFromNode(node);
+    if (!prop) return false;
+
+    for (const auto& script : prop->scripts)
+        if (script.enabled && script.hook(ScriptHook::Interaction)) return true;
+
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -263,6 +396,8 @@ void PropManager::spawnNode(StaticProp& prop)
     prop.node->setScale(prop.scale);
     prop.node->updateAbsolutePosition();
 
+    applyNodeAnimation(prop);
+
     // Triangle selector — required for ray-cast picking in the editor.
     // Props are never animated so we always use the mesh-exact selector.
     auto* selector = smgr->createTriangleSelector(prop.node);
@@ -286,6 +421,24 @@ void PropManager::spawnNode(StaticProp& prop)
         else
             PhysicsManager::Get()->cookStaticTriangleMeshFromMemory(cookedMesh, prop.physicsActor, pxPos, pxRot, pxScale);
     }
+}
+
+// ---------------------------------------------------------------------------
+// applyNodeAnimation
+// A prop node is an IAnimatedMeshSceneNode whether or not its mesh moves, and
+// by default it plays at the rate the importer stamped on the mesh
+// (IAnimatedMesh::getAnimationSpeed). animationFPS overrides that per prop so
+// the same .glb can tick slowly in one place and fast in another; 0 hands the
+// node back to the mesh's own rate. Harmless on a one-frame mesh.
+// ---------------------------------------------------------------------------
+void PropManager::applyNodeAnimation(StaticProp& prop)
+{
+    if (!prop.node) return;
+
+    const irr::f32 meshRate = prop.trimesh ? prop.trimesh->getAnimationSpeed() : 0.0f;
+    prop.node->setAnimationSpeed(prop.animationFPS != 0.0f
+                                 ? static_cast<irr::f32>(prop.animationFPS)
+                                 : meshRate);
 }
 
 void PropManager::applyNodeShaders(StaticProp& prop)
@@ -657,14 +810,31 @@ void PropManager::setVegetationBatched(bool batched)
 std::vector<PropManager::BakeTarget> PropManager::getBakeTargets()
 {
     std::vector<BakeTarget> targets;
+    std::map<std::string, size_t> animatedSkipped;   // mesh -> instance count
     for (auto& prop : m_props)
     {
         if (!prop.receivesLightmap || !prop.node || !prop.trimesh) continue;
+        // An animated prop cannot be baked: the baker reads vertex buffers
+        // straight, which for an animated mesh is a bind pose or a transform
+        // the joint has not applied yet, and applyLightmapUVsToNode() would
+        // rebuild the node's mesh without its skeleton. See
+        // LightmapBaker::meshIsAnimated().
+        if (LightmapBaker::meshIsAnimated(prop.trimesh))
+        {
+            ++animatedSkipped[prop.mesh];
+            continue;
+        }
         BakeTarget bt;
         bt.prop           = &prop;
         bt.worldTransform = prop.node->getAbsoluteTransformation();
         targets.push_back(bt);
     }
+
+    for (const auto& entry : animatedSkipped)   // project builds at /std:c++14
+        spdlog::info("PropManager::getBakeTargets: '{}' is animated - skipping lightmap bake "
+                     "for {} instance(s); it takes dynamic light instead",
+                     entry.first, entry.second);
+
     return targets;
 }
 
@@ -783,6 +953,19 @@ void PropManager::loadPropLightmaps(irr::io::IFileSystem* fs, irr::video::IVideo
     for (auto& prop : m_props)
     {
         if (!prop.node) continue;
+
+        // Applying a stored lightmap means replacing the node's mesh with the
+        // baked EVT_2TCOORDS rebuild, which for an animated mesh drops the
+        // skeleton and loses the per-buffer Transformation. Maps saved before
+        // animated props were excluded from the bake can still carry such a
+        // file; ignoring it here lets those props come back intact.
+        if (LightmapBaker::meshIsAnimated(prop.trimesh))
+        {
+            spdlog::info("PropManager::loadPropLightmaps: prop {} ('{}') is animated - ignoring its "
+                         "stored lightmap; re-bake and re-save to drop it from the pak",
+                         prop.id, prop.mesh);
+            continue;
+        }
 
         const std::string uvmeshName = "prop_lightmap_" + std::to_string(prop.id) + ".uvmesh";
         irr::io::IReadFile* uvFile = fs->createAndOpenFile(uvmeshName.c_str());
@@ -905,6 +1088,7 @@ void PropManager::deserialize(cereal::XMLInputArchive& ar)
 
             spawnNode(prop);
             m_props.push_back(std::move(prop));
+            compileScripts(m_props.back().id);
         }
 
         // Restore m_nextId so new props get IDs after existing ones
@@ -937,6 +1121,18 @@ void PropManager::enablePainting(uint32_t id, int splatResolution)
 
     if (!hasUV1)
     {
+        // Generating UV1 goes through applyLightmapUVsToNode(), which rebuilds
+        // the node's mesh as a plain SAnimatedMesh - fatal for an animated prop
+        // (no skeleton, and buffers stamped at their un-transformed positions).
+        // A mesh that already carries UV1 skips this and paints fine.
+        if (LightmapBaker::meshIsAnimated(prop->trimesh))
+        {
+            spdlog::error("PropManager::enablePainting: prop {} ('{}') is animated and has no UV1 - "
+                          "generating one needs a mesh rebuild that would break its animation; "
+                          "author a second UV set in the source asset instead", id, prop->mesh);
+            return;
+        }
+
         MeshLightmap lm;
         LightmapBaker::BakeSettings settings;
         settings.resolution = static_cast<uint32_t>(splatResolution);
@@ -1006,9 +1202,11 @@ void PropManager::loadSplatMaps()
             continue;
         }
 
-        prop.splatMap->create(prop.splatMap->resolution, driver,
-                              "splat_prop_" + std::to_string(prop.id));
-        prop.splatMap->uploadToGPU();
+        // createTexture, NOT create: create() blanks `pixels`, which would throw
+        // away the painting load() just read and upload an empty map.  It takes
+        // the resolution from the file the load set.
+        prop.splatMap->createTexture(driver,
+                                     "splat_prop_" + std::to_string(prop.id));
 
         for (u32 b = 0; b < prop.node->getMaterialCount(); ++b)
         {

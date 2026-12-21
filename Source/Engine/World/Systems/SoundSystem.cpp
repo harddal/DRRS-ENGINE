@@ -9,6 +9,16 @@ namespace
 	{
 		return s.interfaceBus ? SoundBus::Interface : SoundBus::World;
 	}
+
+	// The entry's distance falloff, pushed onto the voice it just started.
+	// Per-voice and not per-source: the source is shared by every entity playing
+	// that file (see SoundEngine::setVoice3dRange), so a radius set there is a
+	// level-wide setting pretending to be a per-emitter one.
+	void applyRange(sSoundData& s)
+	{
+		if (s.is3D && s.sound)
+			s.sound->setRange(s.minDist, s.maxDist, s.falloff, s.rolloff);
+	}
 }
 
 void SoundComponent::add(sSoundData sound)
@@ -34,9 +44,15 @@ void SoundSystem::onEntityAdded(anax::Entity& entity)
 
         // A missing file leaves source null. play2D/play3D already treat that as
         // a silent no-op, so the entry is kept (its play flag still works) and
-        // only these two setters need guarding -- they used to crash the spawn.
+        // this setter needs guarding -- it used to crash the spawn.
+        //
+        // Volume is still a property of the source, because play2D/play3D are
+        // called with volume -1, meaning "use the source's own". The DISTANCE no
+        // longer is: setDefaultMinDistance() writes to the source, which is
+        // cached by file and shared, so one emitter's radius used to become
+        // every other emitter's radius for the same .wav. Each voice is now
+        // given its own range as it starts -- see applyRange() above.
         if (sounds[i].source) {
-            sounds[i].source->setDefaultMinDistance(sounds[i].minDist);
             sounds[i].source->setDefaultVolume(sounds[i].volume / 100.0f);
         }
 
@@ -69,10 +85,17 @@ void SoundSystem::update()
         auto& sounds = entity.getComponent<SoundComponent>().sounds;
 
         for (auto i = 0U; i < sounds.size(); i++) {
-			if (sounds[i].is3D) {
+			// A live 3D voice tracks its entity, and re-reads its range every
+			// frame so a drag in the Sound panel is heard while the slider
+			// moves. Both are cheap writes into the voice's 3D attributes,
+			// applied by the single update3dAudio() at the end of this pass.
+			// (The system only requires Descriptor + Sound, so the transform has
+			// to be checked for -- as the play sites below already do.)
+			if (sounds[i].is3D && entity.hasComponent<TransformComponent>()) {
 				if (sounds[i].sound) {
 					auto pos = entity.getComponent<TransformComponent>().getPosition();
 					sounds[i].sound->setPosition(pos);
+					applyRange(sounds[i]);
 				}
 			}
 
@@ -86,6 +109,7 @@ void SoundSystem::update()
 					sounds[i].sound = SoundManager::Get()->sound()->play3D(
 						sounds[i].source, pos, sounds[i].loop, true, true,
 						0, -1.0f, nullptr, 1.0f, busFor(sounds[i]));
+					applyRange(sounds[i]);
 					toUnpause.push_back(sounds[i].sound);
                 }
                 else {
@@ -109,6 +133,7 @@ void SoundSystem::update()
 					sounds[i].sound = SoundManager::Get()->sound()->play3D(
 						sounds[i].source, pos, sounds[i].loop, true, true,
 						0, -1.0f, nullptr, 1.0f, busFor(sounds[i]));
+					applyRange(sounds[i]);
 					toUnpause.push_back(sounds[i].sound);
                 }
                 else {

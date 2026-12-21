@@ -68,5 +68,11 @@
                 <texture>content/texture/color/yellow.png</texture>
             </value0>
         </debugmesh>
+        <logic>
+            <value0>
+                <isActivated>false</isActivated>
+                <receiver></receiver>
+            </value0>
+        </logic>
     </entity>
 </cereal>

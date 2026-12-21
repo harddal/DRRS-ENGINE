@@ -363,4 +363,45 @@ draws or reads a skinned node's vertices must use `getPosedMesh()` (already true
 the same change). Memory: one vertex + index copy per skinned node.
 
 Planned next (not done): the SIMD vertex-major skinner from `To Do Lists/skinning_cache_simd_plan.md`
-("Option C"), which would be #10.
+("Option C").
+
+---
+
+## 10. Downscaling an oversized texture scaled nothing -- it cropped (2026-12)
+
+**File:** `source/Irrlicht/COpenGLTexture.cpp`, the usual-textures constructor. One
+condition; no interface change.
+
+`getImageValues()` clamps an image larger than `Driver->MaxTextureSize` by shrinking
+`ImageSize` (aspect preserved), which is the whole mechanism behind the engine's texture
+quality setting (`RenderManager::applyTextureQuality`). The constructor then chose how to
+get the source pixels into `Image`:
+
+```cpp
+if (ImageSize==TextureSize) { Image = createImage(ColorFormat, ImageSize); origImage->copyTo(Image); }
+else                        { Image = createImage(ColorFormat, TextureSize); origImage->copyToScaling(Image); }
+```
+
+`TextureSize` is `ImageSize.getOptimalSize(!NPOT)`, so on any card that reports
+`GL_ARB_texture_non_power_of_two` -- i.e. all of them -- `TextureSize == ImageSize`
+**even after the clamp**, and the first branch ran. `IImage::copyTo()` does not scale: it
+blits the overlapping region. A 2048 texture under a 512 cap therefore became its
+**top-left 512x512 crop**, and every surface in the scene showed one magnified corner of
+its material, at a quarter of the intended tiling. The `else` branch only ever ran for the
+power-of-two padding path (NPOT unsupported), which is why upstream never hit this.
+
+The fix compares against the image actually handed in:
+
+```cpp
+if (ImageSize==TextureSize && ImageSize==origImage->getDimension())   // copyTo
+else                                                                 // copyToScaling
+```
+
+Everything that uploads an image goes through here, so this covers `getTexture()` from a
+file, `addTexture(name, image)` (baked lightmaps, MaterialLibrary's generated normal+height
+and packed ORM) and `addTexture(size, name, format)` alike.
+
+Note what it does **not** cover: code that creates a texture by size and then `lock()`s it
+and memcpy's its own pixel buffer in (splat maps, the cloth composite) still writes past the
+end when the cap shrinks the texture under it. Those sites create their textures inside a
+`RenderManager::ScopedUncappedTextures`, as the UI atlases do.

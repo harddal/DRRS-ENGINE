@@ -203,6 +203,16 @@ struct SceneDescriptor
 	float ssaoRadius    = 1.0f;
 	float ssaoIntensity = 1.0f;
 
+	// Lightmap bake settings, remembered PER MAP. The baked UV2 set ships
+	// inside the pak ('LMSV'), so re-baking at a different density silently
+	// rewrites the lighting of a map that was tuned at another one — and a
+	// toolbar static resets every session. Density is texels per world unit
+	// and is what sets quality; resolution is only a cap on the atlas edge.
+	// See LightmapBaker.h. Defaults match the toolbar's.
+	float    lightmapDensity    = 8.0f;
+	uint32_t lightmapResolution = 1024;
+	float    lightmapShadowBias = 0.05f;
+
 	template <class Archive>
 	void serialize(Archive& archive)
 	{
@@ -237,6 +247,11 @@ struct SceneDescriptor
 		// Scenes saved before the env map was split off the skydome omit this and
 		// pick up the constructor default.
 		try { archive(CEREAL_NVP(envmap_texture)); } catch (...) {}
+		// Maps baked before the bake was density-driven omit these; the inline
+		// defaults then stand in, and the first re-bake stores what was used.
+		try { archive(CEREAL_NVP(lightmapDensity)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapResolution)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapShadowBias)); } catch (...) {}
 	}
 	
     SceneDescriptor& operator=(SceneDescriptor desc)
@@ -284,6 +299,10 @@ struct SceneDescriptor
 		std::swap(useSSAO,       desc.useSSAO);
 		std::swap(ssaoRadius,    desc.ssaoRadius);
 		std::swap(ssaoIntensity, desc.ssaoIntensity);
+
+		std::swap(lightmapDensity,    desc.lightmapDensity);
+		std::swap(lightmapResolution, desc.lightmapResolution);
+		std::swap(lightmapShadowBias, desc.lightmapShadowBias);
 
         return *this;
     }
@@ -450,6 +469,9 @@ public:
 	const std::string& currentSceneBase() const { return m_currentSceneBase; }
 
 	SceneDescriptor getCurrentSceneDescriptor() const { return m_currentSceneDescriptor; }
+	// Read-only view, for per-frame readers that must not pay for the copy
+	// (the descriptor holds five std::strings).
+	const SceneDescriptor& currentSceneDescriptor() const { return m_currentSceneDescriptor; }
 	void setCurrentSceneDescriptor(SceneDescriptor& desc) { m_currentSceneDescriptor = desc; }
 	
     bool getCVarExists(const std::string& name);
@@ -470,6 +492,7 @@ public:
     SoundSystem*     soundSystem()     { return &m_soundSystem; }
     TransformSystem* transformSystem() { return &m_transformSystem; }
 	TweenSystem*      tweenSystem()      { return &m_tweenSystem; }
+	SignSystem*       signSystem()       { return &m_signSystem; }
 	NavigationSystem* navigationSystem() { return &m_navigationSystem; }
 	GameplaySystem*   gameplaySystem()   { return &m_gameplaySystem; }
 	ParticleSystem*   particleSystem()   { return &m_particleSystem; }
@@ -559,6 +582,7 @@ private:
     SoundSystem m_soundSystem;
     TransformSystem m_transformSystem;
 	TweenSystem m_tweenSystem;
+	SignSystem  m_signSystem;
 	NavigationSystem m_navigationSystem;
 	GameplaySystem m_gameplaySystem;
 	ParticleSystem m_particleSystem;

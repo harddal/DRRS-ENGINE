@@ -48,5 +48,6 @@ enum class ENTITY_COMPONENT
 	BEHAVIOR,
 	SKYBOX,
 	CONSTRAINT, // append only: lines up by index with the Add Component combo
-	CLOTH
+	CLOTH,
+	SIGN
 };

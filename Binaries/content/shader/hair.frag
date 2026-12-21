@@ -556,9 +556,21 @@ void main()
     // all), so this stands in for one — without it the whole head lifts to a
     // flat wash under scene ambient and every lobe above is lost in it.
     const float hairAmbientOcclusion = 0.6;
-    vec3 bakedLight = ((uHasLightmap > 0.5)
-        ? pow(texture2D(tLightmap, vLightmapUV).rgb, vec3(2.2)) + uAmbientColor
-        : uAmbientColor) * hairAmbientOcclusion;
+    // Decode the baked lightmap: sRGB-encoded RGB divided by a per-lightmap
+    // scale, with ALPHA carrying 1/scale so a bake may exceed 1.0 (see
+    // LightmapBaker::uploadLightmap). Maps baked before that encoding stored
+    // alpha = 255, which gives scale 1.0.
+    vec3 lightmapLight = vec3(0.0);
+    if (uHasLightmap > 0.5)
+    {
+        vec4 lm = texture2D(tLightmap, vLightmapUV);
+        lightmapLight = pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
+    }
+    // Env-map gate source: total baked irradiance BEFORE occlusion.
+    float bakedLum = dot(lightmapLight + uAmbientColor, vec3(0.2126, 0.7152, 0.0722));
+
+    vec3 ambientLight = uAmbientColor  * hairAmbientOcclusion;
+    vec3 bakedDiffuse = lightmapLight  * hairAmbientOcclusion;
 
     if (uHasEnvMap > 0.5)
     {
@@ -570,15 +582,14 @@ void main()
         );
         vec3 envSample = pow(textureLod(tEnvMap, envUV, roughness * 7.0).rgb, vec3(2.2));
         vec3 envF      = F_SchlickRoughness(NdotV, F0, roughness);
-        float ambientLum = dot(uAmbientColor, vec3(0.2126, 0.7152, 0.0722));
         // Tinted by albedo and damped hard: an untinted mirror reflection on
         // hair is the "wet plastic wig" look.
         specularAccum += envSample * envF * albedo * (1.0 - roughness) * 1.5
                        * uSpecStrength * hairAmbientOcclusion
-                       * smoothstep(0.0, 0.05, ambientLum);
+                       * smoothstep(0.0, 0.05, bakedLum);
     }
 
-    vec3 color = albedo * max(bakedLight, diffuseAccum) + specularAccum;
+    vec3 color = albedo * (max(ambientLight, diffuseAccum) + bakedDiffuse) + specularAccum;
 
     // r_charshaderdebug: MAGENTA for the alpha-tested core, CYAN for the blended
     // fringe. The two failure modes look identical from outside — a fringe pass

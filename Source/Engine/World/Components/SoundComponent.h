@@ -26,6 +26,19 @@ struct sSoundData
     float
         volume, minDist, maxDist;
 
+    // --- 3D range -----------------------------------------------------------
+    // How the voice fades with distance, applied PER VOICE (see
+    // SoundEngine::setVoice3dRange -- the setters on SoundSource would write to
+    // the file-keyed source every emitter of that .wav shares).
+    //   minDist  full volume out to here
+    //   maxDist  silent beyond here; <= minDist means no far limit
+    //   falloff  SoLoud::AudioSource::ATTENUATION_MODELS
+    //            0 none, 1 inverse, 2 linear, 3 exponential
+    //   rolloff  how steeply it falls between the two. 1 = gentle, 2 = the
+    //            engine's long-standing default, higher = closer-range.
+    int   falloff = 1;
+    float rolloff = 2.0f;
+
     // Play dry, bypassing the world reverb (SoundBus::Interface). For level
     // music and ambience beds that already have their room recorded in --
     // reverberating a reverberant recording just makes mud.
@@ -34,9 +47,9 @@ struct sSoundData
     sSoundData() :
         source(nullptr),
         play(false), is3D(false), startPaused(true), loop(false), isPlaying(false),
-        volume(100.0f), minDist(0.5f), maxDist(1.0f) {}
+        volume(100.0f), minDist(0.5f), maxDist(100000.0f) {}
     sSoundData(std::string file, std::string name, bool is3D = false, bool loop = false,
-        float volume = 100.0f, float minDist = 0.5f, float maxDist = 1.0f, bool startpaused = true)
+        float volume = 100.0f, float minDist = 0.5f, float maxDist = 100000.0f, bool startpaused = true)
     {
         source = nullptr;
 
@@ -59,6 +72,19 @@ struct sSoundData
 
         // Added with the reverb bus split; older files simply lack it.
         try { archive(CEREAL_NVP(interfaceBus)); } catch (cereal::Exception&) {}
+
+        // Range and falloff curve. maxDist was a member long before it was
+        // written to file (and defaulted to 1.0, which nothing ever read), so a
+        // file without these keeps the constructor's values -- an unlimited
+        // range on the inverse curve, which is what every voice used when the
+        // curve lived on the shared source.
+        // One try for the three: they are always written together, so either
+        // the file has all of them or none.
+        try
+        {
+            archive(CEREAL_NVP(maxDist), CEREAL_NVP(falloff), CEREAL_NVP(rolloff));
+        }
+        catch (cereal::Exception&) {}
     }
 };
 

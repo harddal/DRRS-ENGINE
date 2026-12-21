@@ -29,6 +29,16 @@
 class BitmapFont
 {
 public:
+	// One glyph's cell in the sheet, plus the metrics that place it.
+	// src is in sheet pixels; offsetX/offsetY place the quad relative to the
+	// pen at the LINE TOP; advance moves the pen. All in the sheet's own pixel
+	// space, so a consumer scales by (whatever it wants) / size().
+	struct Glyph
+	{
+		irr::core::rect<irr::s32> src;
+		float offsetX = 0.0f, offsetY = 0.0f, advance = 0.0f;
+	};
+
 	bool load(const std::string& jsonPath);
 	bool isLoaded() const { return m_texture != nullptr; }
 
@@ -42,15 +52,38 @@ public:
 	// Draws with the BASELINE at baselineY, starting at x.
 	void draw(const std::string& text, float x, float baselineY, float px, irr::video::SColor color) const;
 
-private:
-	struct Glyph
+	// --- Raw table, for consumers that do their own layout ------------------
+	// draw() above is the 2D screen path. The sign system lays the same sheets
+	// out as 3D glyph quads in world space, which needs the table itself rather
+	// than a drawing call: it measures a block in font pixels, then scales the
+	// whole thing into metres. These accessors exist for that; nothing below is
+	// specific to either consumer.
+
+	// Null when the sheet has no such code point.
+	const Glyph* glyph(uint32_t codePoint) const;
+
+	float size() const       { return m_size; }        // em the sheet was baked at
+	float lineHeight() const { return m_lineHeight; }  // baseline-to-baseline
+	float baseline() const   { return m_baseline; }    // line top to baseline
+
+	irr::video::ITexture* texture() const { return m_texture; }
+
+	// The sheet's AUTHORED size, which is what Glyph::src is measured against.
+	// Deliberately not getSize(): a texture-quality cap can hand back a smaller
+	// uploaded texture, and every glyph rect would then be wrong. load() pins
+	// the sheet with ScopedUncappedTextures for the same reason.
+	irr::core::dimension2du sheetSize() const
 	{
-		irr::core::rect<irr::s32> src;
-		float offsetX = 0.0f, offsetY = 0.0f, advance = 0.0f;
-	};
+		return m_texture ? m_texture->getOriginalSize() : irr::core::dimension2du(0, 0);
+	}
 
-	const Glyph* find(uint32_t cp) const;
+	// Decodes one UTF-8 code point from `s` starting at `i`, advancing `i` past
+	// it. Malformed bytes come out as themselves, which simply miss the glyph
+	// table and draw nothing. Public because any consumer walking a string
+	// needs to walk it the same way this class keyed the table.
+	static uint32_t decodeUtf8(const std::string& s, size_t& i);
 
+private:
 	irr::video::ITexture* m_texture = nullptr;
 	float m_size = 1.0f;
 	float m_lineHeight = 1.0f;

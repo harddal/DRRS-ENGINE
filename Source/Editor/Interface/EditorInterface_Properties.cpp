@@ -197,16 +197,29 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 							PropManager::Get()->applyShaders(selectedId);
 						ImGui::SetItemTooltip("Treat as vegetation: gets the swaying foliage shader\nand distance-based hide/show handled by the prop manager.");
 
+						// An animated prop cannot be lightmapped: the baker reads vertex
+						// buffers straight and would rebuild the mesh without its
+						// skeleton. The bake skips it either way, so the toggle is
+						// shown greyed rather than silently ignored.
+						const bool propAnimated = LightmapBaker::meshIsAnimated(prop->trimesh);
+
 						ImGui::TableNextRow();
 						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Rcv Lightmap");
 						ImGui::TableSetColumnIndex(1);
+						ImGui::BeginDisabled(propAnimated);
 						ImGui::Checkbox("##propRlm", &prop->receivesLightmap);
-						ImGui::SetItemTooltip("Apply baked lightmap lighting to this prop when lightmaps are baked.");
+						ImGui::EndDisabled();
+						if (propAnimated)
+							ImGui::SetItemTooltip("Unavailable: this prop's mesh is animated. Baked lighting is static,\nso animated props are skipped by the bake and lit dynamically instead.");
+						else
+							ImGui::SetItemTooltip("Apply baked lightmap lighting to this prop when lightmaps are baked.");
 
 						ImGui::TableNextRow();
 						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Cast Shadows");
 						ImGui::TableSetColumnIndex(1);
 						ImGui::Checkbox("##propCs", &prop->castShadows);
+						if (propAnimated)
+							ImGui::SetItemTooltip("Real-time shadow casting. Animated props never contribute to the\nlightmap bake's occluders, whatever this is set to.");
 
 						ImGui::TableNextRow();
 						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Collision");
@@ -299,6 +312,56 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 						ImGui::SetItemTooltip("How fast the UV wobble oscillates.");
 
 						ImGui::EndTable();
+					}
+				}
+
+				// --- Animation ---
+				// Only a handful of props carry a clip, so the whole section is
+				// hidden unless the mesh actually animates (same test the bake
+				// uses to skip them). Nothing here applies to a one-frame mesh.
+				if (LightmapBaker::meshIsAnimated(prop->trimesh))
+				{
+					ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+					if (ImGui::CollapsingHeader("Animation"))
+					{
+						const float meshRate   = prop->trimesh ? prop->trimesh->getAnimationSpeed() : 0.0f;
+						const int   frameCount = prop->trimesh ? static_cast<int>(prop->trimesh->getFrameCount()) : 0;
+
+						if (ImGui::BeginTable("##pp_anim", 2, ImGuiTableFlags_SizingFixedFit))
+						{
+							ImGui::TableSetupColumn("##albl", ImGuiTableColumnFlags_WidthFixed, 80.0f);
+							ImGui::TableSetupColumn("##aval", ImGuiTableColumnFlags_WidthStretch);
+
+							ImGui::TableNextRow();
+							ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Mesh Rate");
+							ImGui::TableSetColumnIndex(1);
+							ImGui::TextDisabled("%.1f fps, %d frames", meshRate, frameCount);
+							ImGui::SetItemTooltip("The rate and length stored in the mesh file itself - what this prop\nplays at when the override below is 0.");
+
+							ImGui::TableNextRow();
+							ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("FPS");
+							ImGui::TableSetColumnIndex(1);
+							float resetW = ImGui::CalcTextSize("Reset").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+							ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - resetW - ImGui::GetStyle().ItemSpacing.x);
+							if (ImGui::DragFloat("##propAnimFps", &prop->animationFPS, 0.25f, -240.0f, 240.0f, "%.2f"))
+								PropManager::Get()->applyAnimation(selectedId);
+							ImGui::SetItemTooltip("Playback rate for this prop's clip, in frames per second.\n0 = use the mesh file's own rate; negative plays it backwards.");
+							ImGui::SameLine();
+							if (ImGui::Button("Reset##propAnimFpsReset"))
+							{
+								prop->animationFPS = 0.0f;
+								PropManager::Get()->applyAnimation(selectedId);
+							}
+							ImGui::SetItemTooltip("Back to the mesh file's own rate.");
+
+							ImGui::TableNextRow();
+							ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Effective");
+							ImGui::TableSetColumnIndex(1);
+							ImGui::TextDisabled("%.2f fps%s", prop->animationFPS != 0.0f ? prop->animationFPS : meshRate,
+							                    prop->animationFPS != 0.0f ? " (override)" : " (mesh default)");
+
+							ImGui::EndTable();
+						}
 					}
 				}
 
@@ -443,6 +506,28 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 					if (ImGui::SmallButton("+ Add Override"))
 						prop->bufferShaderOverrides.push_back({ 0, "phong_perpixel" });
 					ImGui::SetItemTooltip("Draw one mesh buffer with a different shader than the rest\n(e.g. glass windows on an otherwise opaque building mesh).");
+				}
+
+				// --- Scripts ---
+				// The prop's own instance list, not a ScriptComponent: props are
+				// not ECS entities. Hooks are dispatched by ScriptSystem with
+				// propHandleFromId(prop->id), so that is what teardown and the
+				// prop:: bindings expect here too.
+				if (ImGui::CollapsingHeader("Scripts"))
+				{
+					draw_script_list(prop->scripts,
+						static_cast<int>(propHandleFromId(prop->id)));
+
+					ImGui::Spacing();
+					ImGui::TextDisabled("Hooks: init, update, destroy, onInteraction.");
+					ImGui::SetItemTooltip(
+						"Prop scripts run in game mode only. Their id argument is a PROP\n"
+						"handle, not an entity id: prefer the prop:: functions with it\n"
+						"(prop::position, prop::rotate, prop::emissive, ...).\n"
+						"transform:: is forwarded to the prop, so a movement script written\n"
+						"for entities (object/rotator, bobber, sway, ...) can be attached as\n"
+						"it is. entity:: and light:: cannot act on a prop and log once,\n"
+						"naming it. vars:: works as it does on an entity.");
 				}
 
 				// --- Delete ---
@@ -680,6 +765,12 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 				if (entity.hasComponent<ClothComponent>() && ImGui::CollapsingHeader("Cloth"))
 				{
 					draw_component_properties(ENTITY_COMPONENT::CLOTH, entity);
+				}
+
+				ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+				if (entity.hasComponent<SignComponent>() && ImGui::CollapsingHeader("Sign"))
+				{
+					draw_component_properties(ENTITY_COMPONENT::SIGN, entity);
 				}
 
 				// "What's holding this crate?" without F8: constraint entities
@@ -1237,6 +1328,17 @@ void EditorInterface::draw_window_prop_scene()
 			{
 				scenedesc.ssaoRadius    = ssao->radius;
 				scenedesc.ssaoIntensity = ssao->intensity;
+			}
+
+			// The lightmap bake settings live on the TOOLBAR, not in this
+			// window, so take them from the live descriptor rather than from
+			// the snapshot taken when this window opened - otherwise saving
+			// here reverts a density changed since.
+			{
+				const SceneDescriptor& live = WorldManager::Get()->currentSceneDescriptor();
+				scenedesc.lightmapDensity    = live.lightmapDensity;
+				scenedesc.lightmapResolution = live.lightmapResolution;
+				scenedesc.lightmapShadowBias = live.lightmapShadowBias;
 			}
 
 			WorldManager::Get()->setCurrentSceneDescriptor(scenedesc);

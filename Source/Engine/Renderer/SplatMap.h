@@ -8,6 +8,8 @@
 
 #include "irrlicht.h"
 
+#include "Engine/Renderer/RenderManager.h"   // ScopedUncappedTextures
+
 // CPU + GPU splat map for texture painting.
 // RGBA channels map to blend layers A/B/C/D.
 // All pixels start at 0 so the original mesh diffuse shows through at full weight.
@@ -18,12 +20,27 @@ struct SplatMap
     irr::video::ITexture*           gpuTexture  = nullptr;
     std::string                     savePath;
 
+    // A blank map: every pixel 0, so the mesh's own diffuse shows at full weight.
     void create(int res, irr::video::IVideoDriver* driver, const std::string& name)
     {
         resolution = res;
         pixels.assign(res * res, irr::video::SColor(0, 0, 0, 0));
+        createTexture(driver, name);
+    }
+
+    // The GPU side alone, at the CURRENT resolution and holding the CURRENT
+    // pixels.  load() + this is how a saved map comes back; calling create()
+    // there would blank the pixels load() just read.
+    void createTexture(irr::video::IVideoDriver* driver, const std::string& name)
+    {
+        // The splat map is data, not detail: uploadToGPU() memcpy's
+        // resolution*resolution pixels into whatever lock() hands back, so a
+        // texture the quality cap shrank would be written past its end.  Same
+        // reason the UI atlases are exempt (RenderManager.h).
+        RenderManager::ScopedUncappedTextures uncapped;
+
         gpuTexture = driver->addTexture(
-            irr::core::dimension2d<irr::u32>(res, res),
+            irr::core::dimension2d<irr::u32>(resolution, resolution),
             name.c_str(),
             irr::video::ECF_A8R8G8B8);
         uploadToGPU();

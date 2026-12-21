@@ -536,9 +536,21 @@ void main()
         specularAccum += thisSpecular;
     }
 
-    vec3 bakedLight = ((uHasLightmap > 0.5)
-        ? pow(texture2D(tLightmap, vLightmapUV).rgb, vec3(2.2)) + uAmbientColor
-        : uAmbientColor) * occlusion;
+    // Decode the baked lightmap: sRGB-encoded RGB divided by a per-lightmap
+    // scale, with ALPHA carrying 1/scale so a bake may exceed 1.0 (see
+    // LightmapBaker::uploadLightmap). Maps baked before that encoding stored
+    // alpha = 255, which gives scale 1.0.
+    vec3 lightmapLight = vec3(0.0);
+    if (uHasLightmap > 0.5)
+    {
+        vec4 lm = texture2D(tLightmap, vLightmapUV);
+        lightmapLight = pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
+    }
+    // Env-map gate source: total baked irradiance BEFORE occlusion.
+    float bakedLum = dot(lightmapLight + uAmbientColor, vec3(0.2126, 0.7152, 0.0722));
+
+    vec3 ambientLight = uAmbientColor  * occlusion;
+    vec3 bakedDiffuse = lightmapLight  * occlusion;
 
     if (uHasEnvMap > 0.5 && roughness < 0.99)
     {
@@ -551,12 +563,11 @@ void main()
         vec3  envSample = pow(textureLod(tEnvMap, envUV, roughness * 7.0).rgb, vec3(2.2));
         vec3  envF      = F_SchlickRoughness(NdotV, F0, roughness);
         float roughFade = (1.0 - roughness) * (1.0 - roughness);
-        float ambientLum = dot(uAmbientColor, vec3(0.2126, 0.7152, 0.0722));
         // One extra (1 - roughness) over what phong_perpixel applies. Skin sits
         // at roughness ~0.5, where the shared damping still leaves a bright sky
         // ring around the silhouette that reads as a wet, waxy rim.
         specularAccum += envSample * envF * roughFade * (1.0 - roughness) * occlusion
-                       * smoothstep(0.0, 0.05, ambientLum);
+                       * smoothstep(0.0, 0.05, bakedLum);
     }
 
     // No (1 - metallic) diffuse suppression: skin is a dielectric by definition.
@@ -571,9 +582,12 @@ void main()
     // back to neutral ambient, producing a decoupled red fringe right at the
     // shadow transition. Compare by luminance and keep whichever source's
     // FULL colour is brighter, so channels never mix across the two sources.
-    float diffuseLum = dot(diffuseAccum, vec3(0.2126, 0.7152, 0.0722));
-    float bakedLum    = dot(bakedLight, vec3(0.2126, 0.7152, 0.0722));
-    vec3 litColor = (diffuseLum > bakedLum) ? diffuseAccum : bakedLight;
+    // The luminance either/or stands between diffuse and AMBIENT only; a baked
+    // lightmap is added on top of whichever wins, so a lightmapped room still
+    // gets its flashlights and explosions (see phong_perpixel.frag).
+    float diffuseLum = dot(diffuseAccum,  vec3(0.2126, 0.7152, 0.0722));
+    float ambLum     = dot(ambientLight,  vec3(0.2126, 0.7152, 0.0722));
+    vec3 litColor = ((diffuseLum > ambLum) ? diffuseAccum : ambientLight) + bakedDiffuse;
     vec3 color = albedo * litColor + specularAccum;
 
     if (uHasEmissionMap > 0.5)

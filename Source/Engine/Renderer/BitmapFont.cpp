@@ -9,27 +9,27 @@
 
 #include "Engine/Renderer/RenderManager.h"
 
+// Minimal UTF-8 decoder. Malformed bytes come out as themselves, which
+// simply miss the glyph table and draw nothing.
+uint32_t BitmapFont::decodeUtf8(const std::string& s, size_t& i)
+{
+	const unsigned char c = static_cast<unsigned char>(s[i++]);
+	int extra = 0;
+	uint32_t cp = c;
+	if      ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+	else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+	else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; extra = 3; }
+	while (extra-- > 0 && i < s.size())
+		cp = (cp << 6) | (static_cast<unsigned char>(s[i++]) & 0x3F);
+	return cp;
+}
+
 namespace
 {
-	// Minimal UTF-8 decoder. Malformed bytes come out as themselves, which
-	// simply miss the glyph table and draw nothing.
-	uint32_t nextCodePoint(const std::string& s, size_t& i)
-	{
-		const unsigned char c = static_cast<unsigned char>(s[i++]);
-		int extra = 0;
-		uint32_t cp = c;
-		if      ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
-		else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
-		else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; extra = 3; }
-		while (extra-- > 0 && i < s.size())
-			cp = (cp << 6) | (static_cast<unsigned char>(s[i++]) & 0x3F);
-		return cp;
-	}
-
 	uint32_t firstCodePoint(const std::string& s)
 	{
 		size_t i = 0;
-		return s.empty() ? 0 : nextCodePoint(s, i);
+		return s.empty() ? 0 : BitmapFont::decodeUtf8(s, i);
 	}
 }
 
@@ -72,6 +72,10 @@ bool BitmapFont::load(const std::string& jsonPath)
 	const size_t slash = jsonPath.find_last_of("/\\");
 	const std::string dir = slash == std::string::npos ? std::string() : jsonPath.substr(0, slash + 1);
 	const std::string imagePath = dir + image->value.GetString();
+
+	// Glyph rects below are absolute pixel cells, so this sheet must arrive at
+	// its authored size whatever the texture quality setting says.
+	RenderManager::ScopedUncappedTextures uncapped;
 
 	irr::video::ITexture* texture = RenderManager::Get()->driver()->getTexture(imagePath.c_str());
 	if (!texture)
@@ -137,7 +141,7 @@ bool BitmapFont::load(const std::string& jsonPath)
 		size_t i = 0;
 		for (int n = 0; i < list.size(); ++n)
 		{
-			const uint32_t cp = nextCodePoint(list, i);
+			const uint32_t cp = decodeUtf8(list, i);
 			const int x = margin + (n % columns) * (cellW + spacing);
 			const int y = margin + (n / columns) * (cellH + spacing);
 			Glyph g;
@@ -160,9 +164,9 @@ bool BitmapFont::load(const std::string& jsonPath)
 	return true;
 }
 
-const BitmapFont::Glyph* BitmapFont::find(uint32_t cp) const
+const BitmapFont::Glyph* BitmapFont::glyph(uint32_t codePoint) const
 {
-	auto it = m_glyphs.find(cp);
+	auto it = m_glyphs.find(codePoint);
 	return it == m_glyphs.end() ? nullptr : &it->second;
 }
 
@@ -172,7 +176,7 @@ float BitmapFont::measure(const std::string& text, float px) const
 	float w = 0.0f;
 	size_t i = 0;
 	while (i < text.size())
-		if (const Glyph* g = find(nextCodePoint(text, i)))
+		if (const Glyph* g = glyph(decodeUtf8(text, i)))
 			w += g->advance * scale;
 	return w;
 }
@@ -180,7 +184,7 @@ float BitmapFont::measure(const std::string& text, float px) const
 float BitmapFont::digitHeight(float px) const
 {
 	const float scale = px / m_size;
-	if (const Glyph* g = find('0'))
+	if (const Glyph* g = glyph('0'))
 		return (m_baseline - g->offsetY) * scale;
 	return m_baseline * 0.7f * scale;
 }
@@ -197,7 +201,7 @@ void BitmapFont::draw(const std::string& text, float x, float baselineY, float p
 	size_t i = 0;
 	while (i < text.size())
 	{
-		const Glyph* g = find(nextCodePoint(text, i));
+		const Glyph* g = glyph(decodeUtf8(text, i));
 		if (!g)
 			continue;
 

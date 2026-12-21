@@ -520,6 +520,27 @@ void MainMenu::Draw(bool is_ingame_menu)
 			ImGui::Checkbox("Vertical Sync", &render.vSync);
 			ImGui::SliderInt("Framerate Limit", &render.frameLimit, 30, 240);
 			ImGui::SliderInt("Aniostropic Filtering", &render.anisotropyFactor, 0, 16);
+
+			// Caps texture dimensions at upload. Each step down is a quarter of
+			// the texture memory of the one above it. Only textures loaded after
+			// the change are affected, hence the note.
+			{
+				const char* textureQualityItems[RenderManager::TQ_COUNT] = { nullptr };
+				for (int i = 0; i < RenderManager::TQ_COUNT; ++i)
+					textureQualityItems[i] = RenderManager::textureQualityName(i);
+
+				if (render.textureQuality < 0 || render.textureQuality >= RenderManager::TQ_COUNT)
+					render.textureQuality = RenderManager::TQ_FULL;
+
+				Combo("Texture Quality", &render.textureQuality,
+					  textureQualityItems, RenderManager::TQ_COUNT);
+
+				// Said unconditionally, and not only while the pending value differs
+				// from the live one: saveConfiguration() assigns m_configuration, so
+				// that comparison went equal the instant Save was pressed and the
+				// warning vanished exactly when it had just become true.
+				ImGui::TextDisabled("    Changing this needs a restart to take effect");
+			}
 			ImGui::Spacing();
 			ImGui::Spacing();
 			ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.80f, 0.42f, 0.08f, 1.00f));

@@ -7,6 +7,7 @@
 #include "Engine/World/Systems/ScriptSystem.h"
 #include "Engine/World/Systems/SoundSystem.h"
 #include "Engine/World/Systems/TransformSystem.h"
+#include "Engine/World/Systems/SignSystem.h"
 #include "Engine/World/Systems/TweenSystem.h"
 #include "Engine/World/Systems/NavigationSystem.h"
 #include "Engine/World/Systems/ParticleSystem.h"

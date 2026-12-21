@@ -12,11 +12,47 @@ using namespace irr;
 
 namespace
 {
-	// Authored rope texture. Square and tileable: U wraps once around the
-	// rope, V repeats along it every circumference (pi * width), so a square
-	// texture is never stretched whatever the rope's thickness.
-	const char* const kRopeTexture = "content/texture/rope/rope.png";
-	const char* const kFallbackTex = "rope_fallback";
+	// Authored textures, one per ROPE_STYLE. Square and tileable: U wraps once
+	// around the rope, V repeats along it every circumference (pi * width), so a
+	// square texture is never stretched whatever the rope's thickness.
+	//
+	// 'strand' / 'gap' are the generated stand-in's two colours, used only when
+	// the file is missing, and 'repeat' how many times the texture tiles per
+	// circumference along V. The generated textures lay one full turn of strand
+	// per tile, so 'repeat' IS the lay in turns per circumference: real wire and
+	// cable twist about once every 8-12 diameters, hence 0.4, while hemp rope's
+	// lay is much shorter. Rope stays at 1 — its texture is authored art and
+	// every rope in every level is already tuned to it.
+	struct Style
+	{
+		const char* file;
+		const char* fallbackName;
+		irr::video::SColor strand;
+		irr::video::SColor gap;
+		float repeat;
+	};
+
+	// phong_perpixel takes albedo only from tDiffuse and ignores vertex colour,
+	// so a tint has to arrive as a texture.
+	const Style kStyles[RS_COUNT] =
+	{
+		// Hemp brown with a faint diagonal twist so it is not a flat smear.
+		{ "content/texture/rope/rope.png",  "rope_fallback",
+		  video::SColor(255, 150, 118, 78), video::SColor(255, 120,  92,  58), 1.0f },
+
+		// Power wire: dark weathered grey, a soft strand lay and nothing else.
+		{ "content/texture/rope/wire.png",  "rope_fallback_wire",
+		  video::SColor(255,  54,  52,  50), video::SColor(255,  38,  36,  35), 0.4f },
+
+		// Steel cable: galvanised grey braid, coarser than the wire.
+		{ "content/texture/rope/cable.png", "rope_fallback_cable",
+		  video::SColor(255, 158, 160, 164), video::SColor(255, 104, 106, 110), 0.4f },
+	};
+
+	const Style& styleOf(int style)
+	{
+		return kStyles[(style >= 0 && style < RS_COUNT) ? style : RS_ROPE];
+	}
 
 	// The sag is a picture, so this only sets how fast a rope settles, not the
 	// shape it settles to (a catenary does not depend on g).
@@ -24,46 +60,37 @@ namespace
 	constexpr float kDamping    = 0.96f;
 	constexpr int   kIterations = 20;
 
-	video::ITexture* ropeTexture()
+	video::ITexture* ropeTexture(int style)
 	{
 		auto* rm = RenderManager::Get();
 		if (!rm || !rm->driver())
 			return nullptr;
 
 		video::IVideoDriver* drv = rm->driver();
+		const Style& s = styleOf(style);
 
 		// Checked through the filesystem first: a getTexture() miss logs an
 		// error every call, and this runs once per rope.
-		if (rm->device() && rm->device()->getFileSystem()->existFile(kRopeTexture))
+		if (rm->device() && rm->device()->getFileSystem()->existFile(s.file))
 		{
-			if (video::ITexture* tex = drv->getTexture(kRopeTexture))
+			if (video::ITexture* tex = drv->getTexture(s.file))
 				return tex;
 		}
 
-		if (video::ITexture* tex = drv->findTexture(kFallbackTex))
+		if (video::ITexture* tex = drv->findTexture(s.fallbackName))
 			return tex;
 
-		// phong_perpixel takes albedo only from tDiffuse and ignores vertex
-		// colour, so a tint has to arrive as a texture. Hemp brown with a faint
-		// diagonal twist so it is not a flat smear.
 		const core::dimension2du size(16, 16);
-		video::ITexture* tex = drv->addTexture(size, kFallbackTex, video::ECF_A8R8G8B8);
+		video::ITexture* tex = drv->addTexture(size, s.fallbackName, video::ECF_A8R8G8B8);
 		if (!tex)
 			return nullptr;
 
 		if (auto* px = static_cast<u32*>(tex->lock()))
 		{
 			for (u32 y = 0; y < size.Height; ++y)
-			{
 				for (u32 x = 0; x < size.Width; ++x)
-				{
-					const bool strand = ((x + y) % 8) < 4;
-					const u32 r = strand ? 150 : 120;
-					const u32 g = strand ? 118 : 92;
-					const u32 b = strand ? 78  : 58;
-					px[y * size.Width + x] = video::SColor(255, r, g, b).color;
-				}
-			}
+					px[y * size.Width + x] = (((x + y) % 8) < 4 ? s.strand : s.gap).color;
+
 			tex->unlock();
 			tex->regenerateMipMapLevels();
 		}
@@ -72,8 +99,9 @@ namespace
 	}
 }
 
-RopeVisual::RopeVisual(float width)
+RopeVisual::RopeVisual(float width, int style)
 	: m_width(width)
+	, m_style(style)
 {
 	auto* rm = RenderManager::Get();
 	if (!rm || !rm->sceneManager())
@@ -129,7 +157,7 @@ RopeVisual::RopeVisual(float width)
 	if (perpixel != video::EMT_SOLID)
 		mat.MaterialType = perpixel;
 
-	mat.setTexture(0, ropeTexture());
+	mat.setTexture(0, ropeTexture(m_style));
 	mat.Lighting = true;
 	mat.BackfaceCulling = true;
 
@@ -166,6 +194,28 @@ void RopeVisual::update(const core::vector3df& a, const core::vector3df& b,
 
 	const float span = a.getDistanceFrom(b);
 
+	// Nothing about the rope changed and it has stopped swinging: the vertices
+	// already on the GPU are the answer. A level's decorative wiring reaches
+	// this within a second of appearing and then costs only its draw.
+	const bool sameInput = m_initialised
+		&& a.equals(m_endA) && b.equals(m_endB)
+		&& straight == m_lastStraight
+		&& core::equals(length, m_lastLength);
+
+	if (sameInput && m_settled)
+	{
+		m_node->setVisible(true);
+		return;
+	}
+
+	if (!sameInput)
+		m_settled = false;
+
+	m_endA         = a;
+	m_endB         = b;
+	m_lastLength   = length;
+	m_lastStraight = straight;
+
 	// A rope at (or past) its length cannot sag, and a rod never does. Laying
 	// the points out also resets the simulation, so a rope that goes slack
 	// again starts from straight rather than from wherever it last was.
@@ -178,17 +228,25 @@ void RopeVisual::update(const core::vector3df& a, const core::vector3df& b,
 			m_prev[i] = m_pos[i];
 		}
 		m_initialised = true;
+
+		// Laid out exactly, not solved towards: it is already at rest.
+		m_settled = true;
 	}
 	else
 	{
-		simulate(a, b, length, core::clamp(dt, 0.0f, 1.0f / 30.0f));
+		// Settled when no point moved by a hundredth of the rope's own width in
+		// a frame. Deliberately not tighter: the verlet converges ON a catenary
+		// rather than reaching it exactly, and a residual of 0.2 mm a frame on a
+		// 2 cm wire is both invisible and reliably reached.
+		const float moved = simulate(a, b, length, core::clamp(dt, 0.0f, 1.0f / 30.0f));
+		m_settled = moved < std::max(1e-4f, m_width * 0.01f);
 	}
 
 	rebuildMesh();
 	m_node->setVisible(true);
 }
 
-void RopeVisual::simulate(const core::vector3df& a, const core::vector3df& b, float length, float dt)
+float RopeVisual::simulate(const core::vector3df& a, const core::vector3df& b, float length, float dt)
 {
 	const float segment = length / static_cast<float>(kPoints - 1);
 
@@ -226,12 +284,20 @@ void RopeVisual::simulate(const core::vector3df& a, const core::vector3df& b, fl
 			}
 		}
 	}
+
+	// How far the curve travelled this frame. Measured against m_prev, which
+	// the integration above left holding each point's previous position.
+	float moved = 0.0f;
+	for (int i = 1; i < kPoints - 1; ++i)
+		moved = std::max(moved, m_pos[i].getDistanceFrom(m_prev[i]));
+
+	return moved;
 }
 
 void RopeVisual::rebuildMesh()
 {
 	const float radius = m_width * 0.5f;
-	const float vPeriod = std::max(1e-4f, core::PI * m_width);
+	const float vPeriod = std::max(1e-4f, core::PI * m_width / styleOf(m_style).repeat);
 	const u32   ring = kSides + 1;
 
 	// A ring frame carried along the curve (projected from the previous one),

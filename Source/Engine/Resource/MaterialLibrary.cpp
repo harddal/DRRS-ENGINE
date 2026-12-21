@@ -851,10 +851,17 @@ void MaterialLibrary::updateDef(const std::string& name, const MaterialDef& def)
                 swapMesh(am->getMesh(0));
         }
 
-        // Old generated textures (packed ORM, flipped normal) are deliberately
-        // NOT removed: something outside the scene graph / mesh cache could
-        // still hold the raw pointer.  Editor-only, a few MB per edit.
-        spdlog::info("MaterialLibrary: updated '{}' ({} material slot(s) refreshed)", key, swapped);
+        // The old generated textures (packed ORM, normal+height) are dead now
+        // that every slot above names the new pair, but a draw issued earlier
+        // this frame may still be holding the raw pointer -- so they go on the
+        // retired list and collectRetired() frees them a few frames on.
+        // Keeping them for the session instead cost 170 MB per edit on a 4096
+        // material, which is how a small scene reached 13 GB.
+        retire(oldBound.normal);
+        retire(oldBound.orm);
+
+        spdlog::info("MaterialLibrary: updated '{}' ({} material slot(s) refreshed, {} texture(s) retired)",
+                     key, swapped, m_retired.size());
     }
 
     // Keep the surface index in step
@@ -867,6 +874,51 @@ void MaterialLibrary::updateDef(const std::string& name, const MaterialDef& def)
         else if (isMaterialFile(key))
             m_surfaceByStem.erase(stem);
     }
+}
+
+void MaterialLibrary::retire(ITexture* tex)
+{
+    if (!tex)
+        return;
+
+    // Only the textures buildBound made.  Everything else came from
+    // driver->getTexture(file) and is shared: removing it would pull the map
+    // out from under every other material using the same file.
+    const std::string name = tex->getName().getPath().c_str();
+    if (name.rfind("matlib:", 0) != 0)
+        return;
+
+    for (const Retired& r : m_retired)   // two edits before the first collect
+        if (r.tex == tex)
+            return;
+
+    m_retired.push_back({ tex, m_frame });
+}
+
+void MaterialLibrary::collectRetired()
+{
+    ++m_frame;
+    if (m_retired.empty())
+        return;
+
+    IVideoDriver* driver = RenderManager::Get() ? RenderManager::Get()->driver() : nullptr;
+    if (!driver)
+        return;
+
+    // Three frames clears anything queued before the swap took effect.
+    const unsigned long long kGrace = 3;
+    size_t kept = 0;
+    for (const Retired& r : m_retired)
+    {
+        if (m_frame - r.frame < kGrace)
+        {
+            m_retired[kept++] = r;
+            continue;
+        }
+        spdlog::debug("MaterialLibrary: freeing retired texture '{}'", r.tex->getName().getPath().c_str());
+        driver->removeTexture(r.tex);
+    }
+    m_retired.resize(kept);
 }
 
 void MaterialLibrary::reload(const std::string& name)

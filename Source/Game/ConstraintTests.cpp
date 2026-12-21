@@ -935,6 +935,65 @@ namespace
 			resetWorld();
 		}
 
+		// Decorative wire: no bodies at all, no joint, nothing held up.
+		{
+			const entityid m = marker("t_wire", core::vector3df(0, 103, 0));
+			ConstraintComponent& cc = CC(m);
+			cc.params = constraintDefaults(CT_DECOWIRE, false);
+			cc.params.length = 2.0f; // sag
+			cc.attachA = "";
+			cc.attachB = "";
+			cc.anchorA = { { -4.0f, 104.0f, 0.0f } };
+			cc.anchorB = { {  4.0f, 104.0f, 0.0f } };
+
+			tick();
+			R.check(cc.state == CS_LIVE && CM().isValid(cc.handle), "wire with two world ends resolves",
+				"state " + std::to_string(cc.state));
+			R.check(CM().endA(cc.handle) >= _entity_null_value && CM().endB(cc.handle) >= _entity_null_value,
+				"both ends are the world");
+			R.check(approx(CM().length(cc.handle), 10.0f, 1e-3f), "wire length = span 8 + sag 2",
+				f(CM().length(cc.handle)));
+			R.check(approx(CM().load(cc.handle), 0.0f, 1e-6f), "no joint: no load", f(CM().load(cc.handle)));
+
+			std::vector<ConstraintAuthoringSystem::Issue> issues;
+			ConstraintAuthoringSystem::validateOne(E(m), issues);
+			bool errored = false;
+			for (const auto& i : issues) errored |= i.error;
+			R.check(!errored, "two world ends are not an error for a decoration",
+				issues.empty() ? std::string("none") : issues.front().text);
+
+			tick(30);
+			R.check(CM().isValid(cc.handle), "wire survives 30 ticks");
+			resetWorld();
+		}
+
+		// The same wire tied to a prop: the prop is left completely alone - no
+		// solver boost, no damping floor, nothing to fall towards.
+		{
+			const entityid c = cube("t_wire_body", core::vector3df(0, 100, 0));
+			const PxReal linBefore = actor(c) ? actor(c)->getLinearDamping() : -1.0f;
+
+			const entityid m = marker("t_wire2", core::vector3df(0, 102, 0));
+			ConstraintComponent& cc = CC(m);
+			cc.params = constraintDefaults(CT_DECOWIRE, false);
+			cc.attachA = "t_wire_body";
+			cc.anchorA = { { 0.0f, 0.5f, 0.0f } };
+			cc.attachB = "";
+			cc.anchorB = { { 0.0f, 104.0f, 0.0f } };
+
+			tick();
+			R.check(cc.state == CS_LIVE, "wire on a prop resolves");
+			R.check(CM().endA(cc.handle) == c, "it keeps the prop end so the wire follows it");
+			R.check(actor(c) && actor(c)->getLinearDamping() == linBefore,
+				"the prop's damping is untouched (no joint was made)");
+
+			// A real rope here would hold the crate up; this must not.
+			const float y0 = pos(c).y;
+			tick(60);
+			R.check(pos(c).y < y0 - 0.2f, "the prop still falls freely", f(pos(c).y - y0));
+			resetWorld();
+		}
+
 		// Keep Upright recipe.
 		{
 			const entityid c = cube("t_up", core::vector3df(0, 100, 0));

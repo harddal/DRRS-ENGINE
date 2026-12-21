@@ -240,6 +240,9 @@ entityid WorldManager::deserializeEntity(const string& file, entityid id, bool u
             if (has("tween"))
                 loadComponent<XMLInputArchive, TweenComponent>(archive, "tween", entity, entityName);
 
+            if (has("sign"))
+                loadComponent<XMLInputArchive, SignComponent>(archive, "sign", entity, entityName);
+
             if (has("physics"))
                 loadComponent<XMLInputArchive, PhysicsComponent>(archive, "physics", entity, entityName);
 

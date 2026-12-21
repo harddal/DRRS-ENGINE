@@ -1,4 +1,5 @@
 #include "Engine/Engine.h"
+#include "Editor/PropIconCache.h"
 #include "Game/AI/AICoordinator.h"
 
 #include <IMGUI/imgui.h>
@@ -23,6 +24,7 @@
 #include "Game/GameState.h"
 #include "Game/EndGameState.h"
 #include "Resource/FilePaths.h"
+#include "Resource/MaterialLibrary.h"
 
 #include "Utility/Utility.h"
 
@@ -253,6 +255,17 @@ void Engine::update()
 		}
 
 		WorldManager::Get()->scriptSystem()->updateHotReloadWatch();
+
+		// Frees the textures a material edit replaced, a few frames after the
+		// swap.  No-op unless the material editor has been used.
+		MaterialLibrary::Get().collectRetired();
+
+        // Prop icon bake: read back the icon the renderer drew since the last
+        // frame and arm the next one. Before any UI is built, so a panel asking
+        // for an icon this frame sees the result of the previous bake; and in
+        // the engine loop rather than the editor's, so a queued batch keeps
+        // draining with the spawn menu closed. A no-op when nothing is queued.
+        PropIconCache::update();
 
         m_renderManager.beginImGui();
         {

@@ -1182,10 +1182,10 @@ void EditorInterface::draw_window_brush_editor()
             {
                 pushSelectedFaceUndo(faces);
                 face.shiftU = 0.0f; face.shiftV = 0.0f;
-                face.scaleU = 2.0f; face.scaleV = 2.0f;
+                face.scaleU = 4.0f; face.scaleV = 4.0f;
                 changed = true;
             }
-            ImGui::SetItemTooltip("Back to the defaults (offset 0/0, tile size 2/2) on all selected faces.");
+            ImGui::SetItemTooltip("Back to the defaults (offset 0/0, tile size 4/4) on all selected faces.");
 
             if (changed)
             {

@@ -27,6 +27,17 @@ CameraFX g_CameraFX;
 // scene load. TEMPORARY -- remove once the surfacing bounce is understood.
 bool g_swimTrace = false;
 
+// setpos console command. Queued here and consumed at the top of update():
+// the controller owns both the capsule and the camera yaw, so the teleport has
+// to land inside it rather than poking the transform from outside.
+static bool  s_setPosPending = false;
+static float s_setPosX = 0.0f, s_setPosY = 0.0f, s_setPosZ = 0.0f, s_setPosYaw = 0.0f;
+void PlayerSetPos(float x, float y, float z, float yaw)
+{
+	s_setPosPending = true;
+	s_setPosX = x; s_setPosY = y; s_setPosZ = z; s_setPosYaw = yaw;
+}
+
 #define vec3_t PxVec3
 
 
@@ -296,6 +307,21 @@ void PlayerController::update(float dt)
 
 	if (!player.isValid()) {
 		return;
+	}
+
+	// setpos: foot position, not capsule centre, and through setFootPosition so
+	// it is a teleport rather than a swept move -- see the scene-load path below.
+	if (s_setPosPending && player.hasComponent<CCTComponent>() &&
+		player.getComponent<CCTComponent>().controller)
+	{
+		s_setPosPending = false;
+		player.getComponent<CCTComponent>().controller->setFootPosition(
+			physx::PxExtendedVec3(s_setPosX, s_setPosY, s_setPosZ));
+		m_cameraYaw   = s_setPosYaw;
+		m_cameraPitch = 0.0f;
+		m_playerVelocity.set(0.0f, 0.0f, 0.0f);
+		m_smoothedY = static_cast<float>(player.getComponent<CCTComponent>().controller->getPosition().y);
+		spdlog::info("setpos: foot {} {} {} yaw {}", s_setPosX, s_setPosY, s_setPosZ, s_setPosYaw);
 	}
 
 	g_PlayerData.currentHealth = player.getComponent<DamageReceiverComponent>().health;
@@ -728,7 +754,13 @@ void PlayerController::update(float dt)
 			{
 				if (RenderManager::Get()->getRaycastLength(RenderManager::Get()->sceneManager()->getActiveCamera()->getPosition(), raycast_data) < _player_interact_distance)
 				{
-					WorldManager::Get()->gameplaySystem()->interact(raycast_data.node->getID());
+					// Props first: their nodes carry no entity id (IDs default to
+					// 0), so node->getID() would resolve to whatever entity owns
+					// id 0. requestInteract returns false for anything that is not
+					// a prop with an onInteraction hook, and the entity path runs.
+					if (!(PropManager::Get() && PropManager::Get()->requestInteract(raycast_data.node)))
+						WorldManager::Get()->gameplaySystem()->interact(raycast_data.node->getID());
+
 					g_used = true;
 				}
 			}

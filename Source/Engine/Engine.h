@@ -201,6 +201,12 @@ public:
 
 	bool isDebugConsoleVisible() const { return m_drawConsole; }
 
+	// The one console instance. Game mode drives it from update() (tilde +
+	// m_drawConsole); the editor drives the same object from
+	// EditorInterface::draw_window_console(), so both modes share one command
+	// table, one scrollback and one history.
+	GameConsole& gameConsole() { return m_gameConsole; }
+
 	bool isDefaultStatsDrawingEnabled() const { return m_EnableDefaultStatsDrawing; }
 	bool isDebugConsoleEnabled() const { return m_EnableDebugConsole; }
 	bool isGameDebugFeaturesEnabled() const { return m_EnableGameDebugFeatures; }

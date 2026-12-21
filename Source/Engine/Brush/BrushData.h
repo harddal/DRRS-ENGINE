@@ -117,7 +117,7 @@ struct BrushFace
     irr::core::vector3df uAxis = { 1.f, 0.f, 0.f };
     irr::core::vector3df vAxis = { 0.f, 0.f, 1.f };
     float shiftU = 0.0f, shiftV = 0.0f;             // world units along uAxis/vAxis
-    float scaleU = 2.0f, scaleV = 2.0f;             // world units per texture repeat
+    float scaleU = 4.0f, scaleV = 4.0f;             // world units per texture repeat
     float rotationDeg = 0.0f;                       // UI echo only; axes are authoritative
 
     irr::u8 flags = 0;                              // BrushFaceFlags

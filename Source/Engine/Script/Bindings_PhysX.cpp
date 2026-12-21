@@ -83,52 +83,84 @@ static vector3df AS_Get_last_Raycast_Hit()
     return g_lastRayHit;
 }
 
+// ---- Kinematic movers ------------------------------------------------------
+// Every one of these addresses the body through its ENTITY. They used to look
+// the actor up by DescriptorComponent::name, and nothing makes those unique: a
+// scene with two door_wooden_old entities drove whichever one the physics system
+// listed first, whichever one the script meant.
+
+// Shared complaint, kept to one line per (function, entity) because these are
+// called from update() and so fail on every frame.
+static bool AS_kinematic_body(int e, anax::Entity*& out, const char* fn)
+{
+    auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+
+    if (!entity.isValid())
+    {
+        logScriptIdError("entity does not exist", e, fn);
+        return false;
+    }
+
+    if (!entity.hasComponent<PhysicsComponent>())
+    {
+        logScriptIdError("entity has no Physics component", e, fn);
+        return false;
+    }
+
+    if (!entity.getComponent<PhysicsComponent>().kinematic)
+    {
+        logScriptIdError("entity's body is not kinematic", e, fn);
+        return false;
+    }
+
+    out = &entity;
+    return true;
+}
+
 static vector3df AS_Get_Kinematic_Position(int e)
 {
-    try 
-    {
-        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::getKinematicPosition"))
+        return vector3df();
 
-        if (!entity.isValid())
-            throw ex_ent_invalid_name;
+    return WorldManager::Get()->physicsSystem()->getKinematicActorPosition(*entity);
+}
 
-        if (entity.hasComponent<PhysicsComponent>()) {
-            if (entity.getComponent<PhysicsComponent>().kinematic) {
-                return WorldManager::Get()->physicsSystem()->getKinematicActorPosition(WorldManager::Get()->managerSystem()->getNameByID(e));
-            }
-        }
-        else
-            throw ex_ent_invalid_comp;
-    }
-    catch (exception& ex)
-    {
-        spdlog::error(std::string(ex.what()) + "\'" + std::to_string(e) + "\'" + std::string(" Function: ScriptBindings::AS_Get_Kinematic_Position"));
-    }
+static vector3df AS_Get_Kinematic_Rotation(int e)
+{
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::getKinematicRotation"))
+        return vector3df();
 
-    return vector3df();
+    return WorldManager::Get()->physicsSystem()->getKinematicActorRotation(*entity);
 }
 
 static void AS_Displace_Kinemat(int e, vector3df d)
 {
-    try 
-    {
-        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::setKinematicPosition"))
+        return;
 
-        if (!entity.isValid())
-            throw ex_ent_invalid_name;
+    WorldManager::Get()->physicsSystem()->setKinematicActorPosition(*entity, d);
+}
 
-        if (entity.hasComponent<PhysicsComponent>()) {
-            if (entity.getComponent<PhysicsComponent>().kinematic) {
-                WorldManager::Get()->physicsSystem()->setKinematicActorPosition(WorldManager::Get()->managerSystem()->getNameByID(e), d);
-            }
-        }
-        else
-            throw ex_ent_invalid_comp;
-    }
-    catch (exception& ex)
-    {
-        spdlog::error(std::string(ex.what()) + "\'" + std::to_string(e) + "\'" + std::string(" Function: ScriptBindings::AS_Displace_Kinemat"));
-    }
+static void AS_Rotate_Kinemat(int e, vector3df r)
+{
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::setKinematicRotation"))
+        return;
+
+    auto* physics = WorldManager::Get()->physicsSystem();
+    physics->setKinematicActorPose(*entity, physics->getKinematicActorPosition(*entity), r);
+}
+
+static void AS_Pose_Kinemat(int e, vector3df p, vector3df r)
+{
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::setKinematicPose"))
+        return;
+
+    WorldManager::Get()->physicsSystem()->setKinematicActorPose(*entity, p, r);
 }
 
 // ---- Constraints (Engine/Physics/Constraints/ConstraintManager.h) ----
@@ -337,8 +369,16 @@ void ScriptBindings::RegisterPhysX(asIScriptEngine* engine)
 
     engine->RegisterGlobalFunction("vector3d getLastRaycastHitPos()", asFUNCTION(AS_Get_last_Raycast_Hit), asCALL_CDECL);
 
+    // Kinematic movers. Rotation is Euler degrees, the same angles the
+    // transform and the editor use. setKinematicPose moves and turns in one
+    // call, which is what a door swinging about a hinge off its own origin
+    // needs: the leaf's centre travels an arc, so neither half on its own is
+    // the right answer.
     engine->RegisterGlobalFunction("vector3d getKinematicPosition(int entityId)", asFUNCTION(AS_Get_Kinematic_Position), asCALL_CDECL);
     engine->RegisterGlobalFunction("void setKinematicPosition(int entityId, vector3d position)", asFUNCTION(AS_Displace_Kinemat), asCALL_CDECL);
+    engine->RegisterGlobalFunction("vector3d getKinematicRotation(int entityId)", asFUNCTION(AS_Get_Kinematic_Rotation), asCALL_CDECL);
+    engine->RegisterGlobalFunction("void setKinematicRotation(int entityId, vector3d rotation)", asFUNCTION(AS_Rotate_Kinemat), asCALL_CDECL);
+    engine->RegisterGlobalFunction("void setKinematicPose(int entityId, vector3d position, vector3d rotation)", asFUNCTION(AS_Pose_Kinemat), asCALL_CDECL);
 
     // Constraints. Entity -1 = the world; points and axes are world space;
     // handles are 0 on failure.

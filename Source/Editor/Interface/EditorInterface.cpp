@@ -233,6 +233,27 @@ void EditorInterface::showExclusivePanel(ExclusivePanel panel)
 	if (panel != ExclusivePanel::CONSTRAINT)
 		g_sceneInteractor.getConstraintTool().setActive(false);
 
+	// Drop whatever the incoming mode cannot act on, so a pick made in the
+	// previous mode can't be dragged by the shared gizmo behind its back.  Every
+	// pick path sets its selection BEFORE switching panels, so this never eats
+	// the selection that caused the switch.
+	switch (panel)
+	{
+	case ExclusivePanel::ENTITY:
+		// Props are edited in Entity Properties too, so they stay.
+		g_sceneInteractor.keepOnlySelection(SceneInteractionManager::SEL_ENTITIES |
+		                                    SceneInteractionManager::SEL_PROPS);
+		break;
+	case ExclusivePanel::BRUSH:
+		g_sceneInteractor.keepOnlySelection(SceneInteractionManager::SEL_BRUSHES);
+		break;
+	case ExclusivePanel::CONSTRAINT:
+		// The constraint tool picks its own endpoints by Shift+Click and reads
+		// no selection at all.
+		g_sceneInteractor.keepOnlySelection(SceneInteractionManager::SEL_NONE);
+		break;
+	}
+
 	switch (panel)
 	{
 	case ExclusivePanel::ENTITY:     m_windowData.draw_window_prop_ent = true; break;
@@ -267,6 +288,26 @@ void EditorInterface::ensureExclusivePanel()
 
 void EditorInterface::detectKeyShortcuts()
 {
+	// Console toggle -- CTRL+TAB or the tilde key, the same key game mode uses.
+	// Both reads pass ignore_process_flag: once the console's input line holds
+	// keyboard focus, Engine::update() stops InputManager from processing keys
+	// at all, so without it the console could be opened and never closed.
+	// Reading the edges every frame keeps them from going stale. '`' and '~'
+	// are filtered out of the console's input line (acceptInputChar), so the
+	// tilde key can never be typed into it -- but it CAN be typed into the
+	// editor's own text fields, hence the WantTextInput guard for the case
+	// where the console is shut.
+	{
+		static bool key_console_tilde = false;
+		static bool key_console_tab   = false;
+		const bool ctrlHeld = InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_LCONTROL, true);
+		const bool tabEdge   = InputManager::Get()->getKeyRelease(KEY_TAB,   &key_console_tab,   true) && ctrlHeld;
+		const bool tildeEdge = InputManager::Get()->getKeyRelease(KEY_TILDE, &key_console_tilde, true);
+		const bool typingElsewhere = ImGui::GetIO().WantTextInput && !m_windowData.draw_window_console;
+		if ((tabEdge || tildeEdge) && !typingElsewhere)
+			m_windowData.draw_window_console = !m_windowData.draw_window_console;
+	}
+
 	if (InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_DELETE) && !s_builderEntityCreated)
 	{
 		if (g_sceneInteractor.isPropSelected())
@@ -333,10 +374,6 @@ void EditorInterface::detectKeyShortcuts()
 		static bool key_q = false;
 		if (control && InputManager::Get()->getKeyRelease(KEY_Q, &key_q))
 			m_windowData.draw_window_prop_scene = true;
-
-		static bool key_tab = false;
-		if (control && InputManager::Get()->getKeyRelease(KEY_TAB, &key_tab))
-			m_windowData.draw_window_console = true;
 
 		static bool key_t = false;
 		if (control && InputManager::Get()->getKeyRelease(KEY_T, &key_t))

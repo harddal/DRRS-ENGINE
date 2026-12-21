@@ -3,9 +3,12 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "irrlicht.h"
+
+#include "Engine/World/Components/ScriptComponent.h"
 
 #include "cereal/cereal.hpp"
 #include "cereal/archives/xml.hpp"
@@ -52,7 +55,7 @@ struct StaticProp
     irr::core::vector3df scale    = { 1.f, 1.f, 1.f };
 
     // Lightmap control
-    bool receivesLightmap = false; // if true, this prop is baked by LightmapBaker
+    bool receivesLightmap = true;  // if true, this prop is baked by LightmapBaker
     bool castShadows      = true;  // contributes shadow geometry even if not baked
 
     // Collision
@@ -63,6 +66,15 @@ struct StaticProp
     bool  isVegetation  = false;   // disables backface culling on all material slots
     float cullDistance  = 0.0f;    // world-unit radius beyond which node is hidden; 0 = disabled
     bool  inBatch       = false;   // runtime only: merged into a VegetationBatch (play mode)
+
+    // Animation
+    // Playback rate for the handful of props whose mesh carries an animation,
+    // in frames per second. 0 means "use the rate stored in the mesh file"
+    // (IAnimatedMesh::getAnimationSpeed), which is what every prop did before
+    // this field existed - so an old .pak with no value keeps its old look.
+    // Negative values play the clip backwards. Ignored by meshes with a single
+    // frame, which is nearly all of them.
+    float animationFPS = 0.0f;
 
     // PBR material
     float roughness = 0.0f;  // maps to Shininess on all material buffers
@@ -89,7 +101,19 @@ struct StaticProp
     std::string detailTextures[4];               // paths for blend layers A-D
     float       detailTiling[4] = {8,8,8,8};    // UV tiling per layer
 
+    // Scripting
+    // Attached .asc files, in dispatch order. Props are not ECS entities, so
+    // ScriptSystem drives these from PropManager's list rather than from a
+    // ScriptComponent; the hooks are handed propHandleFromId(id) instead of an
+    // entity id. See Types.h.
+    std::vector<ScriptInstance> scripts;
+
     // Runtime — NOT serialized
+    // Script-to-script blackboard, the prop's equivalent of ScriptComponent::vars.
+    std::unordered_map<std::string, std::string> vars;
+    // Set by the player's use raycast, consumed by ScriptSystem as onInteraction.
+    bool                                   interact      = false;
+
     MeshLightmap*                          lightmap      = nullptr;
     SplatMap*                              splatMap      = nullptr;
     irr::scene::IAnimatedMesh*             trimesh       = nullptr;
@@ -135,7 +159,9 @@ struct StaticProp
            cereal::make_nvp("mtp4", materialTypeParams[4]),
            cereal::make_nvp("mtp5", materialTypeParams[5]),
            cereal::make_nvp("mtp6", materialTypeParams[6]),
-           cereal::make_nvp("mtp7", materialTypeParams[7]));
+           cereal::make_nvp("mtp7", materialTypeParams[7]),
+           CEREAL_NVP(scripts),
+           CEREAL_NVP(animationFPS));
     }
 
     template<class Archive>
@@ -177,6 +203,12 @@ struct StaticProp
                  cereal::make_nvp("mtp5", materialTypeParams[5]),
                  cereal::make_nvp("mtp6", materialTypeParams[6]),
                  cereal::make_nvp("mtp7", materialTypeParams[7])); }
+        catch (cereal::Exception&) {}
+        // Scripts were added later; a file without them leaves the list empty.
+        try { ar(CEREAL_NVP(scripts)); }
+        catch (cereal::Exception&) {}
+        // Animation rate was added later still; absent means "mesh default".
+        try { ar(CEREAL_NVP(animationFPS)); }
         catch (cereal::Exception&) {}
     }
 };
@@ -237,6 +269,8 @@ public:
     // -----------------------------------------------------------------------
     StaticProp*                       getProp(uint32_t id);
     const std::vector<StaticProp>&    getAllProps() const { return m_props; }
+    // Mutable access, for the systems that tick prop state (ScriptSystem).
+    std::vector<StaticProp>&          props() { return m_props; }
     const std::vector<VegetationBatch>& getVegetationBatches() const { return m_vegetationBatches; }
 
     // Adds every scene node (prop or vegetation batch) whose castShadows is
@@ -251,6 +285,10 @@ public:
     // Call after editing shader fields in the editor.
     void applyShaders(uint32_t id);
 
+    // Push animationFPS onto the scene node. 0 restores the mesh file's own
+    // rate. Call after editing the rate in the editor.
+    void applyAnimation(uint32_t id);
+
     // Rebuild (or destroy) the PhysX actor from the prop's current collision settings.
     // Call after toggling hasCollision or useConvexCollision in the editor.
     void applyCollision(uint32_t id);
@@ -258,6 +296,36 @@ public:
     // Return the prop whose scene node matches the given pointer, or nullptr.
     // Used by SceneInteractionManager for click-selection.
     StaticProp* getPropFromNode(irr::scene::ISceneNode* node);
+
+    // -----------------------------------------------------------------------
+    // Scripting
+    // -----------------------------------------------------------------------
+
+    // Resolve a prop script handle (see Types.h) back to its prop. Returns
+    // nullptr for an entity id or an id no prop owns.
+    StaticProp* getPropFromHandle(unsigned int handle);
+
+    // Compile every attached instance that has no module yet. Called after
+    // addProp and after deserialize; the editor calls it when a script is added
+    // or its file is swapped.
+    void compileScripts(uint32_t id);
+
+    // destroy() + discard every instance on the prop. Called before the prop is
+    // erased. Takes the id, not a reference: a destroy() hook can add or remove
+    // props, which reallocates the list a reference would point into.
+    void teardownScripts(uint32_t id);
+
+    // True if any prop has at least one attached script. ScriptSystem skips its
+    // prop pass entirely when this is false.
+    bool hasAnyScripts() const;
+
+    // Flag this prop for an onInteraction dispatch next ScriptSystem::update.
+    // Returns false if the node is not a prop or the prop has no onInteraction.
+    bool requestInteract(irr::scene::ISceneNode* node);
+
+    // True if the node belongs to a prop that defines onInteraction — the HUD
+    // uses it to show the "Interact" prompt.
+    bool isInteractableNode(irr::scene::ISceneNode* node);
 
     // -----------------------------------------------------------------------
     // Vegetation batching
@@ -340,4 +408,7 @@ private:
 
     // Apply all shader assignments from prop data to the live scene node.
     void applyNodeShaders(StaticProp& prop);
+
+    // Push animationFPS (or the mesh's own rate) onto the live scene node.
+    void applyNodeAnimation(StaticProp& prop);
 };

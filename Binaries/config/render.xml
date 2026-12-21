@@ -17,5 +17,6 @@
 		<antialiasingFactor>1</antialiasingFactor>
 		<frameLimit>0</frameLimit>
 	</value0>
+	<textureQuality>0</textureQuality>
 </cereal>
 

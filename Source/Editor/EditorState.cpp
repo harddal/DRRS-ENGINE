@@ -5,6 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/Resource/FilePaths.h"
 #include "Interface/EditorInterface.h"
+#include "Interface/EditorInterface_Internal.h" // g_currentScenePath
 
 #include "Engine/Renderer/RenderManager.h"
 #include "Editor/EditorViewport.h"
@@ -46,12 +47,16 @@ void EditorState::init(std::string args)
 	Engine::Get()->stateManager()->initState(ESID_EDITORGAME);
 
 	// A user-configured startup scene (set via Tools > Editor Settings) overrides
-	// the built-in default when present on disk.
+	// the built-in default when present on disk. Either way the path becomes the
+	// editor's current scene, so CTRL+S saves straight back over it instead of
+	// opening a file dialog for a scene that is already loaded.
 	const std::string& startupScenePath = g_sceneInteractor.getConfiguration().startupScenePath;
 	if (!startupScenePath.empty() && PathFileExistsA(startupScenePath.c_str()))
-		WorldManager::Get()->importScene(startupScenePath);
+		g_currentScenePath = startupScenePath;
 	else
-		WorldManager::Get()->importScene(_asset_scn_pak("TempleDungeon"));
+		g_currentScenePath = _asset_scn_pak("TempleDungeon");
+
+	WorldManager::Get()->importScene(g_currentScenePath);
 }
 
 void EditorState::update(float dt)

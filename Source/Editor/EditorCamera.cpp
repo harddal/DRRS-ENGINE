@@ -3,6 +3,7 @@
 #include "Engine/Engine.h"
 
 #include "Editor/EditorViewport.h"
+#include "Editor/SpawnDragDrop.h"
 
 EditorCamera::EditorCamera() : 
     m_offset(irr::core::vector3df(0.0f, 0.0f, 0.0f)),
@@ -148,7 +149,52 @@ void EditorCamera::update()
 	// Movement follows the same rule as look: allowed while the cursor is over the 3D
 	// view, or unconditionally once a look drag has the mouse captured. Without this,
 	// WASD would keep flying the camera while the user works in a docked panel.
-	const bool acceptMovement = lookHeld || EditorViewport::acceptsSceneInput();
+	//
+	// The spawn drag is the one case acceptsSceneInput() gets wrong for movement. It
+	// is false for the whole press because ImGui pins ActiveId to the spawn-menu
+	// widget being dragged (that is what keeps the brush tools and painters out of
+	// the way, and is correct for them), but a drag is exactly when you want to fly
+	// to the far side of the room still holding the asset. Scoped to the cursor
+	// actually being over the pane, so a drag that wanders over a docked panel
+	// stops the camera like any other hover does.
+	const bool acceptMovement = lookHeld || EditorViewport::acceptsSceneInput()
+	                            || SpawnDragDrop::draggingOverViewport();
+
+	// Ctrl is the editor's shortcut modifier (CTRL+S save, CTRL+Z undo, CTRL+T
+	// texture browser, ...). EditorInterface::detectKeyShortcuts() reads the letter
+	// but never consumes it, and the movement bindings are plain letters -- so
+	// CTRL+S used to save the map AND fly the camera backwards as if S were alone.
+	//
+	// Each movement key is latched off for as long as it stays physically down after
+	// being seen with Ctrl, not merely while Ctrl itself is held: combos are usually
+	// released modifier-first, and a bare "while Ctrl is down" gate would still kick
+	// the camera for the tail of every one of them. ignore_process_flag, because the
+	// modifier has to be seen even while an ImGui field holds keyboard focus.
+	const bool ctrlHeld =
+		InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_LCONTROL, true) ||
+		InputManager::Get()->isKeyPressed(KEYBOARD_KEY::KEY_RCONTROL, true);
+
+	enum MoveAction
+	{
+		MA_SPRINT, MA_FORWARD, MA_BACKWARD, MA_STRAFEL, MA_STRAFER, MA_JUMP, MA_CROUCH,
+		MA_COUNT
+	};
+	static const char* const moveActionName[MA_COUNT] =
+		{ "sprint", "forward", "backward", "strafel", "strafer", "jump", "crouch" };
+	static bool moveLatchedOff[MA_COUNT] = { false };
+
+	bool moveDown[MA_COUNT];
+	for (int i = 0; i < MA_COUNT; ++i)
+	{
+		const bool down = InputManager::Get()->isActionPressed(moveActionName[i]);
+
+		if (!down)
+			moveLatchedOff[i] = false;
+		else if (ctrlHeld)
+			moveLatchedOff[i] = true;
+
+		moveDown[i] = down && !moveLatchedOff[i];
+	}
 
     float
         move = 0.0f,
@@ -156,22 +202,22 @@ void EditorCamera::update()
 
 	if (acceptMovement)
 	{
-		if (InputManager::Get()->isActionPressed("sprint"))
+		if (moveDown[MA_SPRINT])
 			moveSpeed *= 2;
 
-		if (InputManager::Get()->isActionPressed("forward"))
+		if (moveDown[MA_FORWARD])
 			move += moveSpeed;
-		if (InputManager::Get()->isActionPressed("backward"))
+		if (moveDown[MA_BACKWARD])
 			move -= moveSpeed;
-		if (InputManager::Get()->isActionPressed("strafel"))
+		if (moveDown[MA_STRAFEL])
 			strafe -= moveSpeed;
-		if (InputManager::Get()->isActionPressed("strafer"))
+		if (moveDown[MA_STRAFER])
 			strafe += moveSpeed;
 
-		if (InputManager::Get()->isActionPressed("jump"))
+		if (moveDown[MA_JUMP])
 			m_camera->setPosition(m_camera->getAbsolutePosition() + irr::core::vector3df(0.0f, 0.35f, 0.0f));
 
-		if (InputManager::Get()->isActionPressed("crouch"))
+		if (moveDown[MA_CROUCH])
 			m_camera->setPosition(m_camera->getAbsolutePosition() + irr::core::vector3df(0.0f, -0.35f, 0.0f));
 	}
 

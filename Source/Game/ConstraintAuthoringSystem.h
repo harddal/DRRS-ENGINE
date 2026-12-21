@@ -21,6 +21,12 @@
 // joint. The editor only reads the recipes (gizmos, validation) through the
 // static helpers below.
 //
+// The ONE exception is CT_DECOWIRE, which owns no joint by definition: a
+// decorative wire is built in edit mode as well (resolveDecorative()) so it can
+// be strung by eye. Nothing of it is ever saved — constraints.sav is written in
+// game mode only — and entering or leaving play clears the scene, which takes
+// the previews with it.
+//
 // Tick order (WorldManager::update, both build branches):
 //   ConstraintManager::resolveStaged()   game-save constraints first
 //   resolvePending()                     then recipes — BEFORE the scripts, so
@@ -43,6 +49,11 @@ public:
 	// Game mode. See the class comment for where each runs.
 	void resolvePending();
 	void update();
+
+	// EDIT MODE: keeps the decorative wires' visuals in step with their recipes.
+	// Runs outside the game-mode gate, once a frame. A no-op in game mode, where
+	// resolvePending() has already built them for real.
+	void resolveDecorative();
 
 	// A logic pulse arrived at this constraint entity: apply its signalAction.
 	void onSignal(anax::Entity& entity);

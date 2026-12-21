@@ -51,12 +51,18 @@ Asset\ Attribution\ LEGAL/
 Backups/
 Binaries/content/texture/
 Binaries/content/mesh/
+# Rendered spawn-menu icons: generated from content/mesh/, which is itself
+# ignored here. Reaches the NAS via backup_home.ps1 ($ForceAdd covers
+# Binaries/content) and the full_copy_nas.ps1 mirror.
+Binaries/content/mesh_icon/
 Binaries/content/sound/
 Binaries/content/font/
 Binaries/AS_DEBUG/
 Binaries/log/
 Binaries/saves/
 Binaries/temp/
+# Texture browser icon cache: one 64 KB file per 128x128 icon, rebuilt on demand.
+Binaries/cache/
 Binaries/content/scene/**/*_tmp.png
 Binaries/content/scene/**/*.pak
 

@@ -261,9 +261,18 @@ void main()
 
     float diffuseFactor = 1.0 - uMetallic;
 
-    vec3 bakedLight = (uHasLightmap > 0.5)
-        ? texture2D(tLightmap, vLightmapUV).rgb + uAmbientColor
-        : uAmbientColor;
+    // NOTE: this used to read the lightmap as LINEAR while phong_perpixel read
+    // the same PNG as sRGB — the baker wrote linear, so terrain was the correct
+    // one of the two. uploadLightmap now sRGB-encodes, so both decode the same
+    // way. Maps baked before that change must be re-baked.
+    vec3 lightmapLight = vec3(0.0);
+    if (uHasLightmap > 0.5)
+    {
+        vec4 lm = texture2D(tLightmap, vLightmapUV);
+        lightmapLight = pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
+    }
+    vec3 ambientLight = uAmbientColor;
+    vec3 bakedDiffuse = lightmapLight;
 
     if (uHasEnvMap > 0.5 && uRoughness < 0.99)
     {
@@ -281,7 +290,7 @@ void main()
         specularAccum += envSample * envF * roughFade;
     }
 
-    vec3 color = albedo * max(bakedLight, diffuseAccum) * diffuseFactor
+    vec3 color = albedo * (max(ambientLight, diffuseAccum) + bakedDiffuse) * diffuseFactor
                + specularAccum;
 
     gl_FragColor = vec4(applyLocalFog(color, vViewPos), texColor.a);

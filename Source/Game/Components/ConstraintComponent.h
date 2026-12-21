@@ -93,6 +93,14 @@ struct ConstraintComponent : anax::Component
 	int           state   = CS_PENDING; // CONSTRAINT_STATE
 	int           retries = 0;          // ticks spent waiting for a named body
 
+	// A decorative wire (CT_DECOWIRE) is drawn in the EDITOR too, so it can be
+	// strung by eye — see ConstraintAuthoringSystem::resolveDecorative(). These
+	// are the look the live preview was built with; the anchors are pushed into
+	// it every frame instead (setDecorAnchors), so only a change of look has to
+	// rebuild the tube. -1 = nothing built yet.
+	float previewWidth = -1.0f;
+	int   previewStyle = -1;
+
 	// Version 1 is the unguarded block below. Every field added later is
 	// appended with its own try/catch (scalars and strings only: a nested
 	// struct cannot be guarded safely — see ConstraintDesc::serialize).

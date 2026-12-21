@@ -343,7 +343,13 @@ struct ClothComposite
 		static u32 s_serial = 0;
 		char name[48];
 		snprintf(name, sizeof(name), "cloth_composite_%u", ++s_serial);
-		c->tex = rm->driver()->addTexture(core::dimension2du(c->w, c->h), name, video::ECF_A8R8G8B8);
+		// upload() memcpy's c->w * c->h pixels into whatever lock() returns, so
+		// the texture-quality cap must not shrink this one: a 1024 composite
+		// under a 512 cap would be written past its end.
+		{
+			RenderManager::ScopedUncappedTextures uncapped;
+			c->tex = rm->driver()->addTexture(core::dimension2du(c->w, c->h), name, video::ECF_A8R8G8B8);
+		}
 		if (!c->tex)
 			return nullptr;
 		c->tex->grab();

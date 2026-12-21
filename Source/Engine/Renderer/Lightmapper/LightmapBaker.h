@@ -73,7 +73,20 @@ class LightmapBaker
 public:
     struct BakeSettings
     {
-        uint32_t resolution     = 256;   // target lightmap resolution
+        // Atlas size. Its meaning depends on texelDensity:
+        //   texelDensity >  0 - a CAP. The atlas is sized by density; if that
+        //                       would exceed the cap, the density is lowered
+        //                       until it fits.
+        //   texelDensity == 0 - a TARGET the packer is obliged to FILL, which
+        //                       is xatlas' own default behaviour.
+        uint32_t resolution     = 256;
+        // Lightmap texels per world unit (metre) - the real quality control.
+        // This, not `resolution`, is what sets bake cost and shadow sharpness:
+        // at 0 a 1 m crate and a whole building both get a `resolution`-sized
+        // atlas, so the bake does ~100x the work the map needs. 0 is kept as
+        // the default because PropManager's splat-map UV generation wants an
+        // atlas of exactly `resolution`; the editor's bake always sets it.
+        float    texelDensity   = 0.0f;
         uint32_t padding        = 2;     // chart padding in texels
         float    shadowBias     = 0.05f; // world-unit ray offset to avoid self-hits
         uint32_t dilationPasses = 2;     // outward-fill iterations for seam texels
@@ -90,6 +103,14 @@ public:
         float                outerCone;  // spot half-angle in degrees (point = 180)
         int                  type;       // mirrors LIGHT_TYPE: 0=point,1=spot,2=area
     };
+
+    // True when a mesh's buffers are NOT placed by their own stored vertex
+    // positions: either skin weights move them, or a joint drives
+    // SSkinMeshBuffer::Transformation (glTF rigid node animation). Every path
+    // in this file reads the vertex buffers straight, so such a mesh can be
+    // neither baked nor used as an occluder - see meshIsAnimated() in
+    // LightmapBaker.cpp for the full why.
+    static bool meshIsAnimated(const irr::scene::IAnimatedMesh* mesh);
 
     // Phase 1: UV unwrap via xatlas.
     static bool unwrapMesh(

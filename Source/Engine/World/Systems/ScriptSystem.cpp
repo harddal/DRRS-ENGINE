@@ -7,6 +7,7 @@
 
 #include "Engine/Script/Bindings.h"
 
+#include "Engine/Prop/PropManager.h"
 #include "Engine/Resource/FilePaths.h"
 
 #include <boost/range/iterator_range.hpp>
@@ -154,6 +155,74 @@ void ScriptSystem::update()
 			sm->execute(scriptComponent.scripts[i], ScriptHook::Update, id);
 		}
 	}
+
+	updateProps();
+}
+
+// Props are not ECS entities, so their instances are driven from PropManager's
+// list. The hooks get propHandleFromId(prop.id) rather than an entity id, so an
+// entity:: binding called with one resolves to the null entity and logs instead
+// of hitting entity <propId>. See Types.h.
+void ScriptSystem::updateProps()
+{
+	auto* pm = PropManager::Get();
+	auto* sm = ScriptManager::Get();
+	if (!pm || !sm) return;
+
+	// By index: a hook can add or remove a prop, which reallocates the vector,
+	// so nothing may hold a StaticProp reference across an execute().
+	auto& props = pm->props();
+	for (size_t p = 0; p < props.size(); ++p)
+	{
+		if (props[p].scripts.empty()) continue;
+
+		const int handle = static_cast<int>(propHandleFromId(props[p].id));
+
+		for (size_t i = 0; i < props[p].scripts.size(); ++i)
+		{
+			// Re-check every step: a hook may have erased props or scripts.
+			if (p >= props.size() || i >= props[p].scripts.size()) break;
+
+			if (!props[p].scripts[i].enabled || !props[p].scripts[i].built)
+				continue;
+
+			if (!props[p].scripts[i].initialized)
+			{
+				// Init this frame, update from the next -- per instance.
+				sm->execute(props[p].scripts[i], ScriptHook::Init, handle);
+				if (p < props.size() && i < props[p].scripts.size())
+					props[p].scripts[i].initialized = true;
+				continue;
+			}
+
+			sm->execute(props[p].scripts[i], ScriptHook::Update, handle);
+		}
+
+		// Interaction in a pass of its own, after every update() on this prop,
+		// so one script's onInteraction never runs before another's update().
+		// The flag is only consumed once a script has initialised: a prop whose
+		// init() runs this frame keeps the press for the next one.
+		if (p >= props.size() || !props[p].interact) continue;
+
+		bool initialized = false;
+		for (const auto& script : props[p].scripts)
+			if (script.enabled && script.built && script.initialized) { initialized = true; break; }
+
+		if (!initialized) continue;
+		props[p].interact = false;
+
+		for (size_t i = 0; i < props[p].scripts.size(); ++i)
+		{
+			if (p >= props.size() || i >= props[p].scripts.size()) break;
+
+			if (!props[p].scripts[i].enabled || !props[p].scripts[i].built ||
+				!props[p].scripts[i].initialized ||
+				!props[p].scripts[i].hook(ScriptHook::Interaction))
+				continue;
+
+			sm->execute(props[p].scripts[i], ScriptHook::Interaction, handle);
+		}
+	}
 }
 
 void ScriptSystem::updateHotReloadWatch()
@@ -206,6 +275,26 @@ void ScriptSystem::updateHotReloadWatch()
 				s.initialized = false;
 
 			++reloaded;
+		}
+	}
+
+	if (auto* pm = PropManager::Get())
+	{
+		for (auto& prop : pm->props())
+		{
+			for (auto& s : prop.scripts)
+			{
+				if (!changed.count(s.file)) continue;
+
+				s.captureExposed();
+				ScriptManager::Get()->discard(s);
+				ScriptManager::Get()->compile(s);
+
+				if (SCRIPT_EDIT_CONTINUE_REINIT)
+					s.initialized = false;
+
+				++reloaded;
+			}
 		}
 	}
 

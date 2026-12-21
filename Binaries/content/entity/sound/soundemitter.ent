@@ -50,5 +50,11 @@
                 <sounds/>
             </value0>
         </sound>
+        <logic>
+            <value0>
+                <isActivated>false</isActivated>
+                <receiver></receiver>
+            </value0>
+        </logic>
     </entity>
 </cereal>

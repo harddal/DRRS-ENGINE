@@ -57,9 +57,13 @@ static vector2df AddTwoVectors2(const vector2df& v, const vector2df& v2)
 	return v + v2;
 }
 
-static vector2df MinusTwoVectors2(const vector2df& v, const vector2df& v2)
+// lhs FIRST: registered asCALL_CDECL_OBJFIRST, so the object (the left-hand
+// side of the expression) arrives as the first argument. Registered OBJLAST --
+// as it was until 2026-12-18 -- the object arrives LAST and this returns
+// rhs - lhs, which silently mirrored every 'a - b' a script ever wrote.
+static vector2df MinusTwoVectors2(const vector2df& lhs, const vector2df& rhs)
 {
-	return v - v2;
+	return lhs - rhs;
 }
 
 static vector2df MulVectorScalar2(const vector2df& v, float f)
@@ -93,10 +97,10 @@ void ScriptBindings::RegisterVector2d(asIScriptEngine* engine)
     engine->RegisterObjectMethod("vector2d", "vector2d &opMulAssign(float)", asFUNCTION(MulAssignWithFloat2), asCALL_CDECL_OBJLAST);
     engine->RegisterObjectMethod("vector2d", "vector2d &opDivAssign(float)", asFUNCTION(DivAssignWithFloat2), asCALL_CDECL_OBJLAST);
 
-    engine->RegisterObjectMethod("vector2d", "vector2d opAdd(const vector2d &in)", asFUNCTION(AddTwoVectors2), asCALL_CDECL_OBJLAST);
-    engine->RegisterObjectMethod("vector2d", "vector2d opSub(const vector2d &in)", asFUNCTION(MinusTwoVectors2), asCALL_CDECL_OBJLAST);
+    engine->RegisterObjectMethod("vector2d", "vector2d opAdd(const vector2d &in)", asFUNCTION(AddTwoVectors2), asCALL_CDECL_OBJFIRST);
+    engine->RegisterObjectMethod("vector2d", "vector2d opSub(const vector2d &in)", asFUNCTION(MinusTwoVectors2), asCALL_CDECL_OBJFIRST);
     engine->RegisterObjectMethod("vector2d", "vector2d opMul(float)", asFUNCTION(MulVectorScalar2), asCALL_CDECL_OBJFIRST);
-    engine->RegisterObjectMethod("vector2d", "vector2d opMul_r(float)", asFUNCTION(MulVectorScalar2), asCALL_CDECL_OBJLAST);
+    engine->RegisterObjectMethod("vector2d", "vector2d opMul_r(float)", asFUNCTION(MulVectorScalar2), asCALL_CDECL_OBJFIRST);
     engine->RegisterObjectMethod("vector2d", "vector2d opDiv(float)", asFUNCTION(DivVectorScalar2), asCALL_CDECL_OBJFIRST);
     engine->RegisterObjectMethod("vector2d", "bool opEquals(const vector2d &in) const", asFUNCTION(VectorsEqual2), asCALL_CDECL_OBJFIRST);
 

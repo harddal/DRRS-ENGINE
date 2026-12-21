@@ -36,7 +36,15 @@ COpenGLTexture::COpenGLTexture(IImage* origImage, const io::path& name, void* mi
 
 	glGenTextures(1, &TextureName);
 
-	if (ImageSize==TextureSize)
+	// ENGINE FORK (patch #10): compare against the SOURCE image, not TextureSize.
+	// getImageValues() shrinks ImageSize when the image is larger than
+	// Driver->MaxTextureSize, and on NPOT-capable hardware TextureSize is then
+	// still equal to ImageSize -- so upstream took the copyTo() branch, and
+	// copyTo() does not scale: it copies the overlapping region.  A 2048 texture
+	// under a 512 cap came out as its top-left 512x512 CROP, so every surface
+	// showed a magnified corner of its material.  Scale whenever the destination
+	// is not exactly the image we were handed.
+	if (ImageSize==TextureSize && ImageSize==origImage->getDimension())
 	{
 		Image = Driver->createImage(ColorFormat, ImageSize);
 		origImage->copyTo(Image);

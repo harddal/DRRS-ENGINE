@@ -58,5 +58,11 @@
                 <scale>1</scale>
             </value0>
         </particle>
+        <logic>
+            <value0>
+                <isActivated>false</isActivated>
+                <receiver></receiver>
+            </value0>
+        </logic>
     </entity>
 </cereal>

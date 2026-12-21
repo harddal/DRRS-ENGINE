@@ -96,6 +96,9 @@ void ConstraintTool::setActive(bool active)
 		m_owner->getTexturePainter().active = false;
 		if (m_owner->isLinkPicking())
 			m_owner->cancelLinkPick();
+		// Endpoints are picked by Shift+Click; this tool reads no selection, so
+		// anything still selected is only a gizmo waiting to be dragged by mistake.
+		m_owner->keepOnlySelection(SceneInteractionManager::SEL_NONE);
 
 		notify("Shift+Click the first point", 0);
 	}
@@ -324,7 +327,11 @@ void ConstraintTool::onClick(const Hit& hit)
 {
 	// Names are the reference: an end named like three other crates finds
 	// whichever comes first. This is the one place renaming is cheap (6.2).
-	if (hit.id < _entity_null_value && hit.body)
+	//
+	// A decoration ties to whatever was clicked, physics body or not — a wire
+	// strung between two static poles should follow them when they are nudged —
+	// so it needs a unique name just as much.
+	if (hit.id < _entity_null_value && (hit.body || constraintIsDecorative(m_type)))
 	{
 		const size_t count = WorldManager::Get()->managerSystem()->getEntitiesByName(hit.name).size();
 		if (hit.name.empty() || count > 1)
@@ -342,7 +349,7 @@ void ConstraintTool::onClick(const Hit& hit)
 
 void ConstraintTool::accept(const Hit& hit)
 {
-	if (hit.id < _entity_null_value && !hit.body)
+	if (hit.id < _entity_null_value && !hit.body && !constraintIsDecorative(m_type))
 		notify("'" + hit.name + "' is not a physics body - it will be the world", 1);
 
 	if (isRepicking())
@@ -369,7 +376,7 @@ void ConstraintTool::accept(const Hit& hit)
 	{
 		m_first    = hit;
 		m_hasFirst = true;
-		if (hit.id >= _entity_null_value || hit.body)
+		if (hit.id >= _entity_null_value || hit.body || constraintIsDecorative(m_type))
 			notify(std::string(constraintTypeName(m_type)) + ": now Shift+Click the second point (Esc cancels)", 0);
 		return;
 	}
@@ -386,7 +393,16 @@ void ConstraintTool::create(const Hit& a, const Hit& b)
 	const bool bBody = b.id < _entity_null_value && b.body;
 	const int  type  = m_type;
 
-	if (type != CT_KEEPUPRIGHT)
+	// Which ends are tied BY NAME. Only a physics body can be an end of a joint,
+	// but a decoration's anchor tracks any named entity's transform (see
+	// ConstraintAuthoringSystem::anchorToWorld), so a wire can hang off scenery.
+	const bool deco   = constraintIsDecorative(type);
+	const bool aNamed = a.id < _entity_null_value && (aBody || deco);
+	const bool bNamed = b.id < _entity_null_value && (bBody || deco);
+
+	// A decorative wire holds nothing up, so both clicks may be plain world
+	// geometry — hanging one between two brush walls is the whole point.
+	if (type != CT_KEEPUPRIGHT && !constraintIsDecorative(type))
 	{
 		if (!aBody && !bBody)
 		{
@@ -400,8 +416,8 @@ void ConstraintTool::create(const Hit& a, const Hit& b)
 		}
 	}
 
-	anax::Entity* entA = aBody ? &ms->getEntityByID(a.id) : nullptr;
-	anax::Entity* entB = bBody ? &ms->getEntityByID(b.id) : nullptr;
+	anax::Entity* entA = aNamed ? &ms->getEntityByID(a.id) : nullptr;
+	anax::Entity* entB = bNamed ? &ms->getEntityByID(b.id) : nullptr;
 
 	PxTransform     poseA(PxIdentity);
 	core::vector3df scaleA(1.0f);
@@ -421,8 +437,8 @@ void ConstraintTool::create(const Hit& a, const Hit& b)
 	ConstraintDesc params = settings; // tool-gun semantics, lengths NOT resolved
 	params.type = type;
 
-	const std::string attachA = aBody ? a.name : std::string();
-	const std::string attachB = (bBody && type != CT_KEEPUPRIGHT) ? b.name : std::string();
+	const std::string attachA = aNamed ? a.name : std::string();
+	const std::string attachB = (bNamed && type != CT_KEEPUPRIGHT) ? b.name : std::string();
 
 	std::array<float, 3> anchorA = { { 0.0f, 0.0f, 0.0f } };
 	std::array<float, 3> anchorB = { { 0.0f, 0.0f, 0.0f } };

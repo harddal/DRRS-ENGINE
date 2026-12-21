@@ -992,11 +992,14 @@ static void drawPreview()
     ImGui::Spacing();
 
     // Controls
-    if (s_pdStale)
+    // NOTE: latch the flag -- s_pdSpawnParticlePreview() clears s_pdStale, so testing
+    // it again after the Button() would skip the Pop and assert "Missing PopStyleColor".
+    const bool staleTint = s_pdStale;
+    if (staleTint)
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.5f, 0.1f, 1.0f));
-    if (ImGui::Button(s_pdStale ? "Rebuild Preview *" : "Rebuild Preview"))
+    if (ImGui::Button(staleTint ? "Rebuild Preview *" : "Rebuild Preview"))
         s_pdSpawnParticlePreview();
-    if (s_pdStale)
+    if (staleTint)
         ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Builds from current in-memory settings.\nUnsaved changes are included.\n* = settings changed since last preview.");
