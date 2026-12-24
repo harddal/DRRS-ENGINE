@@ -10,68 +10,123 @@
 #include "Game/Gore/GoreManager.h"
 #include "Game/Player/ThrownDynamite.h"
 
-Scene::Scene()
-{
-	PhysicsManager::Get()->createScene();
-}
+Scene::Scene() = default;
 
-// The order matters; each step says why.
-Scene::~Scene()
+// Empty on purpose: the members do the work, in the order Scene.h lists them.
+Scene::~Scene() = default;
+
+// Listed in the order they run at teardown.
+
+Scene::Particles::~Particles()
 {
 	ParticleManager::Get()->clear();
+}
 
+Scene::Decals::~Decals()
+{
 	if (RenderManager::Get()->decals())
 		RenderManager::Get()->decals()->clear();
+}
 
-	// Gibs are raw scene nodes owned by no entity, so killAllEntities() below
-	// leaves them hanging in space across a scene load or a mode switch.
+// Gibs are raw scene nodes owned by no entity, so killing the entities leaves
+// them hanging in space across a scene load or a mode switch.
+Scene::Gore::~Gore()
+{
 	if (GoreManager::Get())
 		GoreManager::Get()->clearScene();
+}
 
-	// Fracture shards are raw nodes for the same reason, and need retiring for
-	// the same reason.
+// Shards are raw nodes too, and need retiring for the same reason.
+Scene::Fracture::~Fracture()
+{
 	if (FractureManager::Get())
 		FractureManager::Get()->clearScene();
+}
 
-	// Cloth instances own no scene nodes yet (Phase 0), but they belong to the
-	// level being torn down, and from Phase 3 they hold PhysX actor pointers.
+// Cloth belongs to the level being torn down, and holds PhysX actor pointers.
+Scene::Cloth::~Cloth()
+{
 	ClothManager::get().clear();
+}
 
-	// Squads hold anax handles into the scene being torn down. They would prune
-	// themselves as members stopped asking, but there is no reason to carry a
-	// level's worth of them across a mode switch.
+// Squads hold anax handles into the level. They would prune themselves as
+// members stopped asking, but there is no reason to carry a level's worth of
+// them across a mode switch.
+Scene::Squads::~Squads()
+{
 	AICoordinator::Get()->clear();
+}
 
-	// Ragdoll articulations live in the PhysX scene destroyed at the bottom of
-	// this function, and hold handles to the entities killed just below.
+// Articulations live in the PhysX scene and hold handles to the entities.
+Scene::Ragdolls::~Ragdolls()
+{
 	WorldManager::Get()->ragdollSystem()->clear();
+}
 
-	// Joints, rope nodes and the player-frozen list. Before the entities die,
-	// while every joint's actors are still alive to release it against.
+// Joints, rope nodes and the player-frozen list, while every joint's actors are
+// still alive to release it against.
+Scene::Constraints::~Constraints()
+{
 	ConstraintManager::get().clear();
+}
 
+Scene::Entities::~Entities()
+{
 	WorldManager::Get()->killAllEntities();
+}
 
-	// Rifles and dynamite dropped by dead NPCs: raw root nodes owned by no
-	// entity, like gibs. After the entities die (a carrier dying in teardown
-	// can still drop one), before the PhysX scene goes (their bodies are
-	// released against it).
+Scene::Props::~Props()
+{
+	if (PropManager::Get())
+		PropManager::Get()->clearAll();
+}
+
+Scene::Brushes::~Brushes()
+{
+	if (BrushManager::Get())
+		BrushManager::Get()->clearAll();
+}
+
+// A navmesh belongs to the level that baked it: otherwise one with no
+// navmesh.nav inherits the previous one and reports a false "Baked".
+Scene::NavMesh::~NavMesh()
+{
+	if (NavigationManager::Get())
+		NavigationManager::Get()->destroyNavMesh();
+}
+
+// Rifles and dynamite dropped by dead NPCs: raw root nodes owned by no entity,
+// like gibs. Their bodies are released against the PhysX scene.
+Scene::DroppedProps::~DroppedProps()
+{
 	HeldProp::clearDropped();
+}
 
-	// Lit sticks the player threw: same kind of raw node + PhysX body, same
-	// ordering rule (before the scene they were added to goes).
+// Lit sticks the player threw: same kind of raw node + PhysX body.
+Scene::LitDynamite::~LitDynamite()
+{
 	ThrownDynamite::clearAll();
+}
 
-	// Safety net: any viewmodel/LDR-effect registration still alive here points
-	// at a node deleted with the scene — drop them before the next render pass.
+// Safety net: any viewmodel/LDR-effect registration still alive here points at
+// a node deleted with the level. Drop them before the next render pass.
+Scene::RenderHooks::~RenderHooks()
+{
 	RenderManager::Get()->clearEffectNodeRegistrations();
 	RenderManager::clearTriangleTextureCache();
-
-	WorldManager::Get()->clearCVars();
-
-	// stopAllVoices, never soloud().stopAll(): the raw call also kills the world
-	// reverb bus and nothing would restart it. This also resets underwater/reverb.
-	SoundManager::Get()->sound()->stopAllVoices();
-
-	PhysicsManager::Get()->destroyScene();
 }
+
+Scene::CVars::~CVars()
+{
+	WorldManager::Get()->clearCVars();
+}
+
+// stopAllVoices, never soloud().stopAll(): the raw call also kills the world
+// reverb bus and nothing would restart it. This also resets underwater/reverb.
+Scene::Voices::~Voices()
+{
+	SoundManager::Get()->sound()->stopAllVoices();
+}
+
+Scene::PhysicsScene::PhysicsScene()  { PhysicsManager::Get()->createScene(); }
+Scene::PhysicsScene::~PhysicsScene() { PhysicsManager::Get()->destroyScene(); }

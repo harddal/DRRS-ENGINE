@@ -417,22 +417,7 @@ void WorldManager::killAllEntities()
 
     m_gameWorld.refresh();
 
-    // Clears any remaining physx actors, mainly trimeshes
-    // DEBUG
-    //PhysicsManager::Get()->destroyScene();
-
     m_entityIDArray.fill(false);
-
-    if (PropManager::Get())
-        PropManager::Get()->clearAll();
-
-    if (BrushManager::Get())
-        BrushManager::Get()->clearAll();
-
-    // A navmesh belongs to the scene that baked it — otherwise a scene with
-    // no navmesh.nav inherits the previous one and reports a false "Baked"
-    if (NavigationManager::Get())
-        NavigationManager::Get()->destroyNavMesh();
 }
 
 unsigned int WorldManager::spawnEntity(const std::string& file, const std::string& name, bool preserve_transform,

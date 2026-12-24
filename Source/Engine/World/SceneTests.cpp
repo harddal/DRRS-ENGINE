@@ -25,6 +25,9 @@ namespace
 			&& WorldManager::Get()->world()->getEntityCount() == 0
 			&& !WorldManager::Get()->getCVarExists("scene_test")
 			&& RenderManager::Get()->decals()->count() == 0
+			&& PropManager::Get()->getAllProps().empty()
+			&& BrushManager::Get()->getAllBrushes().empty()
+			&& !NavigationManager::Get()->isNavMeshBuilt()
 			&& Engine::Get()->getTimeScale() == 1.0f;
 	}
 
@@ -49,6 +52,10 @@ int SceneTests::run()
 {
 	s_pass = s_fail = 0;
 	Engine* engine = Engine::Get();
+
+	// The first open below only proves something if it replaces a real level.
+	spdlog::info("[scene_test] starting over {} props, {} brushes, navmesh {}", PropManager::Get()->getAllProps().size(),
+		BrushManager::Get()->getAllBrushes().size(), NavigationManager::Get()->isNavMeshBuilt());
 
 	engine->openScene();
 	check(engine->hasScene() && levelIsEmpty(), "open leaves an empty level");
