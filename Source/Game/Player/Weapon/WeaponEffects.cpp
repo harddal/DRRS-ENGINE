@@ -977,7 +977,7 @@ void WeaponEffects::explosionAt(const irr::core::vector3df& pos,
 	// --- Lingering smoke (asset-gated: drop in explosion_smoke.psys to enable) ---
 	{
 		// 0 means the .psys is genuinely absent — latch that and stop asking.
-		// Anything else re-precaches on every explosion: Engine::clearScene()
+		// Anything else re-precaches on every explosion: Engine::closeScene()
 		// wipes ParticleManager's effect table on every editor<->game switch, and
 		// precache() is a no-op on a name it already holds. Latching SUCCESS (the
 		// old `s_smokeAvailable < 0` test) left the smoke registered for the first

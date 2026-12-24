@@ -256,7 +256,7 @@ ConstraintManager& ConstraintManager::get()
 
 ConstraintManager::~ConstraintManager()
 {
-	// Normally empty by now (Engine::clearScene ran). If the process is exiting
+	// Normally empty by now (Engine::closeScene ran). If the process is exiting
 	// straight out of game mode it may not be, and by this point the scene
 	// manager and the PhysX scene are already destroyed: removing a rope node or
 	// releasing a joint here would touch freed memory. Let them go untouched.
@@ -978,7 +978,7 @@ void ConstraintManager::forgetActor(PxRigidActor* actor)
 
 void ConstraintManager::clear()
 {
-	// Runs from Engine::clearScene, before the entities are killed and the
+	// Runs from Engine::closeScene, before the entities are killed and the
 	// PhysX scene released, so every joint can still be released properly.
 	const bool haveScene = PhysicsManager::Get() && PhysicsManager::Get()->scene();
 

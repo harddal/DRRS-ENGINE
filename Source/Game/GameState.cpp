@@ -23,7 +23,7 @@ void GameState::destroy()
 {
 	GameManager::Get()->destroy();
 
-	Engine::Get()->clearScene();
+	Engine::Get()->closeScene();
 }
 
 void GameState::pause()

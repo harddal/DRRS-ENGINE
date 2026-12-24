@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <string>
 #include <random>
 #include <vector>
@@ -25,6 +26,8 @@
 
 #include "Engine/Interface/DebugConsole.h"
 #include "Engine/Interface/GameConsole.h"
+
+class Scene;
 
 class Engine
 {
@@ -224,7 +227,11 @@ public:
 	irr::f32 getPhysicsTime() { return m_physicsTime; }
 	irr::f32 getRenderTime() { return m_renderTime; }
 
-	void clearScene();
+	// The loaded level. openScene() tears down whatever is loaded and starts an
+	// empty one; closeScene() leaves none, and is safe to call when there is none.
+	void openScene();
+	void closeScene();
+	bool hasScene() const { return m_scene != nullptr; }
 
     static Engine* Get() { return s_Instance; }
 
@@ -303,5 +310,11 @@ private:
 
     DebugConsole m_debugConsole; // stats overlay only — console UI replaced by GameConsole
     GameConsole  m_gameConsole;
+
+    // AFTER every manager, so a level still open at exit is torn down while
+    // PhysX and Irrlicht are alive. BEFORE the states, whose destroy() calls
+    // closeScene().
+    std::unique_ptr<Scene> m_scene;
+
     StateManager m_stateManager;
 };

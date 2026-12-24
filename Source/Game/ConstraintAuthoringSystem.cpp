@@ -280,7 +280,7 @@ void ConstraintAuthoringSystem::onEntityAdded(anax::Entity& entity)
 void ConstraintAuthoringSystem::onEntityRemoved(anax::Entity& entity)
 {
 	// Killing a phys_constraint frees its bodies, as in Source. During
-	// clearScene ConstraintManager::clear() has already run, so the handle is
+	// closeScene ConstraintManager::clear() has already run, so the handle is
 	// stale and this is a no-op. Pushes a REMOVED event — never OnBreak.
 	if (!entity.hasComponent<ConstraintComponent>())
 		return;
@@ -370,7 +370,7 @@ void ConstraintAuthoringSystem::resolveDecorative()
 		// never assumed: a handle may be stale, may belong to a real constraint
 		// that resolvePending() owns, or may be a live joint from a game run
 		// that is still being torn down (GameManager::destroy() clears game mode
-		// before Engine::clearScene() drops the scene). A preview must only ever
+		// before Engine::closeScene() drops the scene). A preview must only ever
 		// remove its own decorations.
 		const bool ours = cc.handle != 0 && cm.isValid(cc.handle)
 			&& cm.owner(cc.handle) == self && constraintIsDecorative(cm.type(cc.handle));

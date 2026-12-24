@@ -1540,7 +1540,7 @@ public:
     }
 
     // Scene-teardown safety net: drops all viewmodel/LDR-effect registrations.
-    // Called from Engine::clearScene() after entities are killed — any entry
+    // Called from Engine::closeScene() after entities are killed — any entry
     // still present at that point references a node that is being (or has been)
     // deleted with the scene, and dereferencing it in the render loop crashes.
     // Owners that survive teardown must re-register on their next init.

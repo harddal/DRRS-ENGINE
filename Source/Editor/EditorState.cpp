@@ -36,7 +36,7 @@ void EditorState::init(std::string args)
 	
 	WorldManager::Get()->renderSystem()->setDebugSpriteVisible(true);
 
-	PhysicsManager::Get()->createScene();
+	Engine::Get()->openScene();
 	
 	g_sceneInteractor.init();
 
@@ -109,7 +109,7 @@ void EditorState::destroy()
 	// through unmodified again.
 	Engine::Get()->setQuitRequestHandler(nullptr);
 
-	Engine::Get()->clearScene();
+	Engine::Get()->closeScene();
 }
 
 void EditorState::pause()
@@ -132,7 +132,7 @@ void EditorState::pause()
 	scenedesc.name = g_editorScene;
 	WorldManager::Get()->exportScene(_asset_zip_scn(std::string("editor/") + g_editorScene));
 
-	Engine::Get()->clearScene();
+	Engine::Get()->closeScene();
 }
 
 void EditorState::resume()
@@ -143,7 +143,7 @@ void EditorState::resume()
 	RenderManager::Get()->device()->getCursorControl()->setVisible(true);
 	WorldManager::Get()->renderSystem()->setDebugSpriteVisible(true);
 
-	PhysicsManager::Get()->createScene();
+	Engine::Get()->openScene();
 	
 	// g_editorScene, not g_currentScene — see pause().
 	WorldManager::Get()->importScene(_asset_zip_scn(std::string("editor/") + g_editorScene));

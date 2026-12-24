@@ -75,7 +75,7 @@ public:
 	bool fracture(const anax::Entity& entity, const DamageContext& ctx);
 
 	// Retire every shard in the air or on the floor, but keep the node pool and
-	// the cached patterns. Called from Engine::clearScene() — shards are raw
+	// the cached patterns. Called from Engine::closeScene() — shards are raw
 	// scene nodes owned by nobody, so killAllEntities() does not touch them and
 	// they would otherwise hang in space across a scene load or a mode switch.
 	void clearScene();

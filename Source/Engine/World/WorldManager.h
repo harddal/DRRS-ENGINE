@@ -359,7 +359,6 @@ public:
 
     bool killEntityByName(const std::string& name);
     bool killEntityByID(int id);
-    void killAllEntities();
 
     unsigned int spawnEntity(const std::string& file, const std::string&  name = "", bool preserve_transform = false,
         const irr::core::vector3df& position = irr::core::vector3df(0.0f, 0.0f, 0.0f),
@@ -528,6 +527,11 @@ protected:
         const irr::core::vector3df& scale    = irr::core::vector3df(1.0f, 1.0f, 1.0f));
 
 private:
+    // Part of tearing a level down, never the whole of it, so only Scene may
+    // call it: use Engine::openScene() for an empty level.
+    friend class Scene;
+    void killAllEntities();
+
     static WorldManager* s_Instance;
 
 	SceneDescriptor m_currentSceneDescriptor;
@@ -545,7 +549,7 @@ private:
     std::string m_pendingLoadSpawnTarget;
 
     // See pendingSpawnTarget(). Survives the load itself: it is set before
-    // clearScene() and read on the first frame after the new scene is in.
+    // closeScene() and read on the first frame after the new scene is in.
     std::string m_pendingSpawnTarget;
 
     PlayerSaveState m_pendingPlayerState;

@@ -89,6 +89,7 @@ public:
     void render();   // call after the post-process chain (tonemapped backbuffer)
 
     void clear();
+    size_t count() const { return m_decals.size(); }
 
     // Receiver id drawPrePass() stamps for 'node' (see the header comment).
     static constexpr irr::u32 RECEIVER_WORLD   = 0;

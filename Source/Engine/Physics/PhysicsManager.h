@@ -119,9 +119,6 @@ public:
 
     void update(irr::f32 dt);
 
-    void createScene();
-    void destroyScene();
-
     // DEPRECATED
 	//void cookTriangleMeshFromFile(std::string file, physx::PxRigidDynamic*& actor, physx::PxVec3 pos = physx::PxVec3(0, 0, 0), physx::PxQuat rot = physx::PxQuat(0, physx::PxVec3(0, 1, 0)), physx::PxVec3 scale = physx::PxVec3(1, 1, 1));
 	// DEPRECATED
@@ -166,6 +163,11 @@ public:
     static PhysicsManager* Get() { return s_Instance; }
 
 private:
+    // Only Scene opens and closes the PhysX scene: see Engine::openScene().
+    friend class Scene;
+    void createScene();
+    void destroyScene();
+
     static PhysicsManager* s_Instance;
 
     // Number of solver substeps the frame's timestep is DIVIDED into (see

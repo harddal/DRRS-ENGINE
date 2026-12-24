@@ -135,7 +135,7 @@ private:
 	//  1. init() runs from the WorldManager CONSTRUCTOR, and Engine declares
 	//     m_worldManager BEFORE m_particleManager -- so ParticleManager::Get()
 	//     is still null there and the precache is silently skipped.
-	//  2. Engine::clearScene() calls ParticleManager::clear(), which erases the
+	//  2. Engine::closeScene() calls ParticleManager::clear(), which erases the
 	//     whole effect table, and it runs on every editor<->game transition.
 	//     init() is only ever reached once.
 	//

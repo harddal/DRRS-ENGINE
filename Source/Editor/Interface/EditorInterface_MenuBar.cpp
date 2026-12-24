@@ -294,7 +294,7 @@ void EditorInterface::draw_menubar_main()
 				switch (result)
 				{
 				case IDYES:
-					WorldManager::Get()->killAllEntities();
+					Engine::Get()->openScene();
 					g_sceneInteractor.clearSelectedEntities();
 					g_sceneInteractor.clearSelectedProp();
 					// The empty scene is not the file that was loaded: forget the

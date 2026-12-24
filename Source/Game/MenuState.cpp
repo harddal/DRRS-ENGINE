@@ -11,7 +11,7 @@ void MenuState::init(std::string args)
 	ImGui::GetIO().MouseDrawCursor = true;
 	m_fadeStart = std::chrono::steady_clock::now();
 
-	PhysicsManager::Get()->createScene();
+	Engine::Get()->openScene();
 	WorldManager::Get()->importScene(_asset_scn_pak("dm_turbine"));
 
 	SoundManager::Get()->sound()->playInterface2D("content/sound/music/main_menu.wav", true);
@@ -58,7 +58,7 @@ void MenuState::updateUI(float dt)
 
 void MenuState::destroy()
 {
-	Engine::Get()->clearScene();
+	Engine::Get()->closeScene();
 }
 
 void MenuState::pause()

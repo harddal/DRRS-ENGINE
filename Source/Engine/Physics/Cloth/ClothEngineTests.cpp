@@ -59,8 +59,8 @@ namespace
 			check(false, "physx/scene", "no PhysicsManager");
 			return;
 		}
-		if (!pm->scene())
-			pm->createScene();
+		if (!Engine::Get()->hasScene())
+			Engine::Get()->openScene();
 		PxScene* scene = pm->scene();
 		check(scene != nullptr, "physx/scene", "");
 		if (!scene)
@@ -671,8 +671,8 @@ namespace
 	void testThreads()
 	{
 		PhysicsManager* pm = PhysicsManager::Get();
-		if (pm && !pm->scene())
-			pm->createScene();
+		if (pm && !Engine::Get()->hasScene())
+			Engine::Get()->openScene();
 		physx::PxCpuDispatcher* disp = (pm && pm->scene()) ? pm->scene()->getCpuDispatcher() : nullptr;
 		const int workers = disp ? static_cast<int>(disp->getWorkerCount()) : 0;
 		if (workers == 0)

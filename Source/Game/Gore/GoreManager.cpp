@@ -408,7 +408,7 @@ namespace
 // they have gone away.
 //
 // This deliberately sits OUTSIDE the m_precached guard, and is retried from
-// update(). Engine::clearScene() calls ParticleManager::clear(), which erases
+// update(). Engine::closeScene() calls ParticleManager::clear(), which erases
 // the entire effect table, and it runs on every editor<->game transition —
 // while precache() is only ever reached once, from GameplaySystem::init() in
 // the WorldManager constructor. A one-shot flag around these two calls meant
@@ -453,7 +453,7 @@ void GoreManager::precache()
 	// Ahead of the guard below: these have their own flags, so a precache() on a
 	// later scene load still gets a chance to warm textures that could not be
 	// fetched the first time round, and to re-register the particle effects that
-	// the last clearScene() destroyed.
+	// the last closeScene() destroyed.
 	warmBloodTextures();
 	ensureEffects();
 
@@ -870,9 +870,9 @@ void GoreManager::update(float dt)
 	// All three calls are self-guarding, so this costs a couple of bool tests and
 	// two hash lookups per frame afterwards. The texture warm and the pool build
 	// are not per-scene in practice either: the pool nodes are raw nodes owned by
-	// no entity, so Engine::clearScene() retires them (GoreManager::clearScene())
+	// no entity, so Engine::closeScene() retires them (GoreManager::clearScene())
 	// instead of destroying them, and m_poolReady only resets in clear() at
-	// shutdown. ensureEffects() IS per-scene — clearScene() destroys the particle
+	// shutdown. ensureEffects() IS per-scene — closeScene() destroys the particle
 	// effects outright — which is exactly why it is retried here.
 	warmBloodTextures();
 	ensureEffects();

@@ -101,7 +101,7 @@ namespace HeldProp
 
     // Remove every prop detachToRoot() has let go of. They are raw nodes owned
     // by no entity, so killAllEntities() leaves them behind across a scene
-    // load or a game<->editor switch. Engine::clearScene() calls this AFTER
+    // load or a game<->editor switch. Engine::closeScene() calls this AFTER
     // the entities die (a carrier dying in teardown can still drop one) and
     // BEFORE the PhysX scene goes (their bodies are released against it).
     void clearDropped();

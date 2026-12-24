@@ -13,7 +13,7 @@
 // two read and hit identically.
 //
 // Sticks are raw root scene nodes owned by no entity, like a dropped HeldProp,
-// so they would survive a scene load. Engine::clearScene() calls clearAll()
+// so they would survive a scene load. Engine::closeScene() calls clearAll()
 // before the PhysX scene goes; PlayerController::destroy() does too, since a
 // game->editor switch tears the controller down.
 namespace ThrownDynamite

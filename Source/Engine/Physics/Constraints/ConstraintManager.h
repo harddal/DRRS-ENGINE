@@ -40,7 +40,7 @@ const ConstraintHandle kNoConstraint = 0;
 // LIFETIME. Releasing a PhysX actor does NOT release its joints — PhysX only
 // detaches them (NpActor::releaseConstraints) and the PxJoint lives on with a
 // null actor. forgetActor() must therefore run before every actor release;
-// PhysicsSystem::onEntityRemoved calls it, and Engine::clearScene calls clear()
+// PhysicsSystem::onEntityRemoved calls it, and Engine::closeScene calls clear()
 // before the scene goes. step() re-validates both ends every tick as a safety
 // net, the way the gravity gun re-validates what it holds.
 //
@@ -101,7 +101,7 @@ public:
 	// CE_BROKEN event (so an authored constraint fires its OnBreak receivers).
 	bool breakNow(ConstraintHandle handle);
 
-	// Scene teardown only (Engine::clearScene): drops everything, including the
+	// Scene teardown only (Engine::closeScene): drops everything, including the
 	// player-frozen list, any staged save and any undrained events.
 	void clear();
 

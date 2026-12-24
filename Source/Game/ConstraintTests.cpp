@@ -1646,7 +1646,7 @@ namespace ConstraintTests
 			{
 				try
 				{
-					WorldManager::Get()->killAllEntities();
+					Engine::Get()->openScene();
 					g_sceneInteractor.clearSelectedEntities();
 					g_sceneInteractor.clearSelectedProp();
 					WorldManager::Get()->importScene(g_scene_path + pak);
@@ -1660,8 +1660,7 @@ namespace ConstraintTests
 		}
 
 		// An isolated, empty scene: nothing in the level can interfere.
-		Engine::Get()->clearScene();
-		PhysicsManager::Get()->createScene();
+		Engine::Get()->openScene();
 
 		const bool wasGame = Engine::Get()->isGameMode();
 		Engine::Get()->setGameMode(true); // the authoring system resolves in game mode only

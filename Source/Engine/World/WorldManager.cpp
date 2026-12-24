@@ -514,12 +514,12 @@ void WorldManager::loadScene(const std::string& file, bool carryPlayerState,
 		return;
 	}
 
-	// Set before anything else: clearScene() is about to run, and this has to
+	// Set before anything else: closeScene() is about to run, and this has to
 	// survive it to be read when the new scene spawns its player.
 	m_pendingSpawnTarget = spawnTarget;
 
 	// --- Carry the player across the transition ------------------------------
-	// Captured HERE, before clearScene() kills the player entity, and staged
+	// Captured HERE, before closeScene() kills the player entity, and staged
 	// exactly as a pak's own player.sav would be. That is the whole trick: the
 	// restore then rides the already-proven path at the end of
 	// PlayerController::update() and needs no new machinery, no new ordering
@@ -568,14 +568,13 @@ void WorldManager::loadScene(const std::string& file, bool carryPlayerState,
 	// Starting fresh means a new run, which forgets them — that is what makes
 	// loadFresh() a real chapter break and not just a stripped player.
 	//
-	// Before clearScene(), while the entities still exist to be serialized.
+	// Before closeScene(), while the entities still exist to be serialized.
 	if (carryPlayerState)
 		snapshotCurrentScene();
 	else
 		clearVisitedScenes();
 
-	Engine::Get()->clearScene();
-	PhysicsManager::Get()->createScene();
+	Engine::Get()->openScene();
 	importScene(file);
 }
 
@@ -1237,7 +1236,7 @@ std::string WorldManager::serializeConstraints(size_t* outCount)
 
 // Park the live scene's state so walking back into it later restores it rather
 // than resetting it to the authored map. Called by loadScene() while the
-// entities are still alive, before clearScene() takes them.
+// entities are still alive, before closeScene() takes them.
 void WorldManager::snapshotCurrentScene()
 {
 	// Nothing to key it by: a scene with no base map (a loose .scn, or a

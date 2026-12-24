@@ -96,7 +96,7 @@ void GameManager::destroy()
 	// Always tear down the player controller when it exists — its destroy() path
 	// unregisters weapon viewmodel/LDR-effect nodes from the RenderManager.
 	// The old player-entity-valid guard skipped this when the player had died,
-	// leaving those registrations dangling after clearScene() deleted the nodes
+	// leaving those registrations dangling after closeScene() deleted the nodes
 	// (access violation in the LDR pass on game→edit transitions).
 	if (g_PlayerController)
 	{

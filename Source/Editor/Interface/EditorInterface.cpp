@@ -454,7 +454,7 @@ void EditorInterface::function_open_scene()
 		// Its working copy and Cancel snapshot belong to the old scene: drop
 		// them, unreverted, since the new scene brings its own settings.
 		m_windowData.draw_window_prop_scene = false;
-		WorldManager::Get()->killAllEntities();
+		Engine::Get()->openScene();
 		g_sceneInteractor.clearSelectedEntities();
 		g_sceneInteractor.clearSelectedProp();
 		WorldManager::Get()->importScene(path);

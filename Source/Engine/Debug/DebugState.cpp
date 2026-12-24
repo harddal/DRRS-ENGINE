@@ -16,7 +16,7 @@ void DebugState::init(std::string args)
 
 	WorldManager::Get()->renderSystem()->setDebugSpriteVisible(true);
 
-	PhysicsManager::Get()->createScene();
+	Engine::Get()->openScene();
 }
 
 void DebugState::update(float dt)
@@ -35,15 +35,9 @@ void DebugState::updateUI(float dt)
 
 void DebugState::destroy()
 {
-	// Articulations must leave before destroyScene() below takes the scene.
-	WorldManager::Get()->ragdollSystem()->clear();
-
-	WorldManager::Get()->killAllEntities();
-	WorldManager::Get()->clearCVars();
-
 	m_camera.destroy();
 
-	PhysicsManager::Get()->destroyScene();
+	Engine::Get()->closeScene();
 }
 
 void DebugState::pause()

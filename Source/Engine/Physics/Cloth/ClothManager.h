@@ -35,7 +35,7 @@
 //
 // LIFETIME: get() returns a heap object that is never destroyed. Static
 // teardown would run after the Irrlicht device is gone (mesh nodes) and after
-// WorldManager may still reference the anax system. Engine::clearScene()
+// WorldManager may still reference the anax system. Engine::closeScene()
 // empties it between levels.
 //
 // SETTINGS live here as plain fields, not cvars: the console clears cvars (see
@@ -63,7 +63,7 @@ public:
 	// The cloth's rendered mesh, or null (headless, or not built yet).
 	const ClothMesh* mesh(uint32_t id);
 
-	// Removes everything. Engine::clearScene calls this; entity cloth comes
+	// Removes everything. Engine::closeScene calls this; entity cloth comes
 	// back on the next frame() via the reconcile pass.
 	int clear();
 

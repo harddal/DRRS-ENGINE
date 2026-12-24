@@ -1027,8 +1027,7 @@ namespace ImpactTests
 
 		spdlog::info("[impact_test] START (clearing the scene; it is not restored)");
 
-		Engine::Get()->clearScene();
-		PhysicsManager::Get()->createScene();
+		Engine::Get()->openScene();
 		ImpactEvents::clear();
 
 		spdlog::info("[impact_test] scene gravity {}, min speed {}", PhysicsManager::Get()->scene()->getGravity().y,

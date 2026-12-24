@@ -313,6 +313,8 @@
     <ClCompile Include="Source\Engine\Animation\AnimGraph.cpp" />
     <ClCompile Include="Source\Engine\World\Systems\AnimationSystem.cpp" />
     <ClCompile Include="Source\Engine\World\Systems\ParticleSystem.cpp" />
+    <ClCompile Include="Source\Engine\World\Scene.cpp" />
+    <ClCompile Include="Source\Engine\World\SceneTests.cpp" />
     <ClCompile Include="Source\Engine\World\WorldManager.cpp" />
     <ClCompile Include="Source\Game\AI\AICoordinator.cpp" />
     <ClCompile Include="Source\Game\Behavior\BehaviorFactory.cpp" />
@@ -716,6 +718,8 @@
     <ClInclude Include="Source\Engine\World\Systems\ScriptSystem.h" />
     <ClInclude Include="Source\Engine\World\Systems\SoundSystem.h" />
     <ClInclude Include="Source\Engine\World\Systems\TransformSystem.h" />
+    <ClInclude Include="Source\Engine\World\Scene.h" />
+    <ClInclude Include="Source\Engine\World\SceneTests.h" />
     <ClInclude Include="Source\Engine\World\WorldManager.h" />
     <ClInclude Include="Source\Engine\Types.h" />
     <ClInclude Include="Source\Game\Components.h" />

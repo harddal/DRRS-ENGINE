@@ -128,7 +128,7 @@ void EditorGameState::pause()
 
 	GameManager::Get()->destroy();
 
-	Engine::Get()->clearScene();
+	Engine::Get()->closeScene();
 }
 
 void EditorGameState::resume()

@@ -98,7 +98,7 @@ public:
 	           float power);
 
 	// Retire every gib currently in the air or on the floor, but keep the node
-	// pool, meshes and texture. Called from Engine::clearScene() — gibs are raw
+	// pool, meshes and texture. Called from Engine::closeScene() — gibs are raw
 	// scene nodes owned by nobody, so killAllEntities() does not touch them and
 	// they would otherwise hang in space across a scene load or an
 	// editor/game mode switch.
@@ -242,7 +242,7 @@ private:
 
 	// Register blood_spray / blood_mist with ParticleManager. Kept out of the
 	// m_precached path and retried from update() for the same reason as
-	// warmBloodTextures(), plus one of its own: Engine::clearScene() wipes
+	// warmBloodTextures(), plus one of its own: Engine::closeScene() wipes
 	// ParticleManager's whole effect table on every editor<->game switch, so a
 	// one-shot registration only ever survives the first game session.
 	void ensureEffects();

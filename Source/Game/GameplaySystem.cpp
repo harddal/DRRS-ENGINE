@@ -825,7 +825,7 @@ namespace
 
 void GameplaySystem::update()
 {
-	// Re-register effects clearScene() destroyed on the last mode switch.
+	// Re-register effects closeScene() destroyed on the last mode switch.
 	// precache() returns early on a name it already holds, so this is two hash
 	// lookups in the steady state.
 	ensureEffects();

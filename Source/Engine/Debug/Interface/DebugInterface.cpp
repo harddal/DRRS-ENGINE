@@ -73,7 +73,7 @@ void DebugInterface::draw_menubar_main()
 				const int result = MessageBox(nullptr, "Destroy current scene?", "New Scene", MB_YESNO);
 				switch (result)
 				{
-				case IDYES: WorldManager::Get()->killAllEntities();
+				case IDYES: Engine::Get()->openScene();
 					break;
 				default: break;
 				}
