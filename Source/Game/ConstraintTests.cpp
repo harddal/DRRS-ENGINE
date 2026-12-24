@@ -994,6 +994,46 @@ namespace
 			resetWorld();
 		}
 
+		// A wire has no joint, so "enabled" must not be read off one: it has to
+		// switch off and on, and stay on through a save.
+		{
+			const entityid on  = marker("t_wire_on",  core::vector3df(0, 103, 0));
+			const entityid off = marker("t_wire_off", core::vector3df(0, 103, 5));
+			for (entityid id : { on, off })
+			{
+				CC(id).params = constraintDefaults(CT_DECOWIRE, false);
+				CC(id).attachA = "";
+				CC(id).attachB = "";
+				CC(id).anchorA = { { -4.0f, 104.0f, 0.0f } };
+				CC(id).anchorB = { {  4.0f, 104.0f, 0.0f } };
+			}
+			CC(off).startEnabled = false;
+
+			tick();
+			R.check(CM().isEnabled(CC(on).handle), "live wire reports enabled");
+			R.check(CC(off).state == CS_DISABLED && !CM().isEnabled(CC(off).handle), "wire with startEnabled=false is off");
+
+			auto* gp = WorldManager::Get()->gameplaySystem();
+			auto fire = [&](int action) { CC(on).signalAction = action; gp->fireReceivers(_entity_null_value, "t_wire_on"); };
+			fire(CSA_TOGGLE_ENABLED); R.check(!CM().isEnabled(CC(on).handle) && CC(on).state == CS_DISABLED, "Toggle enabled turns a wire off");
+			fire(CSA_ENABLE);         R.check(CM().isEnabled(CC(on).handle) && CC(on).state == CS_LIVE, "Enable turns a wire on");
+
+			const std::vector<entityid> order = s_spawned;
+			auto ordinalOf = [&](entityid id) { for (size_t i = 0; i < order.size(); ++i) if (order[i] == id) return int(i); return -1; };
+			ConstraintSave save;
+			CM().capture(save, ordinalOf);
+
+			CM().removeAll();
+			drain();
+			for (entityid id : { on, off }) { CC(id).handle = 0; CC(id).state = CS_PENDING; CC(id).retries = 0; }
+
+			CM().stage(save, order);
+			tick();
+			R.check(CC(on).state == CS_LIVE && CM().isEnabled(CC(on).handle), "saved wire comes back on", "state " + std::to_string(CC(on).state));
+			R.check(CC(off).state == CS_DISABLED, "saved disabled wire comes back off", "state " + std::to_string(CC(off).state));
+			resetWorld();
+		}
+
 		// Keep Upright recipe.
 		{
 			const entityid c = cube("t_up", core::vector3df(0, 100, 0));

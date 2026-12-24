@@ -1319,7 +1319,8 @@ bool ConstraintManager::setEnabled(ConstraintHandle handle, bool enabled)
 bool ConstraintManager::isEnabled(ConstraintHandle handle) const
 {
 	const Slot* slot = slotFor(handle);
-	return slot && slot->joint != nullptr;
+	// Not "has a joint": a decorative wire never has one.
+	return slot && slot->enabled;
 }
 
 void ConstraintManager::setPersistent(ConstraintHandle handle, bool persistent)
@@ -1695,11 +1696,11 @@ void ConstraintManager::describe(std::vector<std::string>& lines) const
 		if (constraintIsLengthType(slot.desc.type))
 			line += "  len " + std::to_string(slot.curLength);
 
-		if (!slot.joint)
+		if (!slot.enabled)
 		{
 			line += "  [off]";
 		}
-		else
+		else if (slot.joint)
 		{
 			PxVec3 linear, angular;
 			slot.joint->getConstraint()->getForce(linear, angular);
@@ -1755,7 +1756,7 @@ void ConstraintManager::capture(ConstraintSave& out, const std::function<int(ent
 		saved.drive        = slot.drive;
 		saved.phase        = slot.phase;
 		saved.ordinalOwner = slot.owner < _entity_null_value ? ordinalOf(slot.owner) : -1;
-		saved.enabled      = slot.joint != nullptr;
+		saved.enabled      = slot.enabled;
 
 		// An end on an entity that is not being written cannot be reattached.
 		if ((slot.a.actor && saved.ordinalA < 0) || (slot.b.actor && saved.ordinalB < 0))

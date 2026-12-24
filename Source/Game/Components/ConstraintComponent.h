@@ -34,7 +34,7 @@ enum CONSTRAINT_STATE
 {
 	CS_PENDING,  // not resolved yet (edit mode, or the first game tick hasn't run)
 	CS_LIVE,     // a live, enabled constraint
-	CS_DISABLED, // a live slot with no joint ("Start enabled" off, or switched off)
+	CS_DISABLED, // a live slot that is switched off ("Start enabled" off, or turned off since)
 	CS_GONE      // broke, was removed, or could not be built
 };
 
