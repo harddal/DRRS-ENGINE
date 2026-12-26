@@ -85,6 +85,21 @@ void ItemDatabase::Reload()
 		def.script      = ini.GetKeyValue("item", "script");
 		def.pickupSound = ini.GetKeyValue("item", "pickupsound");
 
+		def.entity      = ini.GetKeyValue("item", "entity");
+
+		if (def.entity.empty())
+			def.entity = "item/" + def.id;
+
+		const std::string droppable = ini.GetKeyValue("item", "droppable");
+		if (!droppable.empty())
+			def.droppable = Utility::EvalTrueFalse(droppable.c_str());
+
+		if (def.droppable && !exists(path(_asset_ent(def.entity)), ec))
+		{
+			spdlog::warn("ItemDatabase: '{}' has no entity '{}' — it cannot be dropped", def.id, def.entity);
+			def.droppable = false;
+		}
+
 		const std::string category = ini.GetKeyValue("item", "category");
 		if (!category.empty())
 			def.category = category;
@@ -115,7 +130,10 @@ void ItemDatabase::Reload()
 
 		if (!def.script.empty())
 		{
-			def.scriptInstance.file = def.script;
+			// 'script' is relative to the script root, like 'icon' and 'entity' are to
+			// theirs. Passed on raw, no item script was ever found, so no item had
+			// an onUse and nothing in the inventory could be used.
+			def.scriptInstance.file = _asset_asc(def.script);
 
 			if (WorldManager::Get() && WorldManager::Get()->scriptSystem())
 				WorldManager::Get()->scriptSystem()->compile(def.scriptInstance);

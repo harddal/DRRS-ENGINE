@@ -7,6 +7,7 @@
 #include "Game/Components.h"
 #include "Game/Item/ItemDatabase.h"
 #include "Game/Player/InventoryController.h"
+#include "Game/Player/Lockpicking.h"
 #include "Game/Player/PlayerController.h"
 
 #include <boost/filesystem.hpp>
@@ -240,6 +241,15 @@ static void player_giveitemcount(std::string item, int count)
 {
 	if (auto* inventory = player_inventory())
 		inventory->giveItem(item, count);
+}
+
+// The lock is (seed, pins already set, wear); see Lockpicking.h. Results come back
+// on the entity's own blackboard: vars "lock_set", "lock_wear", "lock_picked",
+// "lock_broken" and "lock_jammed".
+static bool AS_Lockpick_Begin(entityid e, int pins, float difficulty, int seed, int setPins,
+	float wear, bool indestructible)
+{
+	return Lockpicking::begin(e, pins, difficulty, seed, setPins, wear, indestructible);
 }
 
 bool as_isPlayerMoving()
@@ -1240,6 +1250,12 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 		engine->RegisterGlobalFunction("int count(string item)", asFUNCTION(player_itemcount), asCALL_CDECL);
 
 		engine->RegisterGlobalFunction("bool use(string item)", asFUNCTION(player_useitem), asCALL_CDECL);
+	}
+
+	engine->SetDefaultNamespace("lockpick");
+	{
+		engine->RegisterGlobalFunction("bool begin(int entityId, int pins, float difficulty, int seed, int setPins, float wear, bool indestructible)", asFUNCTION(AS_Lockpick_Begin), asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool active()", asFUNCTION(Lockpicking::active), asCALL_CDECL);
 	}
 
 	engine->SetDefaultNamespace("cvar");

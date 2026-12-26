@@ -1194,6 +1194,17 @@ void GameplaySystem::update()
 						g_PlayerController = profile.create();
 						g_PlayerController->init();
 
+						if (!markerComponent.startItems.empty())
+						{
+							std::vector<ItemStack> startItems;
+							startItems.reserve(markerComponent.startItems.size());
+
+							for (auto& item : markerComponent.startItems)
+								startItems.emplace_back(item.id, item.count);
+
+							g_PlayerController->setStartItems(startItems, markerComponent.startItemsOnTransition);
+						}
+
 						spdlog::info("MT_PLAYER_START spawned player profile '{}' at marker '{}'",
 						    profile.name, descriptorComponent.name);
 

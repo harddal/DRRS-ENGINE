@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
 // The player-avatar controller interface.
 //
@@ -30,6 +31,7 @@ class InventoryController;
 class PlayerBreath;
 class WeaponController;
 
+struct ItemStack;
 struct PlayerSaveState;
 
 // A seat on a mounted weapon, as the player controller needs to know it. All
@@ -136,6 +138,13 @@ public:
 	virtual void dismount(const void* owner) { (void)owner; }
 	virtual const void* mountOwner() const { return nullptr; }
 	bool isMounted() const { return mountOwner() != nullptr; }
+
+	// --- Start items (MarkerComponent::startItems) -------------------------
+	// Handed over by the MT_PLAYER_START case right after init(). STAGED, not
+	// given: whether they apply depends on how the player arrived, and a carried
+	// or saved state replaces the whole inventory when it is applied, so they can
+	// only go in after it. A controller with no inventory ignores them.
+	virtual void setStartItems(const std::vector<ItemStack>& items, bool onTransition) { (void)items; (void)onTransition; }
 };
 
 // The one live controller, or null between scenes. Constructed by the

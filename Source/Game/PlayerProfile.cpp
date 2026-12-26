@@ -22,6 +22,7 @@ namespace
 				return std::unique_ptr<IPlayerController>(new PlayerController());
 			}
 		},
+		// DEPRECATED: animation blending testbed. See PlayerControllerTPS.h.
 		{
 			"tps",
 			"player/player_tps",

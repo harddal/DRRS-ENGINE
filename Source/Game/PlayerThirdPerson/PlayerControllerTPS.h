@@ -12,6 +12,10 @@
 struct MeshComponent;
 class  AnimGraph;
 
+// DEPRECATED (2026-12-23). A testbed for the animation blending systems, not a
+// supported way to play. Kept so the `tps` profile still loads; new player
+// features go in PlayerController only and are not ported here.
+//
 // The third-person player controller.
 //
 // It shares NO logic with PlayerController. The only thing the two have in

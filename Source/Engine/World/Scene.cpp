@@ -4,10 +4,13 @@
 #include "Engine/Physics/Cloth/ClothManager.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
 #include "Engine/Renderer/DecalManager.h"
+#include "Engine/Renderer/Lightmapper/ReflectionProbes.h"
 #include "Game/AI/AICoordinator.h"
 #include "Game/Behavior/HeldProp.h"
 #include "Game/Gore/FractureManager.h"
 #include "Game/Gore/GoreManager.h"
+#include "Game/Player/HangingRope.h"
+#include "Game/Player/Lockpicking.h"
 #include "Game/Player/ThrownDynamite.h"
 
 Scene::Scene() = default;
@@ -95,11 +98,29 @@ Scene::NavMesh::~NavMesh()
 		NavigationManager::Get()->destroyNavMesh();
 }
 
+// Baked reflections belong to the level being left, for the same reason.
+Scene::Probes::~Probes()
+{
+	ReflectionProbes::get().clear();
+}
+
 // Rifles and dynamite dropped by dead NPCs: raw root nodes owned by no entity,
 // like gibs. Their bodies are released against the PhysX scene.
 Scene::DroppedProps::~DroppedProps()
 {
 	HeldProp::clearDropped();
+}
+
+// Gives the player their hands back.
+Scene::LockpickGame::~LockpickGame()
+{
+	Lockpicking::cancel("scene cleared");
+}
+
+// Rope bolts' ropes. A player still holding one finds it gone and lets go.
+Scene::RopesHung::~RopesHung()
+{
+	HangingRopes::clearAll();
 }
 
 // Lit sticks the player threw: same kind of raw node + PhysX body.

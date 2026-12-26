@@ -13,7 +13,10 @@
 #include "Game/Skill/SkillSystem.h"
 
 #include "PlayerData.h"
+#include "Game/Components/ItemComponent.h"
+#include "Lockpicking.h"
 #include "ThrownDynamite.h"
+#include "Weapon/Weapon_Bow.h"
 
 //#define DISPLAY_PLAYER_STATS
 
@@ -36,6 +39,27 @@ void PlayerSetPos(float x, float y, float z, float yaw)
 {
 	s_setPosPending = true;
 	s_setPosX = x; s_setPosY = y; s_setPosZ = z; s_setPosYaw = yaw;
+}
+
+// m_playerVelocity's X/Z are relative to the camera yaw. These are the same
+// rotation the displacement step in update() applies, and its inverse.
+static irr::core::vector3df viewToWorld(const irr::core::vector3df& v, float yawDegrees)
+{
+	const float s = sinf(yawDegrees * irr::core::DEGTORAD), c = cosf(yawDegrees * irr::core::DEGTORAD);
+	return irr::core::vector3df(v.Z * s + v.X * c, v.Y, v.Z * c - v.X * s);
+}
+
+static irr::core::vector3df worldToView(const irr::core::vector3df& v, float yawDegrees)
+{
+	const float s = sinf(yawDegrees * irr::core::DEGTORAD), c = cosf(yawDegrees * irr::core::DEGTORAD);
+	return irr::core::vector3df(v.X * c - v.Z * s, v.Y, v.X * s + v.Z * c);
+}
+
+// Where the player's hands hold a rope: about the top of the chest.
+static irr::core::vector3df ropeGrip(physx::PxController& controller)
+{
+	const physx::PxExtendedVec3 p = controller.getPosition();
+	return irr::core::vector3df(static_cast<float>(p.x), static_cast<float>(p.y) + 0.5f, static_cast<float>(p.z));
 }
 
 #define vec3_t PxVec3
@@ -315,6 +339,7 @@ void PlayerController::update(float dt)
 		player.getComponent<CCTComponent>().controller)
 	{
 		s_setPosPending = false;
+		letGoOfRope();
 		player.getComponent<CCTComponent>().controller->setFootPosition(
 			physx::PxExtendedVec3(s_setPosX, s_setPosY, s_setPosZ));
 		m_cameraYaw   = s_setPosYaw;
@@ -341,6 +366,8 @@ void PlayerController::update(float dt)
 		// A dead gunner lets go. The mount notices through mountOwner().
 		if (m_mountOwner)
 			dismount(m_mountOwner);
+
+		m_climber.letGo();
 
 		m_targetCrouchHeight = 0.2f;
 		player.getComponent<SoundComponent>().play("die");
@@ -398,7 +425,12 @@ void PlayerController::update(float dt)
 		// The weapon has claimed the mouse (gravity gun: USE held rotates the
 		// held prop). Still read above — that call is what keeps mouse-look
 		// engaged and the cursor locked — but it turns the prop, not the view.
-		if (m_weaponController.capturesMouseLook())
+		if (Lockpicking::active())
+		{
+			Lockpicking::feedMouse(mouseDelta);
+			mouseDelta = vector2df(0.0f, 0.0f);
+		}
+		else if (m_weaponController.capturesMouseLook())
 		{
 			m_weaponController.feedMouseLook(mouseDelta);
 			mouseDelta = vector2df(0.0f, 0.0f);
@@ -569,11 +601,32 @@ void PlayerController::update(float dt)
 	// as an acceleration in the swim movement branch.
 	float swimVertInput = 0.0f;
 
+	// On a rope. It wins over water and ladders: the hands are on it, and the
+	// rope may well hang down into a pool.
+	if (m_climber.holding() && !HangingRopes::exists(m_climber.rope()))
+		letGoOfRope();
+
+	HangingRopes::setPrompt(nullptr);   // offered again below, if the player can act on it
+
+	bool  onRope    = m_climber.holding();
+	float ropeClimb = 0.0f;   // +1 up, -1 down
+
+	if (onRope)
+	{
+		// Forward climbs and back lowers, as on a ladder; strafe leans.
+		ropeClimb = z_move;
+		z_move    = 0.0f;
+		swimming  = false;
+
+		m_playerVelocity   = worldToView(viewToWorld(m_playerVelocity, m_velocityYaw), m_cameraYaw);
+		m_lastAirVelocityY = 0.0f;   // the fall ended when the rope was caught
+	}
+
 	// Ladder climbing (CONTENT_LADDER brush volumes, flag set per frame by
 	// GameplaySystem).  Fixed-vertical controls: forward climbs up, backward
 	// climbs down, strafe steps off sideways.  Water takes precedence, and
 	// the jump-detach grace timer stops the volume from instantly re-grabbing.
-	const bool onLadder = m_isOnLadder && !isSwimming() && currentTime >= m_ladderIgnoreUntil;
+	const bool onLadder = m_isOnLadder && !onRope && !isSwimming() && currentTime >= m_ladderIgnoreUntil;
 	if (onLadder)
 	{
 		// Ladder movement is fully input-driven: set velocity directly and
@@ -631,7 +684,19 @@ void PlayerController::update(float dt)
 			if (!m_jumpConsumed)
 				m_lastJumpInputTime = currentTime;
 
-			if (onLadder)
+			if (onRope)
+			{
+				if (!m_jumpConsumed)
+				{
+					letGoOfRope();
+					hopOffRope(*cct.controller);
+					onRope              = false;
+					m_jumpConsumed      = true;
+					m_lastJumpInputTime = -1000;   // spent; not a jump to buffer for the landing
+					jumpedThisFrame     = true;
+				}
+			}
+			else if (onLadder)
 			{
 				// Detach: hop off and ignore the ladder briefly so the volume
 				// test doesn't re-grab us on the next frame
@@ -711,7 +776,19 @@ void PlayerController::update(float dt)
 				m_isJumping = false;
 			}
 		}
-		if (InputManager::Get()->isActionPressed("crouch"))
+		if (onRope)
+		{
+			const bool crouch = InputManager::Get()->isActionPressed("crouch");
+			if (!crouch)
+				m_ropeCrouchReady = true;
+			else if (m_ropeCrouchReady)
+			{
+				letGoOfRope();
+				onRope = false;
+			}
+		}
+
+		if (InputManager::Get()->isActionPressed("crouch") && !onRope)
 		{
 			if (!swimming)
 			{
@@ -741,9 +818,61 @@ void PlayerController::update(float dt)
 			}
 		}
 
+		// A rope in reach takes USE ahead of anything behind it: the bolt comes
+		// back to the quiver and its rope with it, the rope itself is taken hold of.
+		if (!m_inventoryController.isInventoryDisplaying() && !m_weaponController.capturesMouseLook())
+		{
+			const vector3df eye = camera.camera->getAbsolutePosition();
+			vector3df look = camera.camera->getTarget() - eye;
+			look.normalize();
+
+			bool atBolt = false;
+			const unsigned rope = HangingRopes::aimedAt(eye, look, 2.2f, atBolt);
+
+			if (rope != 0 && (atBolt || !onRope))
+			{
+				HangingRopes::setPrompt(atBolt ? "Take rope" : "Climb");
+
+				if (InputManager::Get()->isActionPressed("use") && !g_used)
+				{
+					g_used = true;
+
+					if (atBolt)
+					{
+						if (rope == m_climber.rope())
+						{
+							letGoOfRope();
+							onRope = false;
+						}
+						const int ammo = HangingRopes::ammoTypeOf(rope);
+						HangingRopes::takeDown(rope);
+						m_weaponController.addAmmo(ammo != AMMO_NONE ? static_cast<AMMO_TYPE>(ammo) : AMMO_BOLT, 1);
+						SoundManager::Get()->sound()->playRandomized2D(
+							"content/sound/weapon/insert_shell_shotgun", 0.06f, 1, -1.0f, "rope_taken");
+					}
+					else
+						grabRope(rope, ropeGrip(*cct.controller));   // climbs from the next frame
+				}
+			}
+			else if (const char* prompt = Weapon_Bow::takePrompt(eye, look, 2.2f))
+			{
+				HangingRopes::setPrompt(prompt);
+
+				if (InputManager::Get()->isActionPressed("use") && !g_used)
+				{
+					g_used = true;
+					Weapon_Bow::takeAimed(eye, look, 2.2f);
+				}
+			}
+		}
+
 		// Not while USE belongs to the weapon — rotating a held prop must not
-		// also press whatever button is behind it.
+		// also press whatever button is behind it. Nor while a panel is open, where
+		// the same key uses the selected item. canProcessInput() does not cover
+		// this: InputManager::update() re-arms it at the top of every tick, before
+		// this runs.
 		if (InputManager::Get()->isActionPressed("use") && !g_used
+			&& !m_inventoryController.isInventoryDisplaying()
 			&& !m_weaponController.capturesMouseLook())
 		{
 			auto raycast_data = RenderManager::Get()->raycastWorldPosition(
@@ -752,7 +881,17 @@ void PlayerController::update(float dt)
 
 			if (raycast_data.hit)
 			{
-				if (RenderManager::Get()->getRaycastLength(RenderManager::Get()->sceneManager()->getActiveCamera()->getPosition(), raycast_data) < _player_interact_distance)
+				// World geometry first: its nodes carry no entity id, so looking one
+				// up would only log an invalid id.
+				float reach = _player_interact_distance;
+				if (!RenderManager::isWorldGeometryNode(raycast_data.node))
+				{
+					auto& aimed = WorldManager::Get()->managerSystem()->getEntityByID(raycast_data.node->getID());
+					if (aimed.isValid() && aimed.hasComponent<ItemComponent>())
+						reach = _player_item_interact_distance;
+				}
+
+				if (RenderManager::Get()->getRaycastLength(RenderManager::Get()->sceneManager()->getActiveCamera()->getPosition(), raycast_data) < reach)
 				{
 					// Props first: their nodes carry no entity id (IDs default to
 					// 0), so node->getID() would resolve to whatever entity owns
@@ -830,7 +969,9 @@ void PlayerController::update(float dt)
 	}
 	else if (!onLadder)
 	{
-		float gravity = (m_playerVelocity.Y < 0.0f) ? g_gravity * g_fallGravityMult : g_gravity;
+		// One gravity both ways on a rope. The heavier fall would put energy into
+		// the sway: down at 28, back up against 20, wider each time.
+		float gravity = (m_playerVelocity.Y < 0.0f && !onRope) ? g_gravity * g_fallGravityMult : g_gravity;
 		m_playerVelocity.Y -= gravity * (dt / 1000.0f);
 	}
 
@@ -1066,7 +1207,7 @@ void PlayerController::update(float dt)
 		if (!m_isDodging)
 			horizontal_velocity = MoveAir(wishdir, horizontal_velocity, g_airAccel, g_airSpeedCap, dt / 1000.0f);
 	}
-	else if (g_isOnSurface)
+	else if (g_isOnSurface && !onRope)
 	{
 		// ONE downward raycast per grounded frame, feeding both the slope normal
 		// (ice slide gravity + stick-to-slope) and the surface material (friction,
@@ -1222,7 +1363,15 @@ void PlayerController::update(float dt)
 		m_lastSlideWorldAccel = irr::core::vector3df(0.0f, 0.0f, 0.0f);
 		m_lastSlopeNormal     = irr::core::vector3df(0.0f, 1.0f, 0.0f);
 		m_lastAirVelocityY = m_playerVelocity.Y;
-		if (!m_isDodging)
+		if (onRope)
+		{
+			m_lastAirVelocityY = 0.0f;
+			vector3df v(horizontal_velocity.X, m_playerVelocity.Y, horizontal_velocity.Z);
+			RopeClimber::sway(v, wishdir, dt / 1000.0f);
+			horizontal_velocity = vector3df(v.X, 0.0f, v.Z);
+			m_playerVelocity.Y  = v.Y;
+		}
+		else if (!m_isDodging)
 			horizontal_velocity = MoveAir(wishdir, horizontal_velocity, g_airAccel, g_airSpeedCap, dt / 1000.0f);
 		// While dodging, preserve the impulse velocity — no steering input applied
 	}
@@ -1271,6 +1420,19 @@ void PlayerController::update(float dt)
 		(m_playerVelocity.Z * sinf(moveDirection) + m_playerVelocity.X * sinf(moveDirection + __pi / 2.0f)) * elapsedSeconds,
 		m_playerVelocity.Y * elapsedSeconds,
 		(m_playerVelocity.Z * cosf(moveDirection) + m_playerVelocity.X * cosf(moveDirection + __pi / 2.0f)) * elapsedSeconds);
+
+	m_velocityYaw = m_cameraYaw;
+
+	if (onRope)
+	{
+		vector3df step(cct.displacement.x, cct.displacement.y, cct.displacement.z);
+		vector3df velocity = viewToWorld(m_playerVelocity, m_cameraYaw);
+
+		m_climber.move(ropeGrip(*cct.controller), step, velocity, ropeClimb, elapsedSeconds);
+
+		cct.displacement = PxVec3(step.X, step.Y, step.Z);
+		m_playerVelocity = worldToView(velocity, m_cameraYaw);
+	}
 
 	// Seated: the horizontal move is replaced by a walk to the stand position.
 	// Through move(), not a teleport, so a stand spot an inch inside a wall just
@@ -1389,8 +1551,45 @@ void PlayerController::update(float dt)
 	else
 	{
 		const double traceYBefore = cct.controller->getPosition().y;
+		const vector3df gripBefore = ropeGrip(*cct.controller);
 		collisionFlags = cct.controller->move(cct.displacement, 0.001f, elapsedSeconds, filters);
 		CharacterInteraction::afterMove(m_physicsBody, *cct.controller, isSwimming());
+
+		if (onRope)
+		{
+			const vector3df grip = ropeGrip(*cct.controller);
+			m_climber.settle(grip);
+
+			// Swayed into something. Keep the speed that was really made, or the
+			// wall stores the sway and gives it back at the corner.
+			if (elapsedSeconds > 0.0f && (collisionFlags &
+				(PxControllerCollisionFlag::eCOLLISION_SIDES | PxControllerCollisionFlag::eCOLLISION_UP)))
+			{
+				const vector3df made = (grip - gripBefore) / elapsedSeconds;
+				if (made.getLengthSQ() < m_playerVelocity.getLengthSQ())
+					m_playerVelocity = worldToView(made, m_cameraYaw);
+			}
+
+			// Climbed down to the floor.
+			if (ropeClimb < 0.0f && (collisionFlags & PxControllerCollisionFlag::eCOLLISION_DOWN))
+			{
+				letGoOfRope();
+				onRope = false;
+			}
+		}
+		else if (!m_climber.holding())
+		{
+			// Jumping or falling into a rope catches it.
+			const vector3df grip  = ropeGrip(*cct.controller);
+			const unsigned  rope  = HangingRopes::touching(grip);
+
+			if (rope != m_ropeJustLeft || (g_isOnSurface && m_playerVelocity.Y <= 0.0f))
+				m_ropeJustLeft = 0;
+
+			if (rope != 0 && rope != m_ropeJustLeft && !g_isOnSurface && !isSwimming() && !onLadder
+				&& !m_isDead && !isPlayerLocked() && !m_mountOwner)
+				grabRope(rope, grip);
+		}
 
 		// --- swim_trace (TEMPORARY) ------------------------------------------
 		// Logged while in or near water. wantDY vs gotDY is the tell for a
@@ -1462,7 +1661,8 @@ void PlayerController::update(float dt)
 		static_cast<float>(cct.controller->getPosition().y),
 		static_cast<float>(cct.controller->getPosition().z));
 
-	const float kVerticalSmoothRate = 18.0f;  // higher = snappier, lower = smoother
+	// On a rope there are no steps to absorb, only lag to add to the climb.
+	const float kVerticalSmoothRate = onRope ? 60.0f : 18.0f;  // higher = snappier, lower = smoother
 	float yFactor = 1.0f - expf(-kVerticalSmoothRate * (dt / 1000.0f));
 	m_smoothedY += (targetPosition.Y - m_smoothedY) * yFactor;
 
@@ -1523,7 +1723,7 @@ void PlayerController::update(float dt)
 		float bobValue = sin(g_headBobTimer);
 		// The walk bob is a footfall cadence -- it has no business running while
 		// swimming, where the swim sway up in the FX block is the whole motion.
-		float bobOffset = isSwimming() ? 0.0f : bobValue * g_headBobAmplitude;
+		float bobOffset = (isSwimming() || onRope) ? 0.0f : bobValue * g_headBobAmplitude;
 		
 		// Calculate base camera offset based on current crouch height (lerped smoothly)
 		// Map height from [0.5, 2.0] to camera offset [0.25, 0.8]
@@ -1535,7 +1735,7 @@ void PlayerController::update(float dt)
 		// Play footstep when bob crosses zero going down (foot hits ground)
 		// Use airborne frame count instead of g_isOnSurface for more reliable ground detection
 		// m_airborneFrameCount < 3 means player is effectively on ground (even if PhysX collision flags flicker)
-		if (!isSwimming() && !onLadder && !m_isSliding && m_airborneFrameCount < 3)
+		if (!isSwimming() && !onLadder && !onRope && !m_isSliding && m_airborneFrameCount < 3)
 		{
 			// Only play if enough time has elapsed since last footstep
 			if (/*g_lastHeadBobValue > 0.0f && bobValue <= 0.0f &&*/ currentTime - m_lastFootstepTime >= m_minFootstepInterval && !isSwimming())
@@ -1619,11 +1819,23 @@ void PlayerController::update(float dt)
 		m_weaponController.update();
 	}
 
+	// Ropes, after the weapons so one hung this frame starts to unroll in it. The
+	// held one is drawn in front of the body as the camera sees it this frame
+	// (CameraSystem posed it earlier this tick), or it would run through the eye.
+	if (m_climber.holding())
+	{
+		const vector3df eye = camera.camera->getAbsolutePosition();
+		HangingRopes::setHeld(m_climber.rope(), eye + m_ropeSide * 0.36f - vector3df(0.0f, 0.3f, 0.0f));
+	}
+	HangingRopes::update(dt / 1000.0f);
+
 	// Dynamite: after the camera is final for the frame, so the stick leaves
 	// from where the player is actually looking. Live sticks tick even after
 	// the thrower dies -- a lit fuse does not care.
 	updateGrenade(player, currentTime, dt);
 	ThrownDynamite::update(dt);
+
+	Lockpicking::update(dt);
 
 #ifndef DISABLE_HUD_AND_INV
 	// The old InventoryController::update() was never called from anywhere, which
@@ -1644,12 +1856,48 @@ void PlayerController::update(float dt)
 	// restore would address nothing; and staging means this works identically
 	// whether the load happened before PlayerController::init() (boot) or
 	// without re-initing it at all (a mid-game checkpoint load).
+	bool loadedSave  = false;   // resumed from a pak's player.sav
+	bool carriedOver = false;   // walked in from another level
+
 	if (WorldManager::Get()->hasPendingPlayerState())
 	{
 		PlayerSaveState state;
 		bool            fromSaveFile = false;
 		if (WorldManager::Get()->takePendingPlayerState(state, &fromSaveFile))
+		{
 			applyPlayerState(state, fromSaveFile);
+
+			loadedSave  = fromSaveFile;
+			carriedOver = !fromSaveFile;
+		}
+	}
+
+	// The start marker's items. AFTER the block above, because applying a state
+	// replaces the inventory outright. A save already holds whatever is left of
+	// them, so it never gets them again; a carried player gets them again only if
+	// the marker asks for it.
+	//
+	// Straight into the inventory, not through giveItem(): that would use up an
+	// auto-use item on the spot, and these are meant to be in the pouch.
+	if (!m_startItems.empty())
+	{
+		if (!loadedSave && (!carriedOver || m_startItemsOnTransition))
+		{
+			for (auto& stack : m_startItems)
+			{
+				const int added = m_inventoryController.inventory().add(stack.id, stack.count, stack.data);
+
+				if (added > 0)
+					spdlog::info("Start marker gave the player {}x '{}'", added, stack.id);
+			}
+		}
+		else
+		{
+			spdlog::info("Start marker items not given: player state came from a {}",
+			    loadedSave ? "save" : "level transition");
+		}
+
+		m_startItems.clear();
 	}
 
 	if (damage.didReceiveDamage() && !m_isDead)
@@ -1675,6 +1923,7 @@ void PlayerController::update(float dt)
 void PlayerController::updateUI(float dt)
 {
 	m_weaponController.updateUI();
+	Lockpicking::updateUI();
 
 #ifndef DISABLE_HUD_AND_INV
 	m_inventoryController.updateUI();
@@ -1683,6 +1932,10 @@ void PlayerController::updateUI(float dt)
 
 void PlayerController::destroy()
 {
+	Lockpicking::reset();
+	m_climber.letGo();
+	HangingRopes::clearAll();
+
 #ifndef DISABLE_HUD_AND_INV
 	m_hudController.destroy();
 #endif
@@ -1737,7 +1990,8 @@ void PlayerController::updateGrenade(anax::Entity& player, int currentTime, floa
 	m_grenadePrevEye   = eye;
 	m_grenadePrevValid = true;
 
-	const bool keyDown = InputManager::Get()->isActionPressed("grenade");
+	const bool keyDown = InputManager::Get()->isActionPressed("grenade")
+		&& !m_inventoryController.isInventoryDisplaying();
 	const bool pressed = keyDown && !m_grenadeKeyHeld;
 	m_grenadeKeyHeld = keyDown;
 
@@ -1745,7 +1999,7 @@ void PlayerController::updateGrenade(anax::Entity& player, int currentTime, floa
 	// of them mid-sequence calls the throw off. Under water is allowed -- the
 	// water takes most of the throw's speed (ThrownDynamite) and the fuse burns
 	// on regardless.
-	const bool handsBusy = m_isDead || isPlayerLocked() || m_mountOwner;
+	const bool handsBusy = m_isDead || isPlayerLocked() || m_mountOwner || m_climber.holding();
 
 	const bool haveStick   = m_weaponController.reserveAmmo(AMMO_DYNAMITE) > 0;
 	const bool cooledDown  = (currentTime - m_lastGrenadeTime) >= m_grenadeCooldown;
@@ -2418,6 +2672,8 @@ bool PlayerController::mount(const PlayerMount& m, const void* owner)
 	if (m_isDead || m_noclip || m_isSwimming || m_isOnLadder)
 		return false;
 
+	m_climber.letGo();   // the seat keeps the weapon away from here on
+
 	const bool fresh = (m_mountOwner == nullptr);
 
 	m_mount      = m;
@@ -2436,6 +2692,76 @@ bool PlayerController::mount(const PlayerMount& m, const void* owner)
 	}
 
 	return true;
+}
+
+void PlayerController::grabRope(unsigned rope, const vector3df& grip)
+{
+	cancelGrenadeThrow();                    // before the holster: it draws the weapon again
+	m_weaponController.setHolstered(true);   // both hands
+
+	m_climber.grab(rope, grip);
+	m_ropeJustLeft    = 0;
+	m_ropeCrouchReady = false;
+
+	const float yaw = deg2rad(m_cameraYaw);
+	m_ropeSide.set(sinf(yaw), 0.0f, cosf(yaw));
+
+	// Most of a running jump goes into the grab; the rest starts the rope swaying.
+	m_playerVelocity  *= 0.35f;
+	m_playerVelocity.Y = 0.0f;
+	m_lastAirVelocityY = 0.0f;
+	m_isJumping        = false;   // or releasing jump would cut the speed again
+	m_isDodging        = false;
+	m_jumpConsumed     = true;    // a held jump key must not hop straight off
+
+	SoundManager::Get()->sound()->playRandomized2D(
+		"content/sound/weapon/crossbow_stretch", 0.08f, 1, 0.4f, "rope_grab");
+}
+
+void PlayerController::letGoOfRope()
+{
+	if (!m_climber.holding())
+		return;
+
+	m_ropeJustLeft = m_climber.rope();
+	m_climber.letGo();
+	m_weaponController.setHolstered(false);
+}
+
+void PlayerController::hopOffRope(physx::PxController& controller)
+{
+	const physx::PxExtendedVec3 foot = controller.getFootPosition();
+	const vector3df feet(static_cast<float>(foot.x), static_cast<float>(foot.y), static_cast<float>(foot.z));
+	const float     yaw = deg2rad(m_cameraYaw);
+	const vector3df forward(sinf(yaw), 0.0f, cosf(yaw));
+	const vector3df up(0.0f, 1.0f, 0.0f);
+
+	const float kHighest  = 3.4f;    // above the feet: about as far as the arms could pull
+	const float kStanding = 2.2f;    // clear height needed on top
+
+	m_playerVelocity.set(0.0f, 5.5f, 5.0f);   // view space: +Z is forward
+
+	for (float reach : { 0.6f, 1.0f })
+	{
+		// Down onto whatever is in front.
+		const vector3df from = feet + forward * reach + up * (kHighest + 0.2f);
+		const auto top = PhysicsManager::Get()->raycast(from, -up, kHighest, RHG_ANY_HIT, RHG_CHARACTER);
+		if (!top.hit || !top.data.hasBlock || top.data.block.normal.y < 0.7f)
+			continue;
+
+		const float     height = top.data.block.position.y - feet.Y;
+		const vector3df ledge(from.X, top.data.block.position.y + 0.1f, from.Z);
+
+		// Room to stand there, and nothing overhead on the way up.
+		if (height < 0.4f
+			|| PhysicsManager::Get()->raycast(ledge, up, kStanding, RHG_ANY_HIT, RHG_CHARACTER).hit
+			|| PhysicsManager::Get()->raycast(feet + up * 1.2f, up, height + 1.3f, RHG_ANY_HIT, RHG_CHARACTER).hit)
+			continue;
+
+		m_playerVelocity.Y = sqrtf(2.0f * g_gravity * (height + 0.35f));
+		m_playerVelocity.Z = 3.5f;
+		return;
+	}
 }
 
 void PlayerController::dismount(const void* owner)

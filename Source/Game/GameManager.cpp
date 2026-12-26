@@ -10,6 +10,7 @@
 #include "Utility/Utility.h"
 
 #include "Player/PlayerController.h"
+#include "Player/Lockpicking.h"
 #include "Player/FreeCameraController.h"
 
 GameManager* GameManager::s_Instance = nullptr;
@@ -61,7 +62,15 @@ void GameManager::update(float dt, bool editor_mode)
 	static auto esc_pressed = false;
 	if (InputManager::Get()->getKeyPressOnce(KEY_ESCAPE, &esc_pressed, true) && !editor_mode)
 	{
-		Engine::Get()->stateManager()->setStatePauseResume(ESID_MENU);
+		// Escape backs out of an open panel first, and only then to the menu.
+		auto* inventory = g_PlayerController ? g_PlayerController->inventoryController() : nullptr;
+
+		if (inventory && inventory->isInventoryDisplaying())
+			inventory->closePanels();
+		else if (Lockpicking::active())
+			Lockpicking::cancel("escape");
+		else
+			Engine::Get()->stateManager()->setStatePauseResume(ESID_MENU);
 	}
 
 	g_FreeCameraController->update(dt);

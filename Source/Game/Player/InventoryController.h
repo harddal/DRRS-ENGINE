@@ -1,22 +1,18 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
+#include "Engine/Types.h"
 #include "PlayerInventory.h"
 #include "Game/Skill/SkillPanel.h"
 
 // ---------------------------------------------------------------------------
-// InventoryController — the pouch panel, and the use path.
+// InventoryController — the inventory screen, and the use and drop paths.
 //
-// Replaces a 9x3 drag-and-drop grid with 1H / 2H / spell equip slots. Those
-// slots were for a game that no longer runs: WeaponController owns weapons
-// outright and the skull staff owns spells. The grid itself was never a grid
-// either — sizex/sizey were parsed out of every .item file and never read, and
-// ITEM_SLOT_FILLED_ID was never referenced, so it was 27 single-cell slots
-// drawn in a rectangle.
-//
-// What replaces it: one panel, tabs built from the categories present in the
-// item database, an icon per stack, and a description with a Use button.
+// The screen is one overlay: category tabs, a grid of stacks, and a detail pane
+// with Use and Drop. The grid is a LAYOUT, not a limit — PlayerInventory has no
+// capacity, and the grid scrolls once the visible rows are full.
 // ---------------------------------------------------------------------------
 class InventoryController
 {
@@ -54,10 +50,13 @@ public:
 
 	void destroy();
 
-	// True while ANY modal player panel is open — the pouch or the skill tree.
-	// The HUD and the look controls read this to know the player is not driving,
-	// and they do not care which panel it is.
+	// True while ANY modal player panel is open — the inventory or the skill
+	// tree. The HUD and the look controls read this to know the player is not
+	// driving, and they do not care which panel it is.
 	bool isInventoryDisplaying() const { return m_displayInventory || m_skillPanel.isOpen(); }
+
+	// Closes whichever panel is open. Escape, from GameManager.
+	void closePanels();
 
 	// The skill tree panel lives here rather than owning itself because this
 	// class already owns the two things both panels need and neither can own
@@ -93,6 +92,16 @@ public:
 	// with no onUse hook — keys, and inert upgrade tokens read by other scripts.
 	bool isUsable(const std::string& id) const;
 
+	// --- Dropping --------------------------------------------------------------
+	// Tosses up to 'count' out of one stack into the world, as ONE entity that
+	// hands the same number (and the stack's 'data') back when picked up.
+	// Returns false, with nothing removed, when the item has no world entity
+	// (ItemDef::droppable) or there is no camera to drop it in front of.
+	bool dropStack(size_t index, int count = 1);
+
+	// By id, for the console. Drops from the first stack carrying it.
+	bool dropItem(const std::string& id, int count = 1);
+
 	// Convenience for scripts. Both resolve through PlayerInventory.
 	bool hasItem(const std::string& id) const  { return m_inventory.has(id); }
 	int  itemCount(const std::string& id) const { return m_inventory.count(id); }
@@ -100,20 +109,49 @@ public:
 	bool removeItem(const std::string& id, int count = 1) { return m_inventory.remove(id, count) > 0; }
 
 private:
+	static const size_t NO_SELECTION = static_cast<size_t>(-1);
+
 	PlayerInventory m_inventory;
 	SkillPanel      m_skillPanel;
 
 	bool m_displayInventory = false;
 
-	// Index into PlayerInventory::stacks(), or SIZE_MAX for nothing selected.
-	// Re-validated every frame: using the last of a stack erases it, and a stale
-	// index would then read the wrong item or run off the end.
-	size_t m_selected = static_cast<size_t>(-1);
+	// Index into PlayerInventory::stacks(), or NO_SELECTION. Re-validated every
+	// frame: using the last of a stack erases it, and a stale index would then
+	// read the wrong item or run off the end.
+	size_t m_selected = NO_SELECTION;
 
 	// Which tab is open, by category string rather than by index — the tab set
 	// is rebuilt from the database each frame, and an index would silently point
-	// at a different category if the set ever changed.
+	// at a different category if the set ever changed. Empty is the All tab.
 	std::string m_activeCategory;
+
+	// The stack being dragged, and the id it had when the drag began: a script
+	// can take items away mid-drag, and the index would then name another one.
+	size_t      m_dragIndex = NO_SELECTION;
+	std::string m_dragId;
+
+	// A dropped item whose entity is still in WorldManager's spawn queue. Its
+	// count, data and throw can only be applied once the entity exists.
+	struct PendingDrop
+	{
+		entityid             entity = 0;
+		int                  count  = 1;
+		std::string          data;
+		irr::core::vector3df velocity;
+		int                  ticks  = 0;
+	};
+	std::vector<PendingDrop> m_pendingDrops;
+
+	void updatePendingDrops();
+
+	void setInventoryOpen(bool open);
+
+	// Stacks shown on the open tab, as indices into stacks().
+	std::vector<size_t> visibleStacks() const;
+
+	// Drops a stale selection and falls back to the first visible stack.
+	void validateSelection();
 
 	void drawPanel();
 

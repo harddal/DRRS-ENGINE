@@ -7,6 +7,7 @@
 #include "PxPhysics.h"
 #include "ScriptExceptions.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
+#include "Engine/Physics/CharacterInteraction.h"
 #include "Game/Physics/ImpactScript.h"
 #include "angelscript/sdk/add_on/scriptarray/scriptarray.h"
 
@@ -152,6 +153,31 @@ static void AS_Rotate_Kinemat(int e, vector3df r)
 
     auto* physics = WorldManager::Get()->physicsSystem();
     physics->setKinematicActorPose(*entity, physics->getKinematicActorPosition(*entity), r);
+}
+
+// A mover the player's controller walks THROUGH while it is moving, so a door
+// swinging into someone standing in its arc neither shoves them nor shuts
+// around them. Only the player's controllers honour it: the leaf still blocks
+// NPCs, still stops props and is still hit by every raycast.
+//
+// Passing false ASKS for it to go solid again -- the engine holds the pass open
+// until the player is clear of the leaf. See CharacterInteraction.h.
+static void AS_Set_Player_Passable(int e, bool passable)
+{
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::setPlayerPassable"))
+        return;
+
+    CharacterInteraction::setPassable(entity->getComponent<PhysicsComponent>().actor, passable);
+}
+
+static bool AS_Get_Player_Passable(int e)
+{
+    anax::Entity* entity = nullptr;
+    if (!AS_kinematic_body(e, entity, "physx::isPlayerPassable"))
+        return false;
+
+    return CharacterInteraction::isPassable(entity->getComponent<PhysicsComponent>().actor);
 }
 
 static void AS_Pose_Kinemat(int e, vector3df p, vector3df r)
@@ -379,6 +405,12 @@ void ScriptBindings::RegisterPhysX(asIScriptEngine* engine)
     engine->RegisterGlobalFunction("vector3d getKinematicRotation(int entityId)", asFUNCTION(AS_Get_Kinematic_Rotation), asCALL_CDECL);
     engine->RegisterGlobalFunction("void setKinematicRotation(int entityId, vector3d rotation)", asFUNCTION(AS_Rotate_Kinemat), asCALL_CDECL);
     engine->RegisterGlobalFunction("void setKinematicPose(int entityId, vector3d position, vector3d rotation)", asFUNCTION(AS_Pose_Kinemat), asCALL_CDECL);
+
+    // Non-solid to the PLAYER's controller only, while a leaf is on the move.
+    // setPlayerPassable(self, false) is a request: the pass stays open until the
+    // player is out of the leaf, so a door never closes around them.
+    engine->RegisterGlobalFunction("void setPlayerPassable(int entityId, bool passable)", asFUNCTION(AS_Set_Player_Passable), asCALL_CDECL);
+    engine->RegisterGlobalFunction("bool isPlayerPassable(int entityId)", asFUNCTION(AS_Get_Player_Passable), asCALL_CDECL);
 
     // Constraints. Entity -1 = the world; points and axes are world space;
     // handles are 0 on failure.

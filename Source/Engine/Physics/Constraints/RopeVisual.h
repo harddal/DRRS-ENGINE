@@ -30,6 +30,12 @@ public:
 	void update(const irr::core::vector3df& a, const irr::core::vector3df& b,
 	            float length, bool straight, float dtSeconds);
 
+	// A rope hanging from 'a' with its other end loose. 'held', when given, is a
+	// point along it someone has hold of: the rope runs straight down to there and
+	// the rest hangs from it. 'length' may grow from frame to frame (unrolling).
+	void updateLoose(const irr::core::vector3df& a, float length,
+	                 const irr::core::vector3df* held, float dtSeconds);
+
 	void setVisible(bool visible);
 
 private:
@@ -59,4 +65,5 @@ private:
 	float m_lastLength = -1.0f;
 	bool  m_lastStraight = false;
 	bool  m_settled = false;
+	bool  m_wasHeld = false; // updateLoose only
 };

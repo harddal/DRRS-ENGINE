@@ -4,6 +4,10 @@
 
 #include "cereal/cereal.hpp"
 #include "cereal/types/string.hpp"
+#include "cereal/types/vector.hpp"
+
+#include <string>
+#include <vector>
 
 enum MARKER_TYPE
 {
@@ -11,7 +15,22 @@ enum MARKER_TYPE
 	MT_PLAYER_START,
 	MT_FREECAMERA,
     MT_WAYPOINT,
-    MT_SKY_CAMERA
+    MT_SKY_CAMERA,
+    MT_REFLECTION_PROBE   // baked local reflections, see ReflectionProbes.h
+};
+
+// One entry of MarkerComponent::startItems. Its own small type rather than
+// ItemStack so this header does not pull the engine and renderer in.
+struct MarkerStartItem
+{
+	std::string id;        // the .item filename stem, as everywhere else
+	int         count = 1;
+
+	template <class Archive>
+	void serialize(Archive& archive)
+	{
+		archive(CEREAL_NVP(id), CEREAL_NVP(count));
+	}
 };
 
 struct MarkerComponent : anax::Component
@@ -35,6 +54,14 @@ struct MarkerComponent : anax::Component
 	// prototype; the MARKER_TYPE stays MT_PLAYER_START.
 	std::string profile;
 
+	// MT_PLAYER_START: items already in the inventory of a player who starts
+	// here. Given when a run STARTS at this marker, never when a save is loaded.
+	// Arriving through a level transition gives them only when
+	// startItemsOnTransition is set, and then on every such arrival. The decision
+	// is made in PlayerController::update(), which knows how the player got here.
+	std::vector<MarkerStartItem> startItems;
+	bool                         startItemsOnTransition = false;
+
 	template <class Archive>
 	void serialize(Archive& archive)
 	{
@@ -46,5 +73,7 @@ struct MarkerComponent : anax::Component
 		// shipped would be read into the wrong member on every old file.
 		try { archive(CEREAL_NVP(skyScale)); } catch (cereal::Exception&) {}
 		try { archive(CEREAL_NVP(profile));  } catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(startItems)); } catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(startItemsOnTransition)); } catch (cereal::Exception&) {}
 	}
 };

@@ -811,6 +811,7 @@ namespace
 		float bloomThreshold = 0, bloomStrength = 0, exposure = 0, whitePoint = 0, sharpen = 0;
 		bool  pixelate = false;       float pixelSize = 0;
 		float fogColor[3] = {}, fogDensity = 0, fogStart = 0;
+		int   fogTarget = 0;
 		bool  colorGrade = false;     float saturation = 0, brightness = 0, tint[3] = {};
 		bool  posterize = false;      float posterizeLevels = 0, posterizeStrength = 0;
 		bool  filmGrain = false;      float filmGrainStrength = 0;
@@ -857,6 +858,7 @@ namespace
 		for (int i = 0; i < 3; ++i) fogColor[i] = cb->fogColor[i];
 		fogDensity = cb->fogDensity;
 		fogStart   = cb->fogStart;
+		fogTarget  = cb->fogTarget;
 
 		colorGrade = rm->isColorGradeEnabled();
 		saturation = rm->colorGradeCallback()->saturation;
@@ -904,6 +906,7 @@ namespace
 		for (int i = 0; i < 3; ++i) cb->fogColor[i] = fogColor[i];
 		cb->fogDensity = fogDensity;
 		cb->fogStart   = fogStart;
+		cb->fogTarget  = fogTarget;
 
 		rm->setColorGradeEnabled(colorGrade);
 		rm->colorGradeCallback()->saturation = saturation;
@@ -1102,6 +1105,11 @@ void EditorInterface::draw_window_prop_scene()
 			ImGui::PushID("FOG_START");
 			ImGui::SliderFloat("Start Dist", &cb->fogStart,   0.0f, 200.0f, "%.1f");
 			ImGui::SetItemTooltip("Distance from the camera where fog begins to appear.");
+			ImGui::PopID();
+			ImGui::PushID("FOG_TARGET");
+			ImGui::Combo("Affects", &cb->fogTarget, "Map and 3D skybox\0Map only\0" "3D skybox only\0");
+			ImGui::SetItemTooltip("What this fog covers. In the 3D skybox, distances count at full size, "
+				"so the same settings match the map.\nFog brushes are separate and always apply.");
 			ImGui::PopID();
 		}
 
@@ -1310,6 +1318,7 @@ void EditorInterface::draw_window_prop_scene()
 				auto* cb = RenderManager::Get()->mainShaderCallback();
 				scenedesc.fogDensity  = cb->fogDensity;
 				scenedesc.fogStart    = cb->fogStart;
+				scenedesc.fogTarget   = cb->fogTarget;
 				scenedesc.fogColor    = irr::video::SColorf(cb->fogColor[0], cb->fogColor[1], cb->fogColor[2], 1.0f);
 			}
 			scenedesc.useColorGrade = RenderManager::Get()->isColorGradeEnabled();
@@ -1376,6 +1385,7 @@ void EditorInterface::draw_window_prop_scene()
 				auto* cb = RenderManager::Get()->mainShaderCallback();
 				cb->fogDensity  = desc.fogDensity;
 				cb->fogStart    = desc.fogStart;
+				cb->fogTarget   = desc.fogTarget;
 				cb->fogColor[0] = desc.fogColor.r;
 				cb->fogColor[1] = desc.fogColor.g;
 				cb->fogColor[2] = desc.fogColor.b;

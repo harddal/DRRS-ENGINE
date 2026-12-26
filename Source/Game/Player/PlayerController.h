@@ -10,6 +10,7 @@
 
 #include "Game/IPlayerController.h"
 
+#include "HangingRope.h"
 #include "HUDController.h"
 #include "InteractionController.h"
 #include "InventoryController.h"
@@ -63,6 +64,7 @@ public:
 		m_noclip = on;
 		if (on)
 		{
+			letGoOfRope();
 			m_playerVelocity.set(0.0f, 0.0f, 0.0f);
 			m_isSwimming = false;
 			m_isHeadUnderWater = false;
@@ -120,6 +122,16 @@ public:
 	bool mount(const PlayerMount& m, const void* owner) override;
 	void dismount(const void* owner) override;
 	const void* mountOwner() const override { return m_mountOwner; }
+
+	// Items authored on the start marker. See IPlayerController.
+	void setStartItems(const std::vector<ItemStack>& items, bool onTransition) override
+	{
+		m_startItems             = items;
+		m_startItemsOnTransition = onTransition;
+	}
+
+	// Climbing a rope bolt's rope. See HangingRopes.
+	const RopeClimber& ropeClimber() const { return m_climber; }
 
 protected:
 	irr::core::vector3df Accelerate(irr::core::vector3df& accelDir, irr::core::vector3df& prevVelocity, float accelerate, float max_velocity, float dt);
@@ -346,6 +358,37 @@ private:
 	int m_mountSettleUntil = 0;
 
 	void clampViewToMount(float dt, int currentTime);
+
+	// --- Rope ------------------------------------------------------------------
+	RopeClimber m_climber;
+
+	void grabRope(unsigned rope, const irr::core::vector3df& grip);
+	void letGoOfRope();   // hands free again; the weapon comes back out
+
+	// Speed to leave the rope with, up and forward: enough to land on a ledge in
+	// front if there is one, a plain hop if not.
+	void hopOffRope(physx::PxController& controller);
+
+	// The way the player faced when they took hold. The rope is drawn on that side
+	// of them and stays there while they look about.
+	irr::core::vector3df m_ropeSide = irr::core::vector3df(0.0f, 0.0f, 1.0f);
+
+	// Dropping past a rope, or hopping up beside it, must not catch it again.
+	// Holds until the player is clear of the rope just left, or lands.
+	unsigned m_ropeJustLeft = 0;
+
+	// Crouch lets go, but not the press that was already down at the grab.
+	bool m_ropeCrouchReady = false;
+
+	// The camera yaw m_playerVelocity was last expressed against. Its X/Z are
+	// relative to the view, so turning the head turns the momentum with it. That
+	// is wanted for a jump and wrong on a rope, where looking around must not
+	// steer: climbing re-expresses the velocity from this yaw to the new one.
+	float m_velocityYaw = 0.0f;
+
+	// Waiting for the first update to decide whether they apply; empty after it.
+	std::vector<ItemStack> m_startItems;
+	bool                   m_startItemsOnTransition = false;
 
 };
 

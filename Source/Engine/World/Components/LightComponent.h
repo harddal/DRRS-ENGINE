@@ -40,6 +40,12 @@ struct LightComponent : anax::Component
 	float coronaFadeNear = 2.0f;   // distance at which corona reaches full brightness
 	float coronaFadeFar  = 30.0f;  // distance at which corona begins fading out (fully gone at 2x)
 
+	// Baked lights only: the size of the thing that glows, which is what softens a
+	// shadow with distance from its caster. Point/spot: radius in metres. Area:
+	// half-angle of the sun's disc in degrees (the real sun is 0.27).
+	float sourceRadius = 0.15f;
+	float sourceAngle  = 1.0f;
+
 	irr::video::SColorf color_diffuse;
 
 	irr::core::vector3df offset;
@@ -64,6 +70,8 @@ struct LightComponent : anax::Component
 		try { archive(CEREAL_NVP(coronaSize)); } catch (...) {}
 		try { archive(CEREAL_NVP(coronaFadeNear)); } catch (...) {}
 		try { archive(CEREAL_NVP(coronaFadeFar)); } catch (...) {}
+		try { archive(CEREAL_NVP(sourceRadius)); } catch (...) {}
+		try { archive(CEREAL_NVP(sourceAngle)); } catch (...) {}
 	}
 
     LightComponent() :

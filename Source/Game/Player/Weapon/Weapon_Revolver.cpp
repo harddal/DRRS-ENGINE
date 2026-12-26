@@ -21,11 +21,18 @@
 #include "Utility/Utility.h"
 
 #include "../CameraFX.h"
+#include "Game/Behavior/HeldProp.h"
 
 #undef MB_RIGHT
 
 using namespace SPK;
 using namespace SPK::IRR;
+
+// Where the silencer's mount face sits on the 'base' joint, and how far it
+// reaches from there down the barrel (-Z), in the viewmodel's model units. Both
+// are printed by Tools/revolver_silencer.py, which also sets the size.
+static const irr::core::vector3df s_silencerMount(0.0f, 7.97f, -38.52f);
+static const float                s_silencerLength = 20.28f;
 
 void Weapon_Revolver::precache()
 {
@@ -38,6 +45,9 @@ void Weapon_Revolver::precache()
 	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/revolver_fire2.wav",         true);
 	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/revolver_cylinder_spin.wav", true);
 	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/revolver_close_cylinder.wav", true);
+	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/gunshot_silenced.wav",       true);
+	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/silencer_attach.wav",        true);
+	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/silencer_detach.wav",        true);
 }
 
 void Weapon_Revolver::init()
@@ -182,6 +192,8 @@ void Weapon_Revolver::init()
 	RenderManager::Get()->registerViewmodelNode(m_mesh.node);
 	m_mesh.node->setVisible(false);
 
+	createSilencer();
+
 	m_cylinder = m_cylinderSize;
 
 	m_crosshair = RenderManager::Get()->driver()->getTexture("content/texture/ui/crosshair/crosshair038.png");
@@ -216,6 +228,14 @@ void Weapon_Revolver::init()
 void Weapon_Revolver::destroy()
 {
 	m_effects.destroy();
+
+	if (m_silencerNode)
+	{
+		RenderManager::Get()->unregisterViewmodelNode(m_silencerNode);
+		m_silencerNode->remove();
+		m_silencerNode->drop();
+		m_silencerNode = nullptr;
+	}
 
 	RenderManager::Get()->unregisterViewmodelNode(m_mesh.node);
 	m_mesh.node->remove();
@@ -264,6 +284,11 @@ void Weapon_Revolver::update()
 			SoundManager::Get()->sound()->playRandomized2D(
 				"content/sound/weapon/revolver_cylinder_spin", 0.03f, 1, -1.0f, "revolver_spin");
 		}
+	}
+	// State: fitting or removing the silencer
+	else if (m_silencerSwap != SWAP_NONE)
+	{
+		updateSilencerSwap(currentTime, animEnded);
 	}
 	// State: reload. Phase 1 opens the cylinder, ejects and loads m_reloadRounds
 	// rounds; phase 2 swings it shut. Rounds are credited one at a time as each
@@ -346,6 +371,7 @@ void Weapon_Revolver::update()
 		&& !m_firedThisPress
 		&& !m_isReloading
 		&& !m_isEquipping
+		&& m_silencerSwap == SWAP_NONE
 		&& (currentTime - m_lastFireTime) >= m_minFireInterval;
 
 	if (wantsFire)
@@ -366,6 +392,16 @@ void Weapon_Revolver::update()
 				"content/sound/weapon/dryfire", 0.05f, 1, -1.0f, "revolver_dryfire");
 		}
 	}
+
+	// Silencer on / off. One press, one swap; a press during a reload or the draw
+	// is ignored rather than queued.
+	const bool altDown = InputManager::Get()->isMouseButtonPressed(MB_RIGHT);
+	if (altDown && !m_altWasDown
+		&& !m_isReloading && !m_isEquipping && m_silencerSwap == SWAP_NONE)
+	{
+		startSilencerSwap();
+	}
+	m_altWasDown = altDown;
 
 	// Reload input is NOT handled here: WeaponController::update() already drives
 	// current_weapon->reload() from the remappable "reload" action, so a local
@@ -389,7 +425,10 @@ void Weapon_Revolver::equip()
 
 	m_isFireAnim = false;
 	m_firedThisPress = false;
+	m_silencerSwap = SWAP_NONE;
+	m_altWasDown = true; // a button still held from the last weapon is not a press
 	resetViewKick();
+	syncSilencerVisible();
 
 	playEquipSound();
 	m_equipSpinPlayed = false; // re-armed for this draw's cylinder-spin flourish
@@ -411,8 +450,10 @@ void Weapon_Revolver::unequip()
 	m_isUnequipping = false;
 	m_isFireAnim = false;
 	m_isEquipping = false;
+	m_silencerSwap = SWAP_NONE;
 	endReload();
 	m_mesh.node->setVisible(false);
+	syncSilencerVisible();
 }
 
 void Weapon_Revolver::startUnequip()
@@ -427,6 +468,12 @@ void Weapon_Revolver::startUnequip()
 
 	playUnequipSound();
 
+	// Already on the holster clip if the silencer was being changed: carry on down
+	// from this frame, or the gun would jump back into view first.
+	const bool     midSwap = (m_silencerSwap != SWAP_NONE);
+	const irr::f32 frame   = m_mesh.node->getFrameNr();
+	m_silencerSwap = SWAP_NONE;
+
 	// Holstering mid-reload banks whatever already seated and drops the rest
 	endReload();
 
@@ -437,6 +484,119 @@ void Weapon_Revolver::startUnequip()
 	m_isUnequipping = playAnimation("unequip");
 	if (!m_isUnequipping)
 		unequip();
+	else if (midSwap)
+		m_mesh.node->setCurrentFrame(frame);
+}
+
+// --- Silencer ----------------------------------------------------------------
+
+void Weapon_Revolver::createSilencer()
+{
+	m_silenced     = false;
+	m_silencerSwap = SWAP_NONE;
+
+	irr::scene::IBoneSceneNode* barrel = m_mesh.node->getJointNode("base");
+	if (!barrel)
+	{
+		spdlog::warn("Weapon_Revolver: no 'base' joint - the silencer cannot be fitted");
+		return;
+	}
+
+	m_silencerNode = HeldProp::createPropNode(_asset_glb("player/weapon/revolver_silencer"), barrel, "Weapon_Revolver");
+	if (!m_silencerNode)
+		return;
+
+	m_silencerNode->setPosition(s_silencerMount);
+	m_silencerNode->setVisible(false);
+
+	// AFTER the gun's own registration: the viewmodel pass draws in this order,
+	// and drawing the gun is what brings the 'base' joint up to date.
+	RenderManager::Get()->registerViewmodelNode(m_silencerNode);
+}
+
+// The viewmodel pass draws registered nodes on their own visible flag and never
+// looks at the parent's, so the gun being hidden has to be copied across.
+void Weapon_Revolver::syncSilencerVisible()
+{
+	if (m_silencerNode)
+		m_silencerNode->setVisible(m_silenced && m_mesh.node && m_mesh.node->isVisible());
+}
+
+void Weapon_Revolver::startSilencerSwap()
+{
+	if (!m_silencerNode)
+		return;
+
+	m_isFireAnim = false;
+	m_mesh.animation_call_back->hasAnimationEnded(); // consume stale flag
+
+	if (playAnimation("unequip"))
+		m_silencerSwap = SWAP_LOWER;
+}
+
+void Weapon_Revolver::updateSilencerSwap(float currentTime, bool animEnded)
+{
+	switch (m_silencerSwap)
+	{
+	case SWAP_LOWER:
+		if (!animEnded)
+			break;
+
+		m_silenced = !m_silenced;
+		syncSilencerVisible();
+
+		SoundManager::Get()->sound()->playRandomized2D(
+			m_silenced ? "content/sound/weapon/silencer_attach" : "content/sound/weapon/silencer_detach",
+			0.03f, 1, -1.0f, "revolver_silencer");
+
+		m_silencerFitTime = currentTime;
+		m_silencerSwap    = SWAP_FIT;
+		break;
+
+	case SWAP_FIT:
+		if (currentTime - m_silencerFitTime < m_silencerFitMs)
+			break;
+
+		// Speed first: a clip started at a negative speed begins on its LAST
+		// frame, which is the bottom of the drop the gun is already at.
+		setClipSpeed(-1.0f);
+		playAnimation("unequip");
+		m_silencerSwap = SWAP_RAISE;
+		break;
+
+	case SWAP_RAISE:
+		if (!animEnded)
+			break;
+
+		setClipSpeed(1.0f);
+		playAnimation("idle");
+		m_silencerSwap = SWAP_NONE;
+		break;
+
+	default:
+		break;
+	}
+}
+
+irr::core::vector3df Weapon_Revolver::silencerTipPosition()
+{
+	irr::core::vector3df tip(0.0f, 0.0f, -s_silencerLength);
+
+	m_silencerNode->updateAbsolutePosition();
+	m_silencerNode->getAbsoluteTransformation().transformVect(tip);
+	return tip;
+}
+
+void Weapon_Revolver::loadMagState(const WeaponMagState& in)
+{
+	if (in.slots[0] >= 0)
+		m_cylinder = (in.slots[0] < m_cylinderSize ? in.slots[0] : m_cylinderSize);
+
+	if (in.slots[1] >= 0)
+	{
+		m_silenced = (in.slots[1] != 0);
+		syncSilencerVisible();
+	}
 }
 
 // --- Cylinder rounds --------------------------------------------------------
@@ -864,6 +1024,8 @@ void Weapon_Revolver::fire()
 
 	// Same point the flash is drawn at, by construction — one definition of
 	// "where the muzzle is" rather than two guesses that can drift apart.
+	// The shot leaves from here with the silencer on as well: its tip is another
+	// 0.2 units out, which against a thin wall is the far side of it.
 	const irr::core::vector3df muzzlePos = m_effects.muzzleWorldPosition();
 
 	// Camera basis for the spread offsets
@@ -927,23 +1089,25 @@ void Weapon_Revolver::fire()
 
 	// Tracer segment toward the hit point (module fires every Nth shot)
 	const irr::core::vector3df tracerEnd = shot.endPoint;
-	m_effects.spawnTracer(muzzlePos, tracerEnd);
+	const bool silenced = m_silenced && m_silencerNode;
+	m_effects.spawnTracer(silenced ? silencerTipPosition() : muzzlePos, tracerEnd);
 
-	m_effects.muzzleFlash();
+	if (!silenced)
+		m_effects.muzzleFlash();
 
 	// Hard camera kick -- a magnum should hurt to shoot
 	float recoilYaw = Engine::Get()->rng()->getFloat(-0.3f, 0.3f);
 	g_CameraFX.addRecoil(-3.4f, recoilYaw);
 
-	// revolver_fire1/2.wav — getVariantSet() picks between them and won't repeat
-	// the same one twice in a row
+	// revolver_fire1/2.wav (getVariantSet() rarely repeats the same one back to back),
+	// or the single gunshot_silenced.wav
 	SoundManager::Get()->sound()->playRandomized2D(
-		"content/sound/weapon/revolver_fire", 0.05f, 3, -1.0f, "revolver_fire");
+		silenced ? "content/sound/weapon/gunshot_silenced" : "content/sound/weapon/revolver_fire", 0.05f, 3, -1.0f, "revolver_fire");
 }
 
 void Weapon_Revolver::reload()
 {
-	if (m_isReloading || m_isEquipping || m_isUnequipping)
+	if (m_isReloading || m_isEquipping || m_isUnequipping || m_silencerSwap != SWAP_NONE)
 		return;
 
 	const int missing = m_cylinderSize - m_cylinder;

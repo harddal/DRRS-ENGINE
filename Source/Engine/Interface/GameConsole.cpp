@@ -17,6 +17,7 @@
 #include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/Lightmapper/LightmapBaker.h"
+#include "Engine/Renderer/Lightmapper/ReflectionProbes.h"
 #include "Engine/Resource/MaterialLibrary.h"
 #include "Engine/Resource/FilePaths.h"
 #include "Engine/Script/ScriptManager.h"
@@ -37,6 +38,8 @@ std::string thumbnailCacheCommand(const std::string& arg);
 #include "Game/Components.h"
 #include "Game/Components/RagdollHitFromDamage.h"
 #include "Game/Player/PlayerController.h"
+#include "Game/Player/Lockpicking.h"
+#include "Game/Player/LockpickView.h"
 #include "Game/Player/ThrownDynamite.h"
 #include "Game/Player/Weapon/WaterBallistics.h"
 #include "Game/Player/Weapon/Weapon_GravityGun.h"
@@ -50,6 +53,7 @@ std::string thumbnailCacheCommand(const std::string& arg);
 #include "Game/Gore/GoreManager.h"
 #include "Game/Skill/SkillSystem.h"
 #include "Game/ConstraintTests.h"
+#include "Game/Item/ItemDatabase.h"
 #include "Game/ImpactTests.h"
 #include "Engine/Physics/ImpactEvents.h"
 #include "Game/Physics/ImpactDamage.h"
@@ -516,6 +520,117 @@ void GameConsole::registerBuiltins()
 		      " drag " + std::to_string(ThrownDynamite::g_waterDrag) +
 		      "/s entry keep " + std::to_string(ThrownDynamite::g_waterEntryKeep) +
 		      ", live " + std::to_string(ThrownDynamite::liveCount()));
+	});
+
+	// --- Hanging ropes (the crossbow's rope bolt) ------------------------------
+	registerCommand("rope", "[hang|clear|status] or [length|up|down|sway|swayspeed|drag <value>]: rope bolt ropes. 'hang' lets one down from the crosshair on ANY surface, to test without the crossbow",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const std::string k = args.empty() ? "status" : args[0];
+
+		if (args.size() >= 2)
+		{
+			const float v = static_cast<float>(atof(args[1].c_str()));
+			if      (k == "length")    HangingRopes::g_length    = v;
+			else if (k == "up")        RopeClimber::g_climbSpeed = v;
+			else if (k == "down")      RopeClimber::g_lowerSpeed = v;
+			else if (k == "sway")      RopeClimber::g_swayAccel  = v;
+			else if (k == "swayspeed") RopeClimber::g_swaySpeed  = v;
+			else if (k == "drag")      RopeClimber::g_swayDrag   = v;
+			else { printLine(kColError, "unknown key '" + k + "'"); return; }
+		}
+		else if (k == "clear")
+			HangingRopes::clearAll();
+		else if (k == "hang")
+		{
+			auto* cam = RenderManager::Get()->sceneManager()->getActiveCamera();
+			const irr::core::vector3df eye = cam->getAbsolutePosition();
+			irr::core::vector3df dir = cam->getTarget() - eye;
+			dir.normalize();
+			const RaycastResultData hit = RenderManager::Get()->raycastWorldPosition(
+				eye + dir * 0.6f, eye + dir * 100.0f, true);
+			if (!hit.hit || !HangingRopes::hang(hit.point - dir * 0.28f))
+				printLine(kColError, "nothing there, or no room below it");
+		}
+		else if (k != "status")
+		{
+			printLine(kColError, "unknown option '" + k + "'");
+			return;
+		}
+
+		auto* player = dynamic_cast<PlayerController*>(g_PlayerController.get());
+		const bool climbing = player && player->ropeClimber().holding();
+
+		char buf[320];
+		snprintf(buf, sizeof(buf),
+			"rope: %d hanging, player %s (%.2f of %.2f down) | length %.1f up %.1f down %.1f sway %.1f swayspeed %.1f drag %.2f",
+			HangingRopes::count(), climbing ? "climbing" : "not climbing",
+			climbing ? player->ropeClimber().along() : 0.0f,
+			climbing ? HangingRopes::lengthOf(player->ropeClimber().rope()) : 0.0f,
+			HangingRopes::g_length, RopeClimber::g_climbSpeed, RopeClimber::g_lowerSpeed,
+			RopeClimber::g_swayAccel, RopeClimber::g_swaySpeed, RopeClimber::g_swayDrag);
+		// Logged as well as printed, so a -diagexec script can read the result.
+		spdlog::info(buf);
+		print(buf);
+	});
+
+	// --- Lockpicking --------------------------------------------------------
+	registerCommand("lockpick", "[pins 1-10] [difficulty 0-1] practise on a lock attached to nothing (it can break); over 0.5 has trick pins",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		const int   pins       = args.size() > 0 ? atoi(args[0].c_str()) : 3;
+		const float difficulty = args.size() > 1 ? static_cast<float>(atof(args[1].c_str())) : 0.3f;
+
+		if (Lockpicking::beginPractice(pins, difficulty))
+			print("close the console and pick; move to back out");
+		else
+			printLine(kColError, "cannot pick now (no first-person player, or their hands are busy)");
+	});
+
+	registerCommand("lockpick_tune", "[pin|loose|stiff|speed|easy|hard|crosseasy|crosshard|settle|wear|trip|size|auto <value>] tune lockpicking; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.size() >= 2)
+		{
+			const std::string& k = args[0];
+			const float v = static_cast<float>(atof(args[1].c_str()));
+			if      (k == "pin")    Lockpicking::g_pixelsPerPin = (std::max)(v, 1.0f);
+			else if (k == "loose")  Lockpicking::g_looseGain    = v;
+			else if (k == "stiff")  Lockpicking::g_bindGain     = v;
+			else if (k == "speed")  Lockpicking::g_bindMaxSpeed = v;
+			else if (k == "easy")   Lockpicking::g_windowEasy   = v;
+			else if (k == "hard")   Lockpicking::g_windowHard   = v;
+			else if (k == "crosseasy") Lockpicking::g_crossEasy = v;
+			else if (k == "crosshard") Lockpicking::g_crossHard = v;
+			else if (k == "settle") Lockpicking::g_settleMs     = v;
+			else if (k == "wear")   Lockpicking::g_slipWear     = v;
+			else if (k == "trip")   Lockpicking::g_tripLift     = (std::min)((std::max)(v, 0.05f), 1.0f);
+			else if (k == "size")   LockpickView::g_size        = v;
+			else if (k == "auto")   Lockpicking::g_autoPlay     = static_cast<int>(v);
+			else { printLine(kColError, "unknown key '" + k + "'"); return; }
+		}
+		print("lockpick: pin " + std::to_string(Lockpicking::g_pixelsPerPin) +
+		      " px, loose " + std::to_string(Lockpicking::g_looseGain) +
+		      " lift/px, stiff " + std::to_string(Lockpicking::g_bindGain) +
+		      " lift/px, speed " + std::to_string(Lockpicking::g_bindMaxSpeed) +
+		      " lift/s, window easy " + std::to_string(Lockpicking::g_windowEasy) +
+		      " hard " + std::to_string(Lockpicking::g_windowHard) +
+		      ", cross easy " + std::to_string(Lockpicking::g_crossEasy) +
+		      " hard " + std::to_string(Lockpicking::g_crossHard) +
+		      " ms, settle " + std::to_string(Lockpicking::g_settleMs) +
+		      " ms, wear " + std::to_string(Lockpicking::g_slipWear) +
+		      " per slip, trip " + std::to_string(Lockpicking::g_tripLift) +
+		      ", size " + std::to_string(LockpickView::g_size) +
+		      ", auto " + std::to_string(Lockpicking::g_autoPlay));
+	});
+
+	// Logged as well as printed, so a -diagexec script can read the result.
+	registerCommand("lockpick_test", "simulate thousands of locks and report times and slips (needs no player)",
+		[this](const std::vector<std::string>&, const std::string&)
+	{
+		const std::string result = Lockpicking::selfTest();
+		print(result);
+		spdlog::info("lockpick_test:\n{}", result);
 	});
 
 	// The "is the falloff even running" switch. Prints, per shot, how much water
@@ -1421,6 +1536,65 @@ void GameConsole::registerBuiltins()
 		print("Given weapon " + std::to_string(slot) + ".");
 	});
 
+	// Logged as well as printed, so a -diagexec script can read the result.
+	registerCommand("item", "[list | give <id> [n] | drop <id> [n] | use <id>] the player's inventory; 'item' alone lists it",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* inventory = g_PlayerController ? g_PlayerController->inventoryController() : nullptr;
+		if (!inventory)
+		{
+			printLine(kColError, "no player inventory");
+			return;
+		}
+
+		auto report = [this](const std::string& line)
+		{
+			print(line);
+			spdlog::info("item: {}", line);
+		};
+
+		if (args.empty() || args[0] == "list")
+		{
+			std::string known;
+			for (auto& def : ItemDatabase::All())
+				known += (known.empty() ? "" : ", ") + def.id;
+
+			report("known: " + known);
+			for (auto& stack : inventory->inventory().stacks())
+				report("carrying " + stack.id + " x" + std::to_string(stack.count));
+			if (inventory->inventory().stacks().empty())
+				report("carrying nothing");
+			return;
+		}
+
+		if (args.size() < 2)
+		{
+			printLine(kColError, "usage: item [list | give <id> [n] | drop <id> [n] | use <id>]");
+			return;
+		}
+
+		const std::string& id    = args[1];
+		const int          count = args.size() >= 3 ? std::max(1, atoi(args[2].c_str())) : 1;
+
+		if (!ItemDatabase::Exists(id))
+		{
+			printLine(kColError, "no such item: " + id);
+			return;
+		}
+
+		bool ok = false;
+		if      (args[0] == "give") ok = inventory->giveItem(id, count);
+		else if (args[0] == "drop") ok = inventory->dropItem(id, count);
+		else if (args[0] == "use")  ok = inventory->useItem(id);
+		else
+		{
+			printLine(kColError, "item: unknown action '" + args[0] + "'");
+			return;
+		}
+
+		report(args[0] + " " + id + (ok ? " ok" : " refused") + ", now carrying " + std::to_string(inventory->itemCount(id)));
+	});
+
 	// --- Skills -------------------------------------------------------------
 	//
 	// skill_stats and skill_unlocks are the ACCEPTANCE TEST for this system, not
@@ -1676,7 +1850,7 @@ void GameConsole::registerBuiltins()
 		static const char* kNames[AMMO_COUNT] = {
 			"none", "light", "heavy", "magnum", "shell",
 			"match", "bolt", "grenade", "energy", "rocket",
-			"dynamite"
+			"dynamite", "arrow", "arrow_light", "arrow_tether", "arrow_blast"
 		};
 
 		if (args.empty())
@@ -2153,6 +2327,25 @@ void GameConsole::registerBuiltins()
 				irr::core::clamp((float)atof(args[0].c_str()), 0.0f, 64.0f);
 		print("r_parallax_steps = " + std::to_string(ShaderConstantSetCallBack::parallaxSteps));
 		print("Most height samples per pixel on parallax materials; head-on views use a quarter.");
+	});
+
+	registerCommand("r_baked_direction", "[0..1] how strongly normal maps respond to baked light",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ShaderConstantSetCallBack::bakedDirection =
+				irr::core::clamp((float)atof(args[0].c_str()), 0.0f, 1.0f);
+		print("r_baked_direction = " + std::to_string(ShaderConstantSetCallBack::bakedDirection));
+		print("0 = flat baked light with no highlights. Needs a bake made since directions were added.");
+	});
+
+	registerCommand("r_reflection_probes", "[0|1] baked local reflections",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			ShaderConstantSetCallBack::reflectionProbes = atoi(args[0].c_str()) != 0;
+		print(std::string("r_reflection_probes = ") + (ShaderConstantSetCallBack::reflectionProbes ? "1" : "0")
+			+ ", " + std::to_string(ReflectionProbes::get().count()) + " probe(s) loaded");
 	});
 
 	registerCommand("r_dumpshadowatlas", "read the shadow atlas back and report depth vs colour",
@@ -2986,7 +3179,7 @@ void GameConsole::registerBuiltins()
 		print(thumbnailCacheCommand(arg));
 	});
 
-	registerCommand("lm_bake", "[density] [cap] [blur] bake lightmaps; no args re-bakes at the map's own settings",
+	registerCommand("lm_bake", "[density] [cap] [blur] [rays] bake lightmaps; no args re-bakes at the map's own settings",
 		[this](const std::vector<std::string>& args, const std::string&)
 	{
 		// The editor toolbar's button is the other way in. This exists so a
@@ -3004,8 +3197,7 @@ void GameConsole::registerBuiltins()
 		// the bake that map was tuned for, not some global default.
 		const SceneDescriptor& sd = WorldManager::Get()->currentSceneDescriptor();
 
-		LightmapBaker::BakeSettings s;
-		s.shadowBias   = sd.lightmapShadowBias;
+		LightmapBaker::BakeSettings s = LightmapBaker::BakeSettings::fromScene(sd);
 		s.texelDensity = args.size() > 0 ? (float)atof(args[0].c_str()) : sd.lightmapDensity;
 		s.resolution   = args.size() > 1 ? (uint32_t)atoi(args[1].c_str()) : sd.lightmapResolution;
 		s.texelDensity = irr::core::clamp(s.texelDensity, 0.0f, 256.0f);
@@ -3015,10 +3207,14 @@ void GameConsole::registerBuiltins()
 		s.blurRadius   = args.size() > 2
 		               ? (uint32_t)irr::core::clamp(atoi(args[2].c_str()), 0, 8)
 		               : (s.texelDensity > 0.0f ? 1u : 4u);
+		// For one bake only, unlike density: a quick preview must not become
+		// the quality the map is stored with.
+		if (args.size() > 3)
+			s.indirectRays = (uint32_t)irr::core::clamp(atoi(args[3].c_str()), 0, 4096);
 
 		char line[192];
-		snprintf(line, sizeof(line), "lm_bake: density %.2f texels/m, res cap %u, blur %u%s",
-		         s.texelDensity, s.resolution, s.blurRadius,
+		snprintf(line, sizeof(line), "lm_bake: density %.2f texels/m, res cap %u, blur %u, %u rays%s",
+		         s.texelDensity, s.resolution, s.blurRadius, s.indirectRays,
 		         s.texelDensity <= 0.0f ? " (density 0 = legacy fill-the-atlas)" : "");
 		print(line);
 		spdlog::info("{}", line);

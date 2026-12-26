@@ -57,6 +57,7 @@ WEAPON_CATEGORY weaponCategory(PLAYER_WEAPON weapon)
 
 	// Bucket 7 — neither gun nor melee.
 	case WEAP_CROSSBOW:   return WEAPCAT_EXOTIC;
+	case WEAP_BOW:        return WEAPCAT_EXOTIC;
 	case WEAP_SKULLSTAFF: return WEAPCAT_EXOTIC;
 	case WEAP_GRAVITYGUN: return WEAPCAT_EXOTIC;
 	case WEAP_TOOLGUN:    return WEAPCAT_EXOTIC;
@@ -95,7 +96,8 @@ SKILL_TREE weaponSkillTree(PLAYER_WEAPON weapon)
 	// buys nothing: the belt and bloom, the scope and bolt, the spellbook.
 	case WEAP_LMG:        return STREE_LMG;
 	case WEAP_SNIPER:     return STREE_SNIPER;
-	case WEAP_CROSSBOW:   return STREE_CROSSBOW;
+	case WEAP_CROSSBOW:
+	case WEAP_BOW:        return STREE_CROSSBOW;
 	case WEAP_SKULLSTAFF: return STREE_STAFF;
 
 	case WEAP_HANDGUN:
@@ -130,6 +132,7 @@ const char* weaponDisplayName(PLAYER_WEAPON weapon)
 	case WEAP_SNIPER:     return "Sniper";
 	case WEAP_LAUNCHER:   return "Grenade Launcher";
 	case WEAP_CROSSBOW:   return "Crossbow";
+	case WEAP_BOW:        return "Bow";
 	case WEAP_SKULLSTAFF: return "Skull Staff";
 	case WEAP_GRAVITYGUN: return "Gravity Gun";
 	case WEAP_TOOLGUN:    return "Tool Gun";
@@ -160,6 +163,7 @@ const char* weaponIconPath(PLAYER_WEAPON weapon)
 	case WEAP_SNIPER:     return "content/texture/ui/weapon/sniper.png";
 	case WEAP_LAUNCHER:   return "content/texture/ui/weapon/grenadelauncher.png";
 	case WEAP_CROSSBOW:   return "content/texture/ui/weapon/crossbow.png";
+	case WEAP_BOW:        return "content/texture/ui/weapon/bow.png";
 	case WEAP_SKULLSTAFF: return "content/texture/ui/weapon/skullstaff.png";
 	case WEAP_GRAVITYGUN: return "content/texture/ui/weapon/gravity_gun.png";
 	case WEAP_TOOLGUN:    return "content/texture/ui/weapon/tool_gun.png";
@@ -189,6 +193,7 @@ AMMO_TYPE weaponAmmoType(PLAYER_WEAPON weapon)
 	case WEAP_SAWNOFFS:   return AMMO_SHELL;
 	case WEAP_SNIPER:     return AMMO_MATCH;
 	case WEAP_CROSSBOW:   return AMMO_BOLT;
+	case WEAP_BOW:        return AMMO_ARROW;
 	case WEAP_LAUNCHER:   return AMMO_GRENADE;
 
 	// Melee, the pitchfork, the staff and the gravity gun. The knife, the
@@ -224,6 +229,7 @@ int weaponPickupAmmo(PLAYER_WEAPON weapon)
 	case WEAP_SAWNOFFS:   return 12;
 	case WEAP_SNIPER:     return 10;
 	case WEAP_CROSSBOW:   return 8;
+	case WEAP_BOW:        return 12;
 	case WEAP_LAUNCHER:   return 6;
 	default:              return 0;
 	}
@@ -245,6 +251,10 @@ static int ammoReserveMaxBase(AMMO_TYPE type)
 	case AMMO_ENERGY:  return 200;
 	case AMMO_ROCKET:  return 20;
 	case AMMO_DYNAMITE: return 10;
+	case AMMO_ARROW:   return 40;
+	case AMMO_ARROW_LIGHT:  return 15;
+	case AMMO_ARROW_TETHER: return 15;
+	case AMMO_ARROW_BLAST:  return 10;
 
 	// Not a cap of zero — see reserveRemaining(), which reads AMMO_NONE as an
 	// inexhaustible pool. A weapon on this type never touches the reserve array.

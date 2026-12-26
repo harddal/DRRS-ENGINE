@@ -140,6 +140,24 @@ struct MeshComponent : anax::Component
     // Null until the entity has been baked.
     MeshLightmap* lightmap = nullptr;
 
+    // Opts a NON-static entity into lightmap baking. ET_STATIC entities are
+    // baked unconditionally and ignore this flag entirely; it exists for the
+    // entities that must stay ET_DYNAMIC because GameplaySystem::update()
+    // skips ET_STATIC outright (no interaction, damage, death, logic, marker
+    // or trigger-zone handling), yet never actually move — a bolted-down
+    // breakable crate, a switch housing, a sign panel.
+    //
+    // Baked light is frozen where the bake found it: if such an entity DOES
+    // move at runtime its baked shadows travel with it, which looks wrong but
+    // breaks nothing (the lightmap rides in UV2 on the node's own rebuilt mesh
+    // plus material slot 1). Skinned and rigid-animated meshes are rejected
+    // regardless, by LightmapBaker::meshIsAnimated().
+    //
+    // Paired with castShadows, it also makes the entity a bake OCCLUDER —
+    // without that a lightmapped door is lit on both faces and throws nothing
+    // onto the floor.
+    bool receivesLightmap = false;
+
     // Per-material shader params uploaded as MaterialTypeParams[0..7] on node creation.
     float materialTypeParams[8] = {};
 
@@ -178,6 +196,7 @@ struct MeshComponent : anax::Component
         try { archive(CEREAL_NVP(texEmission));  } catch (cereal::Exception&) {}
         try { archive(CEREAL_NVP(opacity));      } catch (cereal::Exception&) {}
         try { archive(CEREAL_NVP(bufferShaderOverrides)); } catch (cereal::Exception&) {}
+        try { archive(CEREAL_NVP(receivesLightmap)); } catch (cereal::Exception&) {}
 	}
 
 	MeshComponent() :

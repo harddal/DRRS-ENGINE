@@ -17,7 +17,7 @@ layout(std140) uniform PerFrame
     mat4  uInvView;       // main camera view inverse — world-pos reconstruction
     mat4  uShadowMat[4];  // lightProj*lightView per shadow atlas slot
     vec4  uShadowRect[4]; // xy = atlas offset, z = scale, w = 1 if slot active
-    vec4  uFogVolParams;  // x = active fog-volume count, y = feather distance
+    vec4  uFogVolParams;  // x = active fog-volume count, y = feather distance, z = 1 in the 3D skybox pass
     vec4  uFogVolMin[8];  // xyz = AABB min, w = density
     vec4  uFogVolMax[8];  // xyz = AABB max, w = start distance
     vec4  uFogVolColor[8];// rgb = color, w = reserved
@@ -86,8 +86,11 @@ vec3 applyLocalFog(vec3 color, vec3 viewPos)
         inLenSum += inLen;
     }
 
-    // Scene-default fog over the ray portion not covered by any volume.
-    float outDist = max((fragDist - inLenSum) - uFogStart, 0.0);
+    // Scene-default fog over the ray portion not covered by any volume. In the 3D
+    // skybox pass (uFogVolParams.z = 1) it covers the whole ray instead, volumes
+    // included: there a fog brush is haze ON TOP of the scene fog, not a room
+    // that replaces it, and it usually encloses the entire miniature.
+    float outDist = max(fragDist - inLenSum * (1.0 - uFogVolParams.z) - uFogStart, 0.0);
     float tauDef  = uFogDensity * outDist;
     tau    += tauDef;
     colNum += tauDef * uFogColor;
@@ -179,7 +182,16 @@ vec3 F_Schlick(float VdotH, vec3 F0)
 void main()
 {
     // Splat-blended albedo — original diffuse fades out as layers are painted
-    vec4  splat      = texture2D(tSplatMap, vLightmapUV);
+    // The splat map shares the lightmap's UVs. A bake with a direction part moves
+    // them into the top div/(div+1) of its texture (LightmapBaker::encode), so
+    // take that back out here.
+    vec2  splatUV    = vLightmapUV;
+    if (vLightmapUV.y > 1.5)
+    {
+        float div = exp2(floor(vLightmapUV.y) - 2.0);
+        splatUV.y = fract(vLightmapUV.y) * (div + 1.0) / div;
+    }
+    vec4  splat      = texture2D(tSplatMap, splatUV);
     float baseWeight = max(1.0 - (splat.r + splat.g + splat.b + splat.a), 0.0);
     vec4  texColor   = texture2D(tDiffuse,  vTexCoord)                       * baseWeight
                      + texture2D(tDetailA,  vTexCoord * uDetailTiling.x)     * splat.r
@@ -265,13 +277,20 @@ void main()
     // the same PNG as sRGB — the baker wrote linear, so terrain was the correct
     // one of the two. uploadLightmap now sRGB-encodes, so both decode the same
     // way. Maps baked before that change must be re-baked.
-    vec3 lightmapLight = vec3(0.0);
+    vec3  lightmapLight = vec3(0.0);
+    float bakedAO       = 1.0;
     if (uHasLightmap > 0.5)
     {
         vec4 lm = texture2D(tLightmap, vLightmapUV);
         lightmapLight = pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
+        if (vLightmapUV.y > 1.5)   // baked occlusion, see phong_perpixel's sampleLightmap()
+        {
+            float div = exp2(floor(vLightmapUV.y) - 2.0);
+            bakedAO = textureLod(tLightmap, vec2(vLightmapUV.x, div * div / (div + 1.0)
+                                 + fract(vLightmapUV.y)) / div, 0.0).a;
+        }
     }
-    vec3 ambientLight = uAmbientColor;
+    vec3 ambientLight = uAmbientColor * bakedAO;
     vec3 bakedDiffuse = lightmapLight;
 
     if (uHasEnvMap > 0.5 && uRoughness < 0.99)

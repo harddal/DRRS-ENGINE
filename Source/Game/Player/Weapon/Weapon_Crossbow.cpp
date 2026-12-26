@@ -3,11 +3,13 @@
 
 #include <cmath>
 
+#include "Engine/Brush/BrushManager.h"
 #include "Engine/Engine.h"
 #include "Engine/Renderer/DecalManager.h"
 #include "Utility/Utility.h"
 
 #include "../CameraFX.h"
+#include "Game/Player/HangingRope.h"
 
 #undef MB_RIGHT
 
@@ -27,6 +29,9 @@ void Weapon_Crossbow::precache()
 	// preloaded by Weapon_Shotgun::precache(), but loadOrGetSource() dedupes by
 	// path, so asking again costs nothing and keeps this weapon self-contained.
 	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/insert_shell_shotgun.wav", true);
+
+	// The click of switching between plain and rope bolts.
+	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/dryfire.wav", true);
 }
 
 void Weapon_Crossbow::init()
@@ -155,6 +160,7 @@ void Weapon_Crossbow::init()
 	m_mesh.node->setVisible(false);
 
 	m_crosshair = RenderManager::Get()->driver()->getTexture("content/texture/ui/crosshair/crosshair038.png");
+	m_ropeCrosshair = RenderManager::Get()->driver()->getTexture("content/texture/ui/crosshair/crosshair175.png");
 
 	// No muzzle flash and no brass: a crossbow has neither. The effects module is
 	// composed purely for its impact handling, so muzzleJointName is nulled (that
@@ -242,6 +248,7 @@ void Weapon_Crossbow::update()
 	const irr::f32 frame = m_mesh.node->getFrameNr();
 
 	updateBolt(frame);
+	updateRopeToggle();
 
 	switch (m_state)
 	{
@@ -251,7 +258,7 @@ void Weapon_Crossbow::update()
 	case State::Unequipping:
 		if (animEnded)
 			unequip();
-		RenderManager::Get()->renderImage2D(m_crosshair, _weapon_crosshair_center_position);
+		drawCrosshair();
 		return;
 
 	case State::Equipping:
@@ -262,7 +269,7 @@ void Weapon_Crossbow::update()
 		// tell. Going straight to the recock is the only honest option.
 		if (animEnded)
 			enterState(m_boltLoaded ? State::Idle : State::Reloading);
-		RenderManager::Get()->renderImage2D(m_crosshair, _weapon_crosshair_center_position);
+		drawCrosshair();
 		return;
 
 	// The shot always hands off to the recock. There is no uncocked idle pose in
@@ -271,7 +278,7 @@ void Weapon_Crossbow::update()
 	case State::Firing:
 		if (animEnded)
 			enterState(State::Reloading);
-		RenderManager::Get()->renderImage2D(m_crosshair, _weapon_crosshair_center_position);
+		drawCrosshair();
 		return;
 
 	// Deliberately not interruptible: one bolt is one shot, and drawing the
@@ -310,7 +317,7 @@ void Weapon_Crossbow::update()
 				"content/sound/weapon/insert_shell_shotgun", 0.06f, 1, -1.0f, "crossbow_insert");
 		}
 
-		RenderManager::Get()->renderImage2D(m_crosshair, _weapon_crosshair_center_position);
+		drawCrosshair();
 		return;
 
 	case State::Idle:
@@ -339,7 +346,29 @@ void Weapon_Crossbow::update()
 	// No manual reload: the crossbow recocks itself as part of every shot, so
 	// reload() has nothing to do from Idle.
 
-	RenderManager::Get()->renderImage2D(m_crosshair, _weapon_crosshair_center_position);
+	drawCrosshair();
+}
+
+void Weapon_Crossbow::drawCrosshair()
+{
+	RenderManager::Get()->renderImage2D(m_ropeMode && m_ropeCrosshair ? m_ropeCrosshair : m_crosshair,
+		_weapon_crosshair_center_position);
+}
+
+// Live in every state but the holster, so the next shot can be chosen during
+// the recock rather than after it.
+void Weapon_Crossbow::updateRopeToggle()
+{
+	const bool alt = InputManager::Get()->isMouseButtonPressed(MB_RIGHT);
+
+	if (alt && !m_altWasPressed && m_state != State::Unequipping)
+	{
+		m_ropeMode = !m_ropeMode;
+		SoundManager::Get()->sound()->playRandomized2D(
+			"content/sound/weapon/dryfire", 0.05f, 1, -1.0f, "crossbow_rope_mode");
+	}
+
+	m_altWasPressed = alt;
 }
 
 // The 'stick' mesh is the bolt, and it plays two parts in one take.
@@ -542,6 +571,7 @@ void Weapon_Crossbow::launchBolt()
 	proj.trailParticles   = nullptr;
 	proj.isBouncing       = false;
 	proj.maxLifetime      = 6000.0f;
+	proj.isRope           = m_ropeMode;
 
 	m_projectiles.emplace_back(proj);
 }
@@ -577,6 +607,15 @@ static E_MANAGED_MATERIAL surfaceMaterialAt(const RaycastResultData& hit)
 	E_MANAGED_MATERIAL material = MAT_INVALID;
 	RenderManager::Get()->getNodeTriangleMaterial(hit.node, hit.tri, material);
 	return material;
+}
+
+// Ropes hold in wooden world BRUSHES and nothing else. A level says where the
+// player can climb by where it puts wood, and a brush never moves or goes away
+// under the rope. Props and entities are ignored even when they look wooden.
+static bool surfaceHoldsRope(const RaycastResultData& hit)
+{
+	return BrushManager::Get() && BrushManager::Get()->getChunkFromNode(hit.node)
+		&& surfaceMaterialAt(hit) == MAT_WOOD;
 }
 
 // Swept-raycast flight, so a fast bolt cannot tunnel through thin geometry
@@ -622,7 +661,12 @@ void Weapon_Crossbow::updateProjectiles(float dt)
 		// clock down and clean up. This is what keeps a two-minute lifetime cheap.
 		if (it->isStuck)
 		{
-			it->lifetime += dt;
+			// One holding up a rope stays until the rope is taken down, and goes
+			// with it: the player has it back in the quiver.
+			if (it->ropeId == 0)
+				it->lifetime += dt;
+			else if (!HangingRopes::exists(it->ropeId))
+				it->lifetime = it->maxLifetime;
 
 			if (it->lifetime >= it->maxLifetime)
 			{
@@ -726,6 +770,18 @@ void Weapon_Crossbow::updateProjectiles(float dt)
 				it->previousPosition = restPos;
 				it->isStuck          = true;
 				it->maxLifetime      = m_stuckLifetime;
+
+				if (it->isRope && surfaceHoldsRope(hit))
+				{
+					// From the shaft's tail rather than the wall, so a rope let down
+					// the side of a beam hangs clear of it. A bolt with no room under
+					// it, on top of a beam say, is left an ordinary stuck bolt.
+					it->ropeId = HangingRopes::hang(restPos - flightDir * 0.16f);
+
+					if (it->ropeId != 0)
+						SoundManager::Get()->sound()->playRandomized2D(
+							"content/sound/weapon/crossbow_stretch", 0.03f, 1, -1.0f, "crossbow_rope");
+				}
 
 				// No spark and no bullet hole: the bolt standing in the surface is
 				// the impact feedback. Sparking off carpet would read as wrong, and

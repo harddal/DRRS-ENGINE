@@ -9,6 +9,7 @@
 
 #include <IMGUI/imgui.h>
 #include "InventoryController.h"
+#include "Game/IPlayerController.h"
 
 #include <algorithm>
 
@@ -80,9 +81,10 @@ void WeaponController::init()
 	m_player_weapon.emplace_back(std::make_unique<Weapon_GravityGun>(m_weapon_gravitygun));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_ToolGun>(m_weapon_toolgun));
 	// Registration order must follow the enum: giveWeapon()/switchWeapon() index
-	// this list by PLAYER_WEAPON. WEAP_HANDGUN is 17 and WEAP_MADSEN 18, so they go last.
+	// this list by PLAYER_WEAPON. WEAP_HANDGUN is 17, WEAP_MADSEN 18, WEAP_BOW 19, so they go last.
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Handgun>(m_weapon_handgun));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Madsen>(m_weapon_madsen));
+	m_player_weapon.emplace_back(std::make_unique<Weapon_Bow>(m_weapon_bow));
 
 	// The player starts with nothing but empty hands. Every weapon above is still
 	// constructed and init()ed — they need their scene nodes and effect pools —
@@ -204,7 +206,18 @@ void WeaponController::update()
 	// Holster lock (a mounted gun has the player's hands): no switching, no
 	// selection bar, no reload. Everything below that is not input still runs —
 	// the holster animation has to finish, and effects already in flight with it.
-	const bool acceptInput = !m_holstered;
+	//
+	// The same goes for an open inventory or skill panel. The getKeyPressOnce()
+	// reads below were meant to go quiet through canProcessInput(), but
+	// InputManager::update() re-arms that flag at the top of every tick and this
+	// runs before InventoryController::update() clears it again.
+	const auto* inventory  = g_PlayerController ? g_PlayerController->inventoryController() : nullptr;
+	const bool  panelOpen  = inventory && inventory->isInventoryDisplaying();
+	const bool  acceptInput = !m_holstered && !panelOpen;
+
+	// The bar is confirmed by a click, and clicks now belong to the panel.
+	if (panelOpen && isSelectionOpen())
+		cancelSelection();
 
 	// Mouse wheel opens the selection bar and moves through it, rather than
 	// switching outright — the HL2 behaviour, and the reason the bar exists: you
@@ -453,6 +466,10 @@ int WeaponController::currentReserveAmmo() const
 	// from a pool. Reported as -1 rather than 0 so the HUD shows no reserve at
 	// all instead of an alarming zero next to a knife.
 	if (type == AMMO_NONE)
+		return -1;
+
+	// Already the whole of the main readout.
+	if (m_player_weapon.at(m_current_weapon)->ammoIsLoose())
 		return -1;
 
 	return static_cast<int>(reserveAmmo(type));

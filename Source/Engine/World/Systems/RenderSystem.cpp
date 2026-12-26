@@ -4,6 +4,7 @@
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Resource/FilePaths.h"
+#include "Game/Components/ItemComponent.h"
 #include "Game/Components/WaterComponent.h"
 #include "Game/Components/TriggerZoneComponent.h"
 
@@ -593,7 +594,10 @@ void RenderSystem::setMeshComponentData(Entity& entity)
     //        meshComponent.node);
     //}
     //else 
-	if (meshComponent.isAnimated)
+	// Items are aimed at by their bounding box: the use key and the aim prompt
+	// both ray-test this selector, and against the real triangles a key's 6 mm
+	// shaft or the hole in its bow is a miss.
+	if (meshComponent.isAnimated || entity.hasComponent<ItemComponent>())
     {
         meshComponent.selector = RenderManager::Get()->sceneManager()->createTriangleSelectorFromBoundingBox(meshComponent.node);
     }

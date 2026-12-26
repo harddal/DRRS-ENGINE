@@ -181,6 +181,24 @@ struct ExposedScriptData
     }
 };
 
+// What the tags next to [export] say about a global. Editor-only presentation,
+// rebuilt from the script on every compile and never serialized:
+//
+//     [export]
+//     [tooltip "Pins in the lock, 2 to 5."]
+//     int g_lockPins = 0;
+//
+//     [export] [hidden]          saved with the level, not shown in the panel
+//     int g_lockSeed = 0;
+//
+// The tooltip text must be quoted. \n breaks a line, and strings written one
+// after another are joined, so a long tooltip can span several source lines.
+struct ExportInfo
+{
+    std::string tooltip;
+    bool        hidden = false;
+};
+
 // One attached .asc. Each instance owns its own AngelScript module, so two scripts on
 // one entity can both define update(int) or the same global name without clashing.
 //
@@ -201,6 +219,7 @@ struct ScriptInstance
     std::vector<std::pair<int, std::string>>    globals;          // (index, declaration)
     std::vector<std::pair<AS_DATA_TYPE, void*>> global_values;    // addresses inside the module
     std::vector<int>                            exposed_global_indexes;
+    std::vector<ExportInfo>                     exposed_info;     // parallel to exposed_global_indexes
 
     // Values read from file (or captured before a reload) waiting to be applied by
     // compile(). Consumed by a successful compile; kept if the compile fails so the

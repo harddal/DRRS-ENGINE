@@ -76,6 +76,7 @@ namespace
             // the body goes now rather than with the node.
             if (pose.p.y < -1000.0f)
             {
+                spdlog::warn("HeldProp: a dropped prop fell out of the world");
                 node->setVisible(false);
                 release();
                 return;
@@ -439,6 +440,11 @@ namespace HeldProp
         // on this same frame), and PhysX's default depenetration would fire it
         // across the room. Ease it out instead.
         actor->setMaxDepenetrationVelocity(1.0f);
+
+        // A rifle or a stick is thinner than one step's fall, and a brush floor
+        // has no thickness, so without this it drops straight through. The same
+        // flag PhysicsSystem gives small entity bodies.
+        actor->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD, true);
 
         actor->setLinearVelocity(PxVec3(p.velocity.X, p.velocity.Y, p.velocity.Z));
         actor->setAngularVelocity(PxVec3(p.angularVelocity.X, p.angularVelocity.Y, p.angularVelocity.Z));

@@ -299,6 +299,69 @@ static AS_DATA_TYPE dataTypeFromDecl(const std::string& decl)
     return AS_DATA_TYPE::NO_TYPE;
 }
 
+// Text of the quoted string(s) in a tag's argument, adjacent strings joined.
+// False if there is no string in it at all.
+static bool quotedText(const std::string& arg, std::string& out)
+{
+    bool found  = false;
+    bool inside = false;
+
+    for (size_t i = 0; i < arg.size(); ++i)
+    {
+        const char c = arg[i];
+
+        if (c == '"')
+        {
+            inside = !inside;
+            found  = true;
+        }
+        else if (inside && c == '\\' && i + 1 < arg.size())
+        {
+            const char e = arg[++i];
+            if (e == 'n')      out += '\n';
+            else if (e == 't') out += '\t';
+            else               out += e;      // an escaped quote or backslash
+        }
+        else if (inside)
+        {
+            out += c;
+        }
+    }
+
+    return found;
+}
+
+// Reads the [..] tags in front of one global. Returns whether it is [export]ed;
+// tags this does not know are ignored, as they always were.
+static bool parseExportTags(const std::vector<std::string>& tags, const std::string& file,
+    const std::string& decl, ExportInfo& info)
+{
+    static const char* const space = " \t\r\n";
+    bool exported = false;
+
+    for (const auto& tag : tags)
+    {
+        const size_t begin = tag.find_first_not_of(space);
+        if (begin == std::string::npos) continue;
+
+        const size_t      end  = tag.find_first_of(" \t\r\n\"", begin);
+        const std::string name = tag.substr(begin, end == std::string::npos ? end : end - begin);
+
+        if (name == "export")
+            exported = true;
+        else if (name == "hidden")
+            info.hidden = true;
+        else if (name == "tooltip")
+        {
+            info.tooltip.clear();
+            if (end == std::string::npos || !quotedText(tag.substr(end), info.tooltip))
+                spdlog::warn("{}: [tooltip] on '{}' needs its text in quotes", file, ScriptInstance::declName(decl));
+        }
+    }
+
+    return exported;
+}
+
 int ScriptManager::compile(ScriptInstance& s)
 {
     if (s.module.empty())
@@ -310,6 +373,7 @@ int ScriptManager::compile(ScriptInstance& s)
     s.globals.clear();
     s.global_values.clear();
     s.exposed_global_indexes.clear();
+    s.exposed_info.clear();
 
     int r;
 
@@ -345,9 +409,12 @@ int ScriptManager::compile(ScriptInstance& s)
         auto decl = string(mod->GetGlobalVarDeclaration(n));
         s.globals.emplace_back(n, decl);
 
-        auto meta = builder.GetMetadataForVar(n);
-        for (const auto& m : meta)
-            if (m == "export") { s.exposed_global_indexes.emplace_back(n); break; }
+        ExportInfo info;
+        if (parseExportTags(builder.GetMetadataForVar(n), s.file, decl, info))
+        {
+            s.exposed_global_indexes.emplace_back(n);
+            s.exposed_info.emplace_back(std::move(info));
+        }
 
         s.global_values.emplace_back(dataTypeFromDecl(decl), mod->GetAddressOfGlobalVar(n));
     }
@@ -411,6 +478,7 @@ void ScriptManager::discard(ScriptInstance& s)
     s.globals.clear();
     s.global_values.clear();
     s.exposed_global_indexes.clear();
+    s.exposed_info.clear();
     s.built = false;
 
     if (!s.module.empty())

@@ -17,6 +17,7 @@
 #include "Engine/Script/ScriptManager.h"
 #include "Engine/Renderer/IrrAssimp/IrrAssimpImport.h"
 #include "Game/LogicLinks.h"
+#include "Game/Item/ItemDatabase.h"
 #include "Game/Gore/FractureManager.h"
 #include "Engine/World/Systems/RenderSystem.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
@@ -98,12 +99,35 @@ static ScriptPathHint scriptPathHintFor(const std::string& name, const std::stri
 	return {};
 }
 
+// Tooltip for the item just drawn: the script's own [tooltip "..."] first, then
+// whatever the panel has to say about that kind of field. Nothing if both are empty.
+static void scriptGlobalTooltip(const std::string& authored, const std::string& builtin = std::string())
+{
+	if (authored.empty() && builtin.empty()) return;
+	if (!ImGui::BeginItemTooltip()) return;
+
+	ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+	if (!authored.empty()) ImGui::TextUnformatted(authored.c_str());
+	if (!authored.empty() && !builtin.empty()) ImGui::Separator();
+	if (!builtin.empty()) ImGui::TextUnformatted(builtin.c_str());
+	ImGui::PopTextWrapPos();
+
+	ImGui::EndTooltip();
+}
+
 // The [export] globals of one script instance, edited in place. Writes go straight
-// into the module's globals; save() reads them back by name.
+// into the module's globals; save() reads them back by name. A [hidden] one is
+// skipped here and only here: it is still saved and restored like the rest.
 static void drawExposedGlobals(ScriptInstance& script)
 {
-	for (int i : script.exposed_global_indexes)
+	for (size_t slot = 0; slot < script.exposed_global_indexes.size(); ++slot)
 	{
+		const int        i    = script.exposed_global_indexes[slot];
+		const ExportInfo info = slot < script.exposed_info.size() ? script.exposed_info[slot] : ExportInfo();
+
+		if (info.hidden)
+			continue;
+
 		if (i < 0 || size_t(i) >= script.global_values.size() || size_t(i) >= script.globals.size())
 			continue;
 
@@ -137,7 +161,7 @@ static void drawExposedGlobals(ScriptInstance& script)
 				{
 					if (*value < 0 || *value > 3) *value = 1;
 					ImGui::Combo(var_name.c_str(), value, "None\0Inverse\0Linear\0Exponential\0");
-					ImGui::SetItemTooltip(
+					scriptGlobalTooltip(info.tooltip,
 						"How the volume falls off with distance.\n\n"
 						"None         no attenuation; direction still pans.\n"
 						"Inverse      natural, 1/distance. The engine default.\n"
@@ -147,6 +171,7 @@ static void drawExposedGlobals(ScriptInstance& script)
 				else
 				{
 					ImGui::InputInt(var_name.c_str(), value, 1, 10);
+					scriptGlobalTooltip(info.tooltip);
 				}
 				break;
 			}
@@ -154,12 +179,14 @@ static void drawExposedGlobals(ScriptInstance& script)
 			{
 				auto* value = reinterpret_cast<bool*>(script.global_values.at(i).second);
 				ImGui::Checkbox(var_name.c_str(), value);
+				scriptGlobalTooltip(info.tooltip);
 				break;
 			}
 		case AS_DATA_TYPE::FLOAT:
 			{
 				auto* value = reinterpret_cast<float*>(script.global_values.at(i).second);
 				ImGui::InputFloat(var_name.c_str(), value, 0, 0, "%.2f");
+				scriptGlobalTooltip(info.tooltip);
 				break;
 			}
 		case AS_DATA_TYPE::STRING:
@@ -185,8 +212,9 @@ static void drawExposedGlobals(ScriptInstance& script)
 					value->assign(strbuf);
 
 				// The field itself only commits on Enter, which is easy to miss.
-				if (hint.isPath)
-					ImGui::SetItemTooltip("%s\n\nPress Enter to apply a typed path, or pick one with the button.", value->c_str());
+				scriptGlobalTooltip(info.tooltip, hint.isPath
+					? *value + "\n\nPress Enter to apply a typed path, or pick one with the button."
+					: std::string());
 
 				if (hint.isPath)
 				{
@@ -199,6 +227,7 @@ static void drawExposedGlobals(ScriptInstance& script)
 					}
 					ImGui::SameLine();
 					ImGui::TextUnformatted(var_name.c_str());
+					scriptGlobalTooltip(info.tooltip);
 				}
 				break;
 			}
@@ -211,6 +240,7 @@ static void drawExposedGlobals(ScriptInstance& script)
 					value->X = f2v[0];
 					value->Y = f2v[1];
 				}
+				scriptGlobalTooltip(info.tooltip);
 				break;
 			}
 		case AS_DATA_TYPE::VECTOR3:
@@ -224,6 +254,7 @@ static void drawExposedGlobals(ScriptInstance& script)
 					value->Y = f3v[1];
 					value->Z = f3v[2];
 				}
+				scriptGlobalTooltip(info.tooltip);
 				break;
 			}
 		default:
@@ -1823,6 +1854,8 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 			case ET_STATIC:  str_type = "STATIC";  break;
 			case ET_DYNAMIC: str_type = "DYNAMIC"; break;
 			case ET_PLAYER:  str_type = "PLAYER";  break;
+			case ET_MARKER:  str_type = "MARKER";  break;
+			case ET_DEBUG:   str_type = "DEBUG";   break;
 			default:         str_type = "NULL";    break;
 			}
 
@@ -1852,18 +1885,41 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				ImGui::TableNextRow();
 				ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Type");
 				ImGui::TableSetColumnIndex(1);
-				ImGui::TextDisabled("%s", str_type.c_str());
-				ImGui::SameLine();
-				int ect = static_cast<unsigned int>(descriptor.type);
+				// PLAYER, MARKER and DEBUG are assigned by the systems that own
+				// them, and the combo cannot represent them. Show the real value
+				// and lock the control rather than let a stray click demote a
+				// player start or a marker to NULL.
+				const bool typeLocked = (descriptor.type > ET_DYNAMIC);
+				int ect = typeLocked ? 0 : static_cast<int>(descriptor.type);
 				ImGui::PushID("DescriptorType");
-				ImGui::SetNextItemWidth(60.0f);
-				if (ImGui::InputInt("##desc_type", &ect, 1, 1))
+				ImGui::SetNextItemWidth(-1);
+				ImGui::BeginDisabled(typeLocked);
+				if (ImGui::Combo("##desc_type", &ect, "NULL\0STATIC\0DYNAMIC\0") && !typeLocked)
 				{
 					ect = ect < 0 ? 0 : (ect > 2 ? 2 : ect);
 					descriptor.type = static_cast<ENTITY_TYPE>(ect);
 				}
-				ImGui::SetItemTooltip("0 = NULL, 1 = STATIC, 2 = DYNAMIC.\nSTATIC marks immovable scenery - only static entities are included in lightmap baking.\nDYNAMIC entities can move at runtime.");
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip(
+					"STATIC marks immovable scenery. Static entities are baked into the\n"
+					"lightmap, act as bake occluders, and carry decals as part of the\n"
+					"static world (a blood pool wraps across them and the brush chunks\n"
+					"beside them instead of being cut off at the seam).\n\n"
+					"WARNING: GameplaySystem skips STATIC entities entirely. Interaction,\n"
+					"item pickup, dialog, damage, death actions, AutoKill, Logic, Marker\n"
+					"and TriggerZone all stop working - silently, with no error. Scripts,\n"
+					"tweens, physics, animation and weapon hit detection are unaffected.\n"
+					"If the entity needs any of those, leave it DYNAMIC and tick\n"
+					"\"Receives Lightmap\" on its Mesh component instead.\n\n"
+					"DYNAMIC can move at runtime and runs the full gameplay loop.");
 				ImGui::PopID();
+
+				if (typeLocked)
+				{
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(1);
+					ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "actually %s", str_type.c_str());
+				}
 
 				ImGui::EndTable();
 			}
@@ -1976,6 +2032,21 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 					ImGui::SetItemTooltip("Falloff exponent between the inner and outer cone - higher values give a sharper edge.");
 				}
 
+				if (light.mode == LM_STATIC)
+				{
+					const bool sun = light.type == LT_AREA;
+					ImGui::TableNextRow();
+					ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(sun ? "Disc Angle" : "Lamp Size");
+					ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
+					if (sun)
+						ImGui::DragFloat("##light_source", &light.sourceAngle, 0.05f, 0.0f, 45.0f, "%.2f deg");
+					else
+						ImGui::DragFloat("##light_source", &light.sourceRadius, 0.01f, 0.0f, 5.0f, "%.2f m");
+					ImGui::SetItemTooltip("Softness of this light's baked shadows. A bigger lamp gives\n"
+					                      "shadows that start sharp at the object and blur with distance.\n"
+					                      "0 = perfectly sharp everywhere. Takes effect on the next bake.");
+				}
+
 				ImGui::EndTable();
 			}
 
@@ -2078,11 +2149,139 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				"MT_PLAYER_START\0"
 				"MT_FREECAMERA\0"
 				"MT_WAYPOINT\0"
-				"MT_SKY_CAMERA\0\0";
+				"MT_SKY_CAMERA\0"
+				"MT_REFLECTION_PROBE\0\0";
 			int type_idx = static_cast<int>(marker.type);
-			if (ImGui::Combo("Type", &type_idx, marker_types, 5))
+			if (ImGui::Combo("Type", &type_idx, marker_types, 6))
 				marker.type = static_cast<MARKER_TYPE>(type_idx);
-			ImGui::SetItemTooltip("PLAYER_START - where the player spawns\nFREECAMERA - free-fly camera start point\nWAYPOINT - NPC patrol route node (link waypoints by name)\nSKY_CAMERA - anchor of the 3D skybox miniature");
+			ImGui::SetItemTooltip("PLAYER_START - where the player spawns\nFREECAMERA - free-fly camera start point\nWAYPOINT - NPC patrol route node (link waypoints by name)\nSKY_CAMERA - anchor of the 3D skybox miniature\nREFLECTION_PROBE - captures the room's reflections when lightmaps are baked");
+
+			if (marker.type == MARKER_TYPE::MT_PLAYER_START)
+			{
+				// Normally loaded when play starts; needed here to name the items.
+				// Returns immediately once loaded.
+				ItemDatabase::Load();
+
+				ImGui::SeparatorText("Starting Items");
+
+				if (!marker.startItems.empty()
+					&& ImGui::BeginTable("##start_items", 3, ImGuiTableFlags_SizingFixedFit))
+				{
+					ImGui::TableSetupColumn("##item",   ImGuiTableColumnFlags_WidthStretch);
+					ImGui::TableSetupColumn("##count",  ImGuiTableColumnFlags_WidthFixed, 90.0f);
+					ImGui::TableSetupColumn("##remove", ImGuiTableColumnFlags_WidthFixed);
+
+					int removeIndex = -1;
+
+					for (int i = 0; i < static_cast<int>(marker.startItems.size()); ++i)
+					{
+						auto&          item = marker.startItems[i];
+						const ItemDef& def  = ItemDatabase::Get(item.id);
+
+						ImGui::PushID(i);
+						ImGui::TableNextRow();
+
+						ImGui::TableSetColumnIndex(0);
+						ImGui::AlignTextToFramePadding();
+						if (def.valid())
+						{
+							ImGui::TextUnformatted(def.name.c_str());
+							ImGui::SetItemTooltip("%s (%s)", item.id.c_str(), def.category.c_str());
+						}
+						else
+						{
+							ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s (missing)", item.id.c_str());
+							ImGui::SetItemTooltip("There is no content/item/%s.item, so the player will not get this.", item.id.c_str());
+						}
+
+						ImGui::TableSetColumnIndex(1);
+						ImGui::SetNextItemWidth(-1);
+						if (ImGui::InputInt("##count", &item.count))
+						{
+							if (item.count < 1)   item.count = 1;
+							if (item.count > 999) item.count = 999;
+						}
+
+						ImGui::TableSetColumnIndex(2);
+						if (ImGui::Button("X"))
+							removeIndex = i;
+						ImGui::SetItemTooltip("Remove");
+
+						ImGui::PopID();
+					}
+
+					ImGui::EndTable();
+
+					if (removeIndex >= 0)
+						marker.startItems.erase(marker.startItems.begin() + removeIndex);
+				}
+
+				ImGui::SetNextItemWidth(-1);
+				if (ImGui::BeginCombo("##add_start_item", "Add item..."))
+				{
+					for (auto& category : ItemDatabase::Categories())
+					{
+						bool headerDrawn = false;
+
+						for (auto& def : ItemDatabase::All())
+						{
+							if (def.category != category)
+								continue;
+
+							if (!headerDrawn)
+							{
+								ImGui::SeparatorText(category.c_str());
+								headerDrawn = true;
+							}
+
+							ImGui::PushID(def.id.c_str());
+							if (ImGui::Selectable(def.name.c_str()))
+							{
+								// Picking one already listed adds another of it.
+								bool listed = false;
+								for (auto& item : marker.startItems)
+								{
+									if (item.id != def.id)
+										continue;
+
+									if (item.count < 999)
+										++item.count;
+									listed = true;
+									break;
+								}
+
+								if (!listed)
+								{
+									MarkerStartItem item;
+									item.id = def.id;
+									marker.startItems.emplace_back(item);
+								}
+							}
+							ImGui::SetItemTooltip("%s", def.id.c_str());
+							ImGui::PopID();
+						}
+					}
+
+					ImGui::EndCombo();
+				}
+				ImGui::SetItemTooltip("Items the player already has in the inventory when starting at this marker.");
+
+				ImGui::Checkbox("Also give on level transition", &marker.startItemsOnTransition);
+				ImGui::SetItemTooltip(
+					"Off: only a player starting fresh here gets the items.\n"
+					"On: a player arriving here from another level gets them too,\n"
+					"every time they arrive, on top of what they carry.\n\n"
+					"Loading a saved game never gives them again.");
+			}
+
+			if (marker.type == MARKER_TYPE::MT_REFLECTION_PROBE)
+			{
+				ImGui::TextWrapped(
+					"Place one near the middle of each room, at about head height and "
+					"clear of walls and props, then bake. The bake pictures the room "
+					"and measures its size; glossy and metal surfaces inside reflect it. "
+					"Up to 16 per map.");
+			}
 
 			if (marker.type == MARKER_TYPE::MT_SKY_CAMERA)
 			{
@@ -2146,6 +2345,43 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 			ImGui::SetItemTooltip("Load the mesh as an animated model and read its clips\nfrom the matching .anim file next to the mesh.");
 			ImGui::Checkbox("Cast Shadows   ", &mesh.castShadows);
 			ImGui::Checkbox("Receive Shadows", &mesh.receiveShadows);
+
+			// Lightmap opt-in. ET_STATIC is baked unconditionally and ignores the
+			// flag, so the box is shown ticked and disabled there rather than
+			// offering a control that does nothing.
+			{
+				const bool isStatic = entity.hasComponent<DescriptorComponent>()
+					&& entity.getComponent<DescriptorComponent>().type == ET_STATIC;
+
+				bool rlm = isStatic ? true : mesh.receivesLightmap;
+				ImGui::BeginDisabled(isStatic);
+				if (ImGui::Checkbox("Receives Lightmap", &rlm) && !isStatic)
+					mesh.receivesLightmap = rlm;
+				ImGui::EndDisabled();
+				ImGui::SetItemTooltip(isStatic
+					? "Always on for STATIC entities - they are baked unconditionally."
+					: "Include this DYNAMIC entity in the lightmap bake.\n"
+					  "Tick Cast Shadows too, or it receives light on every face\n"
+					  "and throws no shadow of its own.\n"
+					  "Takes effect on the next bake.");
+
+				if (!isStatic && mesh.receivesLightmap)
+				{
+					ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f),
+						"Baked light is frozen in place");
+					ImGui::SetItemTooltip(
+						"The bake assumes this entity never moves. Its UV2 and lightmap\n"
+						"travel with the node, so if it DOES move at runtime the baked\n"
+						"shadows move with it - wrong-looking, but harmless: nothing\n"
+						"crashes and dynamic lighting still works.\n\n"
+						"Skinned and rigid-animated meshes are skipped by the baker\n"
+						"regardless, so this flag does nothing on a character or on an\n"
+						"animated glTF - no lightmap appears and the skeleton is safe.\n\n"
+						"Each baked entity also gets its own rebuilt copy of the mesh\n"
+						"plus its own atlas, so N copies of one model cost N times the\n"
+						"vertices instead of sharing the cached mesh.");
+				}
+			}
 			ImGui::Checkbox("Use Point Filtering", &mesh.texturePointFilter);
 			ImGui::SetItemTooltip("Nearest-neighbour texture sampling - crisp pixelated texels\ninstead of smooth blurring. Good for low-res/retro textures.");
 			if (ImGui::Checkbox("Recalculate Normals", &mesh.recalculateNormals))

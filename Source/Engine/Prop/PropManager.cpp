@@ -851,32 +851,8 @@ std::vector<PropManager::PropLightmapFiles> PropManager::collectPropLightmapFile
         PropLightmapFiles plf;
         plf.propId = prop.id;
 
-        // --- PNG: write to temp file, read back ---
-        {
-            ITexture* tex = prop.lightmap->texture;
-            IImage* img = driver->createImage(
-                tex,
-                core::position2di(0, 0),
-                tex->getSize());
-
-            if (img)
-            {
-                const std::string tmpPath =
-                    tempDir + "/prop_lightmap_" + std::to_string(prop.id) + "_tmp.png";
-
-                driver->writeImageToFile(img, tmpPath.c_str());
-                img->drop();
-
-                std::ifstream ifs(tmpPath, std::ios::binary);
-                if (ifs)
-                {
-                    plf.pngBytes.assign(
-                        std::istreambuf_iterator<char>(ifs),
-                        std::istreambuf_iterator<char>());
-                }
-                std::remove(tmpPath.c_str());
-            }
-        }
+        plf.pngBytes = LightmapBaker::getLightmapPng(
+            driver, *prop.lightmap, tempDir + "/prop_lightmap_" + std::to_string(prop.id) + "_tmp.png");
 
         // --- UVMesh: extract from EVT_2TCOORDS mesh (LMSV binary format) ---
         {
@@ -1024,6 +1000,7 @@ void PropManager::loadPropLightmaps(irr::io::IFileSystem* fs, irr::video::IVideo
         }
         lm->width  = lm->texture->getSize().Width;
         lm->height = lm->texture->getSize().Height;
+        LightmapBaker::cacheLightmapPng(fs, *lm, pngName);
 
         // Remove old lightmap if any
         if (prop.lightmap)

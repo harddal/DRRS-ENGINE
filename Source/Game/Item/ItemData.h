@@ -47,11 +47,15 @@ struct ItemDef
 	std::string script;       // AngelScript module providing onUse
 	std::string pickupSound;
 
-	// There is deliberately no 'entity' field. The old one named the .ent to
-	// spawn when the item was dropped, and dropping is gone. The link runs the
-	// other way now: an item entity in the world names its item id through
-	// ItemComponent, so a key pointing back at an entity would be a second,
-	// unread copy of that relationship.
+	// The .ent spawned when the item is dropped, relative to the entity root.
+	// Defaults to item/<id>, which is what every stock item uses, so the 'entity'
+	// key is only for an item whose world entity is named differently.
+	//
+	// 'droppable' is resolved at load: false when that .ent does not exist, so an
+	// item with nothing to become in the world cannot be dropped into nowhere.
+	// 'droppable=false' in the .item forces it, for a key that must not be lost.
+	std::string entity;
+	bool        droppable = true;
 
 	// Consumed the moment it is picked up rather than stored — a medkit is used,
 	// a potion is kept. A property of the ITEM, not of the particular one lying

@@ -331,7 +331,9 @@ void MountedGunBehavior::update(anax::Entity& entity, float dt)
     // --- Let go -------------------------------------------------------------
     if (m_mounted)
     {
-        const bool usePressed = InputManager::Get()->isActionPressed("use");
+        // Not while the inventory is open, where USE uses the selected item.
+        const bool usePressed = InputManager::Get()->isActionPressed("use")
+            && !g_PlayerInventoryIsDisplaying;
 
         if (!usePressed)
             m_useLatched = false;

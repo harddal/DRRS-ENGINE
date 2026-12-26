@@ -180,6 +180,7 @@ struct SceneDescriptor
 	float fogDensity  = 0.0f;
 	float fogStart    = 5.0f;
 	irr::video::SColorf fogColor = irr::video::SColorf(0.0f, 0.3f, 0.6f, 1.0f);
+	int   fogTarget   = 0;   // FOG_TARGET: map and 3D skybox / map only / skybox only
 
 	// Color grade
 	bool  useColorGrade  = false;
@@ -212,6 +213,14 @@ struct SceneDescriptor
 	float    lightmapDensity    = 8.0f;
 	uint32_t lightmapResolution = 1024;
 	float    lightmapShadowBias = 0.05f;
+	// Indirect light: rays per sample (0 = direct light only, as before it
+	// existed), bounces, how far geometry darkens the ambient light in metres,
+	// and artistic multipliers on bounced light and on the skydome's light.
+	uint32_t lightmapRays            = 64;
+	uint32_t lightmapBounces         = 2;
+	float    lightmapAORadius        = 2.5f;
+	float    lightmapBounceIntensity = 1.0f;
+	float    lightmapSkyIntensity    = 1.0f;
 
 	template <class Archive>
 	void serialize(Archive& archive)
@@ -252,6 +261,13 @@ struct SceneDescriptor
 		try { archive(CEREAL_NVP(lightmapDensity)); } catch (...) {}
 		try { archive(CEREAL_NVP(lightmapResolution)); } catch (...) {}
 		try { archive(CEREAL_NVP(lightmapShadowBias)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapRays)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapBounces)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapAORadius)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapBounceIntensity)); } catch (...) {}
+		try { archive(CEREAL_NVP(lightmapSkyIntensity)); } catch (...) {}
+		// Older scenes omit this and fog both the map and the 3D skybox.
+		try { archive(CEREAL_NVP(fogTarget)); } catch (...) {}
 	}
 	
     SceneDescriptor& operator=(SceneDescriptor desc)
@@ -281,6 +297,7 @@ struct SceneDescriptor
 		std::swap(fogDensity, desc.fogDensity);
 		std::swap(fogStart,   desc.fogStart);
 		std::swap(fogColor,   desc.fogColor);
+		std::swap(fogTarget,  desc.fogTarget);
 
 		std::swap(useColorGrade,  desc.useColorGrade);
 		std::swap(cgSaturation,   desc.cgSaturation);
@@ -303,6 +320,11 @@ struct SceneDescriptor
 		std::swap(lightmapDensity,    desc.lightmapDensity);
 		std::swap(lightmapResolution, desc.lightmapResolution);
 		std::swap(lightmapShadowBias, desc.lightmapShadowBias);
+		std::swap(lightmapRays,            desc.lightmapRays);
+		std::swap(lightmapBounces,         desc.lightmapBounces);
+		std::swap(lightmapAORadius,        desc.lightmapAORadius);
+		std::swap(lightmapBounceIntensity, desc.lightmapBounceIntensity);
+		std::swap(lightmapSkyIntensity,    desc.lightmapSkyIntensity);
 
         return *this;
     }
@@ -380,7 +402,9 @@ public:
 	void loadScene(const std::string& file, bool carryPlayerState = false,
 	    const std::string& spawnTarget = std::string());
 	void importScene(const std::string& file);
-	void exportScene(const std::string& file);
+	// False when the file could not be written. Callers about to throw the live
+	// scene away on the strength of it must check.
+	bool exportScene(const std::string& file);
 	void queueSceneSave(const std::string& file);
 
 	// --- Deferred scene load -------------------------------------------------

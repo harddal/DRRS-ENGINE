@@ -208,6 +208,7 @@
     <ClCompile Include="Source\Engine\Renderer\Extensions\DecalSceneNode.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Extensions\IQuadSceneNode.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Lightmapper\LightmapBaker.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\Lightmapper\ReflectionProbes.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Lightmapper\xatlas.cpp" />
     <ClCompile Include="Source\Engine\Renderer\GltfImport\GltfImport.cpp">
       <LanguageStandard>stdcpp17</LanguageStandard>
@@ -347,6 +348,7 @@
     <ClCompile Include="Source\Game\EntityRefs.cpp" />
     <ClCompile Include="Source\Game\LogicLinks.cpp" />
     <ClCompile Include="Source\Game\GameState.cpp" />
+    <ClCompile Include="Source\Game\Interface\GameUI.cpp" />
     <ClCompile Include="Source\Game\Interface\MainMenuGUI.cpp" />
     <ClCompile Include="Source\Game\IntroState.cpp" />
     <ClCompile Include="Source\Game\Item\ItemDatabase.cpp" />
@@ -356,7 +358,10 @@
     <ClCompile Include="Source\Game\Player\InteractionController.cpp" />
     <ClCompile Include="Source\Game\Player\InventoryController.cpp" />
     <ClCompile Include="Source\Game\Player\PlayerInventory.cpp" />
+    <ClCompile Include="Source\Game\Player\Lockpicking.cpp" />
+    <ClCompile Include="Source\Game\Player\LockpickView.cpp" />
     <ClCompile Include="Source\Game\Player\PlayerBreath.cpp" />
+    <ClCompile Include="Source\Game\Player\HangingRope.cpp" />
     <ClCompile Include="Source\Game\Player\PlayerController.cpp" />
     <ClCompile Include="Source\Game\Player\WeaponController.cpp" />
     <ClCompile Include="Source\Game\Player\WeaponData.cpp" />
@@ -385,6 +390,7 @@
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_SMG.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Handgun.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Madsen.cpp" />
+    <ClCompile Include="Source\Game\Player\Weapon\Weapon_Bow.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_GravityGun.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WaterBallistics.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WeaponEffects.cpp" />
@@ -474,6 +480,8 @@
     <ClInclude Include="Source\Engine\Renderer\Extensions\DecalSceneNode.h" />
     <ClInclude Include="Source\Engine\Renderer\Extensions\IQuadSceneNode.h" />
     <ClInclude Include="Source\Engine\Renderer\Lightmapper\LightmapBaker.h" />
+    <ClInclude Include="Source\Engine\Renderer\Lightmapper\BakeTracer.h" />
+    <ClInclude Include="Source\Engine\Renderer\Lightmapper\ReflectionProbes.h" />
     <ClInclude Include="Source\Engine\Renderer\Lightmapper\xatlas.h" />
     <ClInclude Include="Source\Engine\Renderer\GltfImport\GltfImport.h" />
     <ClInclude Include="Source\Engine\Renderer\IrrAssimp\IrrAssimp.h" />
@@ -575,6 +583,7 @@
     <ClInclude Include="Source\Game\Behavior\Classes\MountedGunBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\CharacterBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\HeldProp.h" />
+    <ClInclude Include="Source\Game\Components\ImpactSurface.h" />
     <ClInclude Include="Source\Game\Explosion.h" />
     <ClInclude Include="Source\Game\Player\ThrownDynamite.h" />
     <ClInclude Include="Source\Game\Behavior\EntityBehavior.h" />
@@ -617,6 +626,7 @@
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_SMG.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Handgun.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Madsen.h" />
+    <ClInclude Include="Source\Game\Player\Weapon\Weapon_Bow.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_GravityGun.h" />
     <ClInclude Include="Source\Game\Player\Weapon\WaterBallistics.h" />
     <ClInclude Include="Source\Game\Player\Weapon\WeaponEffects.h" />
@@ -745,6 +755,7 @@
     <ClInclude Include="Source\Game\EntityRefs.h" />
     <ClInclude Include="Source\Game\LogicLinks.h" />
     <ClInclude Include="Source\Game\GameState.h" />
+    <ClInclude Include="Source\Game\Interface\GameUI.h" />
     <ClInclude Include="Source\Game\Interface\MainMenuGUI.h" />
     <ClInclude Include="Source\Game\IntroState.h" />
     <ClInclude Include="Source\Game\Item\ItemData.h" />
@@ -753,8 +764,10 @@
     <ClInclude Include="Source\Game\Player\HUDController.h" />
     <ClInclude Include="Source\Game\Player\InteractionController.h" />
     <ClInclude Include="Source\Game\Player\InventoryController.h" />
-    
+    <ClInclude Include="Source\Game\Player\Lockpicking.h" />
+    <ClInclude Include="Source\Game\Player\LockpickView.h" />
     <ClInclude Include="Source\Game\Player\PlayerBreath.h" />
+    <ClInclude Include="Source\Game\Player\HangingRope.h" />
     <ClInclude Include="Source\Game\Player\PlayerController.h" />
     <ClInclude Include="Source\Game\Player\PlayerData.h" />
     <ClInclude Include="Source\Game\Player\PlayerSaveState.h" />
@@ -1047,11 +1060,8 @@
   <ItemGroup>
     <IrrlichtSource Include="$(ProjectDir)Include\irrlicht\source\Irrlicht\*.cpp;$(ProjectDir)Include\irrlicht\source\Irrlicht\*.h;$(ProjectDir)Include\irrlicht\include\*.h" />
   </ItemGroup>
-  <Target Name="VerifyIrrlichtLibIsCurrent" BeforeTargets="ClCompile"
-          Condition="'$(Platform)' == 'x64' And '$(IrrConfig)' != ''"
-          Inputs="@(IrrlichtSource)" Outputs="$(IrrlichtLib)">
-    <Error Condition="!Exists('$(IrrlichtLib)')"
-           Text="Irrlicht.lib is missing: $(IrrlichtLib). Build Irrlicht9.0.sln ($(IrrConfig), x64) first - see Include\irrlicht\PATCHES.md." />
+  <Target Name="VerifyIrrlichtLibIsCurrent" BeforeTargets="ClCompile" Condition="'$(Platform)' == 'x64' And '$(IrrConfig)' != ''" Inputs="@(IrrlichtSource)" Outputs="$(IrrlichtLib)">
+    <Error Condition="!Exists('$(IrrlichtLib)')" Text="Irrlicht.lib is missing: $(IrrlichtLib). Build Irrlicht9.0.sln ($(IrrConfig), x64) first - see Include\irrlicht\PATCHES.md." />
     <Error Text="Vendored Irrlicht source is NEWER than $(IrrlichtLib), so this build would NOT contain your change. Rebuild it first:   MSBuild &quot;Include\irrlicht\source\Irrlicht\Irrlicht9.0.sln&quot; -t:Build -p:Configuration=$(IrrConfig) -p:Platform=x64   (x64 only: Win32 and x64 share one object directory). See Include\irrlicht\PATCHES.md." />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

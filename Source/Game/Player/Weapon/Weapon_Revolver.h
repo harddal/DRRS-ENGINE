@@ -23,10 +23,10 @@ public:
 	void reload();
 
 	int displayAmmo() const override { return m_cylinder; }
-	// Magazine contents for the save sidecar. See WeaponMagState — slot 0 is this
-	// weapon's only counter.
-	void saveMagState(WeaponMagState& out) const override { out.slots[0] = m_cylinder; }
-	void loadMagState(const WeaponMagState& in) override  { if (in.slots[0] >= 0) m_cylinder = (in.slots[0] < m_cylinderSize ? in.slots[0] : m_cylinderSize); }
+	// Magazine contents for the save sidecar. See WeaponMagState — slot 0 is the
+	// cylinder, slot 1 whether the silencer is on (-1 in saves older than it).
+	void saveMagState(WeaponMagState& out) const override { out.slots[0] = m_cylinder; out.slots[1] = m_silenced ? 1 : 0; }
+	void loadMagState(const WeaponMagState& in) override;
 
 private:
 	// Single-action: one shot per click, hard cadence limit between shots
@@ -62,6 +62,44 @@ private:
 	int  m_insertSoundsPlayed = 0;
 	bool m_closeSoundPlayed   = false;
 	bool m_equipSpinPlayed    = false;
+
+	// --- Silencer (RMB) ------------------------------------------------------
+	// Same gun with it on: damage, cadence, spread and recoil do not change. What
+	// changes is the report (gunshot_silenced.wav) and that there is no
+	// muzzle flash or flash light. NPCs have no hearing, so there is no AI side.
+	//
+	// The rig has no clip of a hand fitting one, so the gun is dropped out of
+	// frame with the holster clip, the silencer is swapped while nothing is on
+	// screen, and the same clip run BACKWARDS brings the gun up again. Not the
+	// "equip" clip: that one climbs into the cylinder flourish and never passes
+	// near the rest pose, so stopping it early would pop.
+	enum SILENCER_SWAP
+	{
+		SWAP_NONE,
+		SWAP_LOWER, // holster clip, forwards
+		SWAP_FIT,   // held at the bottom, out of frame
+		SWAP_RAISE  // holster clip, backwards
+	};
+	SILENCER_SWAP m_silencerSwap = SWAP_NONE;
+	bool  m_silenced        = false;
+	bool  m_altWasDown      = false; // RMB edge
+	float m_silencerFitTime = 0.0f;  // ms timestamp the hold began
+
+	// ms out of frame: long enough for the thread-on sound, with its last click
+	// landing as the gun starts back up.
+	static constexpr float m_silencerFitMs = 580.0f;
+
+	// player/weapon/revolver_silencer.glb, on the 'base' joint so it follows every
+	// clip. A node of its own rather than part of the viewmodel mesh: a hidden
+	// mesh part still stamps depth in the LDR pass, which would cut a
+	// silencer-shaped hole in the bare gun's muzzle flash. Grabbed.
+	irr::scene::IAnimatedMeshSceneNode* m_silencerNode = nullptr;
+
+	void createSilencer();
+	void startSilencerSwap();
+	void updateSilencerSwap(float currentTime, bool animEnded);
+	void syncSilencerVisible();
+	irr::core::vector3df silencerTipPosition();
 
 	// Aim spread (tighter than the pistol — long barrel, deliberate shots)
 	float m_spread = 0.004f;

@@ -185,6 +185,17 @@ void update(entityid self)
 }
 ```
 
+Tags after `[export]` control how the value appears in the editor. `[tooltip "..."]` adds hover text (always quoted; adjacent strings are joined, `\n` breaks a line), and `[hidden]` keeps the value out of the panel while still saving it with the level:
+
+```angelscript
+[export]
+[tooltip "Pins in the lockpicking minigame, 2 to 5. 0 means the lock can't be picked."]
+int g_lockPins = 0;
+
+[export] [hidden]
+int g_lockSeed = 0;
+```
+
 ---
 
 ## License

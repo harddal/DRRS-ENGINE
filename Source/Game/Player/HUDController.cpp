@@ -1,4 +1,5 @@
 #include "HUDController.h"
+#include "HangingRope.h"
 
 #include <cmath>
 #include <string>
@@ -90,7 +91,18 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 					player.getComponent<CameraComponent>().targetNode->getAbsolutePosition(),
 					true);
 
-				if (hit.node) {
+				// A rope in reach takes USE ahead of whatever is behind it.
+				if (const char* ropePrompt = HangingRopes::prompt()) {
+					auto value = irr::core::stringw(ropePrompt);
+
+					RenderManager::Get()->renderText2D(
+						value,
+						TEXT_DEFAULT_FONT::SMALL,
+						irr::core::rect<irr::s32>(
+							crosshairCenter.X - (int)(value.size() * 4 / 2),
+							crosshairCenter.Y + S(48), 0, 0));
+				}
+				else if (hit.node) {
 					// A static prop with an onInteraction script gets the same
 					// prompt. Checked first: prop nodes carry no entity id, so the
 					// lookup below would resolve one to whatever owns id 0.
@@ -108,8 +120,12 @@ void HUDController::update(PlayerData &data, bool isInventoryDisplayed) const
 
 					auto target = WorldManager::Get()->managerSystem()->getEntityByID(hit.node->getID());
 					if (target.isValid()) {
+						// The same reach the use key gives it; see PlayerData.h.
+						const float reach = target.hasComponent<ItemComponent>()
+							? _player_item_interact_distance : _player_interact_distance;
+
 						if ((target.hasComponent<InteractionComponent>() || target.hasComponent<ItemComponent>()) &&
-							Math::Stable_3D_Distance(player.getComponent<CameraComponent>().camera->getAbsolutePosition(), hit.point) < _player_interact_distance) {
+							Math::Stable_3D_Distance(player.getComponent<CameraComponent>().camera->getAbsolutePosition(), hit.point) < reach) {
 							/*RenderManager::Get()->renderImage2D(
 								m_crosshair_interact,
 								_crosshair_center_position,

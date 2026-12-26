@@ -7,6 +7,11 @@
 
 #define _player_interact_distance 1.5f
 
+// Items get a longer reach than doors and switches. The standing eye is about
+// 1.9 m above anything lying on the floor, so at 1.5 m an item on the ground
+// could not be taken without crouching over it.
+#define _player_item_interact_distance 3.0f
+
 struct PlayerData
 {
     bool isWeaponEquipped = false;

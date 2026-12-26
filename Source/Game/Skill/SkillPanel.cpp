@@ -2,49 +2,30 @@
 
 #include <algorithm>
 #include <cctype>   // toupper
-#include <cfloat>   // FLT_MIN, for ImGui's "fill the width" button size
+#include <cmath>
 #include <cstdio>   // snprintf
 
 #include <IMGUI/imgui.h>
 
-#include "Engine/Renderer/RenderManager.h"
-
+#include "Game/Interface/GameUI.h"
 #include "Game/Player/PlayerController.h"
 #include "Game/Player/WeaponController.h"
 #include "Game/Skill/SkillSystem.h"
 
+using namespace GameUI;
+
 namespace
 {
-	const float kPanelWidth   = 780.0f;
-	const float kPanelHeight  = 520.0f;
-	const float kTreeWidth    = 240.0f;
-
-	// Node states, as colours. Kept together so the four cases are visibly a set
-	// and a fifth cannot be added without picking a colour for it.
-	const ImVec4 kColOwned   (0.62f, 0.82f, 0.55f, 1.0f);  // bought, more to come
-	const ImVec4 kColMaxed   (0.45f, 0.72f, 0.95f, 1.0f);  // nothing left to buy
-	const ImVec4 kColBuyable (0.95f, 0.86f, 0.55f, 1.0f);  // affordable right now
-	const ImVec4 kColBlocked (0.48f, 0.46f, 0.50f, 1.0f);  // refused, for a reason
-
-	// A local theme rather than sharing the pouch's. The two panels are not
-	// required to look alike and coupling them would mean editing the inventory
-	// to restyle the skill tree — but if they ever should match, this is the
-	// block to lift out, not to copy again.
-	void pushSkillTheme()
+	// Ids and refusal reasons are written lower case; on screen they are prose.
+	std::string sentence(std::string str)
 	{
-		ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(0.898f, 0.850f, 0.858f, 1.0f));
-		ImGui::PushStyleColor(ImGuiCol_TextDisabled,  ImVec4(0.498f, 0.450f, 0.458f, 1.0f));
-		ImGui::PushStyleColor(ImGuiCol_WindowBg,      ImVec4(0.07f,  0.07f,  0.09f,  0.96f));
-		ImGui::PushStyleColor(ImGuiCol_ChildBg,       ImVec4(0.10f,  0.10f,  0.12f,  1.0f));
-		ImGui::PushStyleColor(ImGuiCol_Border,        ImVec4(0.26f,  0.26f,  0.30f,  1.0f));
-		ImGui::PushStyleColor(ImGuiCol_TitleBg,       ImVec4(0.13f,  0.13f,  0.15f,  1.0f));
-		ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.28f,  0.24f,  0.52f,  1.0f));
-		ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f,  0.16f,  0.19f,  1.0f));
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.34f,  0.30f,  0.58f,  1.0f));
-		ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.48f,  0.44f,  0.72f,  1.0f));
+		for (auto& c : str)
+			if (c == '_')
+				c = ' ';
+		if (!str.empty())
+			str[0] = static_cast<char>(toupper(static_cast<unsigned char>(str[0])));
+		return str;
 	}
-
-	const int kThemeColorCount = 10;
 
 	// "+8% per rank" / "+2 per rank". Always written with the sign it has, and
 	// a positive value always reads as an improvement — that is the WEAPON_STAT
@@ -74,12 +55,38 @@ namespace
 
 		if (def.op == SOP_MUL)
 			snprintf(buf, sizeof(buf), "%s  %+.0f%% per rank",
-			         weaponStatName(def.stat), def.valuePerRank * 100.0f);
+			         sentence(weaponStatName(def.stat)).c_str(), def.valuePerRank * 100.0f);
 		else
 			snprintf(buf, sizeof(buf), "%s  %+.4g per rank",
-			         weaponStatName(def.stat), def.valuePerRank);
+			         sentence(weaponStatName(def.stat)).c_str(), def.valuePerRank);
 
 		return buf;
+	}
+
+	// "Splash radius  +24%". The resolved bonus from EVERY skill on this stat, not
+	// just this row's. With no bonus yet it is a zero in the row's own unit.
+	std::string describeBonus(const SkillDef& def, float mul, float add)
+	{
+		const float percent = (mul - 1.0f) * 100.0f;
+		const bool  hasMul  = percent > 0.05f || percent < -0.05f;
+		const bool  hasAdd  = add > 0.001f || add < -0.001f;
+
+		std::string out = sentence(weaponStatName(def.stat));
+		char buf[32];
+
+		if (hasMul || (!hasAdd && def.op == SOP_MUL))
+		{
+			snprintf(buf, sizeof(buf), "  %+.0f%%", hasMul ? percent : 0.0f);
+			out += buf;
+		}
+
+		if (hasAdd || (!hasMul && def.op != SOP_MUL))
+		{
+			snprintf(buf, sizeof(buf), "  %+.4g", hasAdd ? add : 0.0f);
+			out += buf;
+		}
+
+		return out;
 	}
 }
 
@@ -225,16 +232,13 @@ void SkillPanel::buildView(std::vector<SkillTreeView>& out, bool showEmptyTrees)
 				if (subject == WEAP_NONE)
 					continue;
 
-				char buf[128];
-				snprintf(buf, sizeof(buf), "%s: x%.3f  %+.2f",
-				         weaponStatName(defs[j].stat),
-				         skills->statMul(subject, defs[j].stat),
-				         skills->statAdd(subject, defs[j].stat));
+				const std::string line = describeBonus(defs[j],
+					skills->statMul(subject, defs[j].stat), skills->statAdd(subject, defs[j].stat));
 
 				if (!node.currentEffect.empty())
 					node.currentEffect += "\n";
 
-				node.currentEffect += buf;
+				node.currentEffect += line;
 			}
 
 			existing->nodes.push_back(node);
@@ -245,188 +249,314 @@ void SkillPanel::buildView(std::vector<SkillTreeView>& out, bool showEmptyTrees)
 }
 
 // ---------------------------------------------------------------------------
-// The ImGui half. Everything from here down is expected to be thrown away when
-// the UI moves to RmlUi; it should contain no decisions, only drawing.
+// The drawing half, on GameUI. No decisions down here, only drawing.
 // ---------------------------------------------------------------------------
 
-void SkillPanel::drawNode(const SkillNodeView& node)
+namespace
 {
-	const ImVec4 color = node.maxed   ? kColMaxed
-	                   : node.owned   ? kColOwned
-	                   : node.buyable ? kColBuyable
-	                                  : kColBlocked;
-
-	// An unlock reads as a different SHAPE, not just a different colour: a
-	// capability is a one-time thing and a rank track would misdescribe it.
-	char label[192];
-
-	if (node.isUnlock)
-		snprintf(label, sizeof(label), "%s %s###%s",
-		         node.owned ? "[*]" : "[ ]", node.name.c_str(), node.id.c_str());
-	else
-		snprintf(label, sizeof(label), "%s   %d/%d###%s",
-		         node.name.c_str(), node.rank, node.maxRank, node.id.c_str());
-
-	ImGui::PushStyleColor(ImGuiCol_Text, color);
-
-	// Disabled rather than hidden. A node the player cannot afford yet is the
-	// thing that makes a tree read as a tree, and its tooltip is where the
-	// reason lives.
-	ImGui::BeginDisabled(!node.buyable);
-
-	const bool clicked = ImGui::Button(label, ImVec2(-FLT_MIN, 0.0f));
-
-	ImGui::EndDisabled();
-	ImGui::PopStyleColor();
-
-	// Outside the BeginDisabled pair on purpose: a disabled item does not report
-	// hover, and the tooltip on a REFUSED node is the most useful one there is.
-	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+	std::string points(int n)
 	{
-		ImGui::BeginTooltip();
-		ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
+		return std::to_string(n) + (n == 1 ? " POINT" : " POINTS");
+	}
 
-		ImGui::TextColored(color, "%s", node.name.c_str());
+	// Rank pips, or a diamond for an unlock: a capability is a one-time thing and
+	// a rank track would misdescribe it. y is the vertical centre.
+	void drawProgress(ImDrawList* dl, const SkillNodeView& node, float x, float y, float s)
+	{
+		if (node.isUnlock)
+		{
+			const float  r = 8.0f * s;
+			const ImVec2 top(x + r, y - r), side(x + r * 2.0f, y), bottom(x + r, y + r), start(x, y);
+
+			if (node.owned)
+				dl->AddQuadFilled(top, side, bottom, start, kColAccent);
+			else
+				dl->AddQuad(top, side, bottom, start, kColTextFaint, 1.5f * s);
+
+			const ImVec2 extent = textSize(bold(), 14.0f * s, "ABILITY");
+			text(dl, bold(), 14.0f * s, ImVec2(x + r * 2.0f + 8.0f * s, y - extent.y * 0.5f), kColTextDim, "ABILITY");
+			return;
+		}
+
+		const float w = 26.0f * s, h = 6.0f * s, gap = 5.0f * s;
+
+		for (int i = 0; i < node.maxRank; ++i)
+		{
+			const ImVec2 from(x + i * (w + gap), y - h * 0.5f);
+			dl->AddRectFilled(from, ImVec2(from.x + w, from.y + h), i < node.rank ? kColAccent : kColSlotHover, 1.5f * s);
+		}
+	}
+
+	void drawCard(ImDrawList* dl, const SkillNodeView& node, bool tierOpen, bool selected, bool hovered,
+	              ImVec2 from, ImVec2 to, float s)
+	{
+		const float round = 4.0f * s;
+		const float left  = from.x + 18.0f * s;
+		const float right = to.x - 16.0f * s;
+
+		dl->AddRectFilled(from, to, selected ? kColSlotSel : hovered ? kColSlotHover : tierOpen ? kColSlot : kColSlotEmpty, round);
+		if (node.owned)
+			dl->AddRectFilled(from, ImVec2(from.x + 4.0f * s, to.y), kColAccent, round, ImDrawFlags_RoundCornersLeft);
+		if (selected)
+			dl->AddRect(from, to, kColAccent, round, 0, 2.0f * s);
+
+		const ImU32 lineColor = (tierOpen || selected) ? kColTextDim : kColTextFaint; // faint is lost on the selection tint
+		const ImU32 nameColor = (node.owned || node.buyable) ? kColText : lineColor;
+
+		text(dl, bold(), 20.0f * s, ImVec2(left, from.y + 11.0f * s), nameColor,
+		     elide(bold(), 20.0f * s, node.name, right - left));
+
+		// Two lines fit; the detail pane has them all.
+		for (size_t i = 0; i < node.effects.size() && i < 2; ++i)
+			text(dl, body(), 15.0f * s, ImVec2(left, from.y + (37.0f + 17.0f * i) * s), lineColor,
+			     elide(body(), 15.0f * s, node.effects[i], right - left));
+
+		const float y = to.y - 20.0f * s;
+		drawProgress(dl, node, left, y, s);
+
+		const std::string status = node.maxed ? (node.isUnlock ? "UNLOCKED" : "MAXED") : points(node.cost);
+		const ImVec2      extent = textSize(bold(), 15.0f * s, status);
+		text(dl, bold(), 15.0f * s, ImVec2(right - extent.x, y - extent.y * 0.5f),
+		     (node.maxed || node.buyable) ? kColAccent : kColTextFaint, status);
+	}
+
+	// The pane beside the tree. True when its button was clicked.
+	bool drawDetail(ImDrawList* dl, const SkillTreeView& tree, const SkillTierView& tier, const SkillNodeView& node,
+	                ImVec2 from, ImVec2 to, float s)
+	{
+		const float pad   = 20.0f * s;
+		const float x     = from.x + pad;
+		const float width = to.x - from.x - pad * 2.0f;
+		float       y     = from.y + pad;
+
+		text(dl, bold(), 14.0f * s, ImVec2(x, y), kColAccent, upper(tree.name) + "   TIER " + std::to_string(tier.tier));
+		y += 18.0f * s;
+
+		text(dl, bold(), 26.0f * s, ImVec2(x, y), kColText, node.name, width);
+		y += textSize(bold(), 26.0f * s, node.name, width).y + 14.0f * s;
+
+		drawProgress(dl, node, x, y, s);
+		if (!node.isUnlock)
+		{
+			const std::string rank   = "RANK " + std::to_string(node.rank) + " / " + std::to_string(node.maxRank);
+			const ImVec2      extent = textSize(bold(), 14.0f * s, rank);
+			text(dl, bold(), 14.0f * s, ImVec2(x + width - extent.x, y - extent.y * 0.5f), kColTextDim, rank);
+		}
+		y += 18.0f * s;
 
 		if (!node.description.empty())
-			ImGui::TextUnformatted(node.description.c_str());
-
-		if (!node.effects.empty())
 		{
-			ImGui::Separator();
-			for (auto& line : node.effects)
-				ImGui::BulletText("%s", line.c_str());
+			text(dl, body(), 17.0f * s, ImVec2(x, y), kColTextDim, node.description, width);
+			y += textSize(body(), 17.0f * s, node.description, width).y + 14.0f * s;
+		}
+
+		dl->AddLine(ImVec2(x, y), ImVec2(x + width, y), kColLine);
+		y += 12.0f * s;
+
+		for (auto& line : node.effects)
+		{
+			text(dl, body(), 17.0f * s, ImVec2(x, y), kColText, line, width);
+			y += textSize(body(), 17.0f * s, line, width).y + 4.0f * s;
 		}
 
 		if (!node.currentEffect.empty())
 		{
-			ImGui::Separator();
-			ImGui::TextDisabled("Now: %s", node.currentEffect.c_str());
+			y += 10.0f * s;
+			text(dl, bold(), 14.0f * s, ImVec2(x, y), kColAccent, "NOW");
+			y += 18.0f * s;
+			text(dl, body(), 16.0f * s, ImVec2(x, y), kColTextDim, node.currentEffect, width);
 		}
 
-		ImGui::Separator();
+		const float height = 42.0f * s;
+		const float top    = to.y - pad - height;
 
 		if (node.maxed)
-			ImGui::TextColored(kColMaxed, "Fully upgraded");
-		else if (node.buyable)
-			ImGui::TextColored(kColBuyable, "Costs %d point%s - click to buy",
-			                   node.cost, node.cost == 1 ? "" : "s");
-		else
-			ImGui::TextColored(kColBlocked, "%s", node.blockedReason.c_str());
+		{
+			const std::string done   = node.isUnlock ? "UNLOCKED" : "FULLY UPGRADED";
+			const ImVec2      extent = textSize(bold(), 18.0f * s, done);
+			text(dl, bold(), 18.0f * s, ImVec2(x + (width - extent.x) * 0.5f, top + (height - extent.y) * 0.5f), kColAccent, done);
+			return false;
+		}
 
-		ImGui::PopTextWrapPos();
-		ImGui::EndTooltip();
-	}
+		// Greyed rather than hidden, with the reason: a node that cannot be bought
+		// yet is what makes a tree read as a tree.
+		if (!node.buyable)
+		{
+			const std::string reason = sentence(node.blockedReason);
+			const ImVec2      extent = textSize(body(), 15.0f * s, reason, width);
+			text(dl, body(), 15.0f * s, ImVec2(x + (width - extent.x) * 0.5f, top - extent.y - 6.0f * s), kColTextFaint, reason, width);
+		}
 
-	if (clicked)
-	{
-		// buy() re-resolves on success and the view is rebuilt next frame, so
-		// there is nothing to refresh by hand here. It also re-checks canBuy()
-		// itself, which is what makes clicking a stale node harmless.
-		SkillSystem::Get()->buy(node.id.c_str());
+		return button(dl, "##buy", node.isUnlock ? "UNLOCK" : "UPGRADE", points(node.cost),
+		              ImVec2(x, top), ImVec2(width, height), s, true, node.buyable);
 	}
 }
 
-void SkillPanel::draw()
+const SkillTreeView* SkillPanel::validateSelection()
+{
+	if (m_view.empty())
+		return nullptr;
+
+	// The tree can go away with the weapon, or with the "all trees" toggle.
+	auto tree = std::find_if(m_view.begin(), m_view.end(),
+		[this](const SkillTreeView& t) { return t.tree == m_activeTree; });
+	if (tree == m_view.end())
+		tree = m_view.begin();
+
+	m_activeTree = tree->tree;
+
+	const SkillNodeView* first = nullptr;
+	for (auto& tier : tree->tiers)
+		for (auto& node : tier.nodes)
+		{
+			if (node.id == m_selected)
+				return &*tree;
+			if (!first)
+				first = &node;
+		}
+
+	m_selected = first ? first->id : std::string();
+	return &*tree;
+}
+
+void SkillPanel::draw(const std::string& closeKey)
 {
 	if (!m_open)
 		return;
 
 	buildView(m_view, m_showEmptyTrees);
 
-	const auto screen = RenderManager::Get()->getConfiguration();
+	const SkillTreeView* tree = validateSelection();
 
-	pushSkillTheme();
+	// Bought after endPanel(), so the view on screen is never half old.
+	std::string buyId;
 
-	ImGui::SetNextWindowSize(ImVec2(kPanelWidth, kPanelHeight), ImGuiCond_Always);
-	ImGui::SetNextWindowPos(
-		ImVec2((screen.width - kPanelWidth) * 0.5f, (screen.height - kPanelHeight) * 0.5f),
-		ImGuiCond_Always);
+	const Panel  panel = beginPanel("##skills", "SKILLS", closeKey);
+	ImDrawList*  dl    = panel.dl;
+	const float  s     = panel.s;
 
-	if (!ImGui::Begin("Skills", nullptr,
-		ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize |
-		ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse))
+	// In 1080p pixels. The same split as the inventory's grid and detail pane.
+	const float kListW  = 674.0f, kBodyH = 446.0f, kScrollW = 14.0f;
+	const float kCardH  = 104.0f, kGap   = 10.0f;
+	const float kTierH  = 28.0f,  kTierGap = 20.0f;
+	const int   kColumns = 2;
+
+	// Whose numbers the tree is showing.
+	if (tree && !tree->representativeName.empty())
 	{
-		ImGui::End();
-		ImGui::PopStyleColor(kThemeColorCount);
-		return;
+		const float titleW = textSize(bold(), 34.0f * s, "SKILLS").x;
+		text(dl, bold(), 18.0f * s, ImVec2(panel.left + titleW + 16.0f * s, panel.min.y + 32.0f * s), kColTextDim,
+		     upper(tree->representativeName));
 	}
 
-	SkillSystem* skills = SkillSystem::Get();
+	// --- Tabs --------------------------------------------------------------------
+	{
+		float x = panel.left;
+		for (auto& t : m_view)
+			if (tab(panel, x, upper(t.name), static_cast<size_t>((std::max)(t.spent, 0)), t.tree == m_activeTree))
+				m_activeTree = t.tree; // from the next frame on
 
-	ImGui::TextColored(kColBuyable, "%d unspent", skills->unspentPoints());
-	ImGui::SameLine();
-	ImGui::TextDisabled("| %d spent | kills award points", skills->spentPoints());
+		const int         unspent = SkillSystem::Get()->unspentPoints();
+		const std::string label   = (unspent > 0 ? points(unspent) : std::string("NO POINTS")) + " TO SPEND";
+		const ImVec2      extent  = textSize(bold(), 18.0f * s, label);
+		text(dl, bold(), 18.0f * s, ImVec2(panel.right - extent.x, panel.tabTop + (38.0f * s - extent.y) * 0.5f),
+		     unspent > 0 ? kColAccent : kColTextFaint, label);
+	}
 
-	ImGui::SameLine(ImGui::GetContentRegionAvail().x - 110.0f);
+	const ImVec2 detailMin(panel.left + (kListW + kScrollW + 18.0f) * s, panel.bodyTop);
+	const ImVec2 detailMax(panel.right, panel.bodyTop + kBodyH * s);
+
+	if (tree)
+	{
+		// --- Tree ----------------------------------------------------------------
+		// The id carries the tree, so each keeps its own scroll position.
+		ImGui::SetCursorScreenPos(ImVec2(panel.left, panel.bodyTop));
+		ImGui::BeginChild(tree->name.c_str(), ImVec2((kListW + kScrollW) * s, kBodyH * s), 0, ImGuiWindowFlags_NoNav);
+		{
+			ImDrawList*  list   = ImGui::GetWindowDrawList();
+			const ImVec2 origin = ImGui::GetCursorScreenPos(); // already scrolled
+			const float  cardW  = (kListW - (kColumns - 1) * kGap) / kColumns * s;
+			float        y      = origin.y;
+
+			for (auto& tier : tree->tiers)
+			{
+				text(list, bold(), 16.0f * s, ImVec2(origin.x, y), tier.open ? kColText : kColTextFaint,
+				     "TIER " + std::to_string(tier.tier));
+
+				if (!tier.open)
+				{
+					// Spelled out rather than only greyed, so a locked tier says what
+					// to do about it.
+					const std::string need   = "Needs " + std::to_string(tier.pointsRequired) + " points spent here, "
+					                         + std::to_string(tree->spent) + " so far";
+					const ImVec2      extent = textSize(body(), 15.0f * s, need);
+					text(list, body(), 15.0f * s, ImVec2(origin.x + kListW * s - extent.x, y + 1.0f * s), kColTextDim, need);
+				}
+				y += kTierH * s;
+
+				for (size_t i = 0; i < tier.nodes.size(); ++i)
+				{
+					const SkillNodeView& node = tier.nodes[i];
+					const ImVec2 from(std::floor(origin.x + (i % kColumns) * (cardW + kGap * s)),
+					                  std::floor(y + (i / kColumns) * (kCardH + kGap) * s));
+					const ImVec2 to(from.x + std::floor(cardW), from.y + std::floor(kCardH * s));
+
+					ImGui::PushID(node.id.c_str());
+					ImGui::SetCursorScreenPos(from);
+					ImGui::InvisibleButton("##card", ImVec2(to.x - from.x, to.y - from.y));
+					const bool hovered = ImGui::IsItemHovered();
+					if (ImGui::IsItemActivated())
+						m_selected = node.id;
+					ImGui::PopID();
+
+					if (hovered && node.buyable && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+						buyId = node.id;
+
+					drawCard(list, node, tier.open, m_selected == node.id, hovered, from, to, s);
+				}
+
+				const size_t rows = (tier.nodes.size() + kColumns - 1) / kColumns;
+				y += (rows * (kCardH + kGap) - kGap + kTierGap) * s;
+			}
+
+			// The cards are placed absolutely; this gives the child its height.
+			ImGui::SetCursorScreenPos(ImVec2(origin.x, y - kTierGap * s - 1.0f));
+			ImGui::Dummy(ImVec2(1.0f, 1.0f));
+		}
+		ImGui::EndChild();
+
+		// --- Detail --------------------------------------------------------------
+		dl->AddRectFilled(detailMin, detailMax, kColSlotEmpty, 4.0f * s);
+
+		for (auto& tier : tree->tiers)
+			for (auto& node : tier.nodes)
+				if (node.id == m_selected && drawDetail(dl, *tree, tier, node, detailMin, detailMax, s))
+					buyId = node.id;
+	}
+	else
+	{
+		const std::string title  = "No upgradeable weapon yet";
+		const std::string hint   = "Only the Launcher and the Skull Staff have skills";
+		const float       middle = (panel.left + panel.right) * 0.5f;
+		const float       y      = panel.bodyTop + kBodyH * 0.5f * s;
+
+		text(dl, body(), 20.0f * s, ImVec2(middle - textSize(body(), 20.0f * s, title).x * 0.5f, y - 24.0f * s), kColTextDim, title);
+		text(dl, body(), 16.0f * s, ImVec2(middle - textSize(body(), 16.0f * s, hint).x * 0.5f, y + 4.0f * s), kColTextFaint, hint);
+	}
+
+	// --- Footer ----------------------------------------------------------------------
+	text(dl, body(), 15.0f * s, ImVec2(panel.left, panel.max.y - 36.0f * s), kColTextFaint,
+	     "Kills earn points     Double-click a skill to buy it");
 
 	// Testing affordance, not shipping behaviour: a tree is meant to appear when
 	// the run hands you a weapon in it.
-	ImGui::Checkbox("All trees", &m_showEmptyTrees);
+	if (button(dl, "##alltrees", m_showEmptyTrees ? "OWNED TREES ONLY" : "SHOW ALL TREES", "",
+	           ImVec2(panel.right - 150.0f * s, panel.max.y - 43.0f * s), ImVec2(150.0f * s, 28.0f * s), s * 0.8f, false))
+		m_showEmptyTrees = !m_showEmptyTrees;
 
-	ImGui::Separator();
+	endPanel();
 
-	if (m_view.empty())
-	{
-		ImGui::TextDisabled("No upgradeable weapon yet.");
-		ImGui::TextDisabled("Only the Launcher and the Skull Staff have trees.");
-		ImGui::End();
-		ImGui::PopStyleColor(kThemeColorCount);
-		return;
-	}
-
-	// One column per tree, side by side in a horizontally scrolling strip, so
-	// the layout does not have to be re-thought when a third tree appears.
-	ImGui::BeginChild("##trees", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar);
-
-	for (size_t i = 0; i < m_view.size(); ++i)
-	{
-		const SkillTreeView& tree = m_view[i];
-
-		if (i > 0)
-			ImGui::SameLine();
-
-		ImGui::BeginChild(tree.name.c_str(), ImVec2(kTreeWidth, 0), true);
-
-		// Capitalised for display only; skillTreeName() returns the lower-case
-		// id, which is what the console prints and must stay stable.
-		std::string title = tree.name;
-		if (!title.empty())
-			title[0] = static_cast<char>(toupper(title[0]));
-
-		ImGui::TextColored(ImVec4(0.78f, 0.72f, 0.95f, 1.0f), "%s", title.c_str());
-
-		if (!tree.representativeName.empty())
-			ImGui::TextDisabled("%s", tree.representativeName.c_str());
-
-		ImGui::TextDisabled("%d spent here", tree.spent);
-		ImGui::Separator();
-
-		for (auto& tier : tree.tiers)
-		{
-			if (tier.open)
-			{
-				ImGui::TextDisabled("Tier %d", tier.tier);
-			}
-			else
-			{
-				// The requirement is spelled out rather than just greyed, so a
-				// locked tier says what to do about it.
-				ImGui::TextColored(kColBlocked, "Tier %d - needs %d spent",
-				                   tier.tier, tier.pointsRequired);
-			}
-
-			for (auto& node : tier.nodes)
-				drawNode(node);
-
-			ImGui::Spacing();
-		}
-
-		ImGui::EndChild();
-	}
-
-	ImGui::EndChild();
-
-	ImGui::End();
-	ImGui::PopStyleColor(kThemeColorCount);
+	// buy() checks canBuy() itself, which is what makes a stale click harmless.
+	if (!buyId.empty())
+		SkillSystem::Get()->buy(buyId.c_str());
 }

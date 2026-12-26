@@ -801,30 +801,8 @@ std::vector<BrushManager::ChunkLightmapFiles> BrushManager::collectChunkLightmap
         ChunkLightmapFiles clf;
         clf.chunkKey = pair.first;
 
-        // --- PNG: write to temp file, read back ---
-        {
-            irr::video::ITexture* tex = chunk.lightmap->texture;
-            irr::video::IImage* img = driver->createImage(
-                tex, position2di(0, 0), tex->getSize());
-
-            if (img)
-            {
-                const std::string tmpPath =
-                    tempDir + "/brush_lightmap_" + std::to_string(pair.first) + "_tmp.png";
-
-                driver->writeImageToFile(img, tmpPath.c_str());
-                img->drop();
-
-                std::ifstream ifs(tmpPath, std::ios::binary);
-                if (ifs)
-                {
-                    clf.pngBytes.assign(
-                        std::istreambuf_iterator<char>(ifs),
-                        std::istreambuf_iterator<char>());
-                }
-                std::remove(tmpPath.c_str());
-            }
-        }
+        clf.pngBytes = LightmapBaker::getLightmapPng(
+            driver, *chunk.lightmap, tempDir + "/brush_lightmap_" + std::to_string(pair.first) + "_tmp.png");
 
         // --- UVMesh: extract from the EVT_2TCOORDS chunk mesh (LMSV binary) ---
         {
@@ -957,6 +935,7 @@ void BrushManager::loadChunkLightmaps(irr::io::IFileSystem* fs, irr::video::IVid
         }
         lm->width  = lm->texture->getSize().Width;
         lm->height = lm->texture->getSize().Height;
+        LightmapBaker::cacheLightmapPng(fs, *lm, baseName + ".png");
 
         clearChunkLightmap(chunk);
         chunk.lightmap = lm;

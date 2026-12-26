@@ -45,6 +45,7 @@ enum PLAYER_WEAPON
 	// integer, so a weapon added mid-list would re-arm every placed pickup after it.
 	WEAP_HANDGUN,      // 17 — pistol_animated.glb (Weapon_Pistol is the legacy blaster)
 	WEAP_MADSEN,       // 18 — madsen_animated.glb, the Madsen on the heavy rifle's rig
+	WEAP_BOW,          // 19 — bow_animated.glb, built by Tools/bow_viewmodel.py
 	WEAP_COUNT
 };
 
@@ -65,7 +66,7 @@ enum WEAPON_CATEGORY
 	WEAPCAT_AUTOMATIC, // 4  smg, rifle, heavy rifle, madsen, dual smgs
 	WEAPCAT_HEAVY,     // 5  lmg, sniper
 	WEAPCAT_EXPLOSIVE, // 6  grenade launcher
-	WEAPCAT_EXOTIC,    // 7  crossbow, skull staff, gravity gun, tool gun
+	WEAPCAT_EXOTIC,    // 7  crossbow, bow, skull staff, gravity gun, tool gun
 	WEAPCAT_COUNT
 };
 
@@ -112,6 +113,10 @@ enum AMMO_TYPE
 	AMMO_ENERGY,  // legacy sci-fi set
 	AMMO_ROCKET,  // legacy sci-fi set
 	AMMO_DYNAMITE, // thrown sticks (the grenade key) -- not a weapon's pool
+	AMMO_ARROW,   // bow, plain and rope arrows alike
+	AMMO_ARROW_LIGHT,  // bow
+	AMMO_ARROW_TETHER, // bow
+	AMMO_ARROW_BLAST,  // bow
 	AMMO_COUNT
 };
 
@@ -184,6 +189,10 @@ struct WeaponProjectile
 	// detonate on ET_STATIC/ET_DYNAMIC or world geometry, and water is an
 	// ET_MARKER -- so this is the only thing that makes the swim cost anything.
 	float submergedDistance = 0.0f;
+
+	// Crossbow: a rope bolt, and once it is holding one up, which (HangingRopes).
+	bool     isRope = false;
+	unsigned ropeId = 0;
 };
 
 class PlayerWeapon
@@ -522,6 +531,10 @@ public:
 	// cursor and input lock and folds this in. Evaluated LIVE.
 	virtual void drawUI() {}
 	virtual bool wantsCursor() const { return false; }
+
+	// No magazine: displayAmmo() is everything the player has, so the HUD leaves
+	// out the separate reserve count. Appended last for the same vtable reason.
+	virtual bool ammoIsLoose() const { return false; }
 
 	// Rounds left in the pool this weapon feeds from. Reported as INT_MAX for
 	// AMMO_NONE so "is there anything to reload with" reads the same everywhere.

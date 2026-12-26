@@ -8,6 +8,9 @@
 
 #include "Engine/Types.h"
 
+struct SceneDescriptor;
+namespace baketrace { struct Scene; }   // BakeTracer.h
+
 // ---------------------------------------------------------------------------
 // MeshLightmap
 // Holds all lightmap data for a single static mesh entity.
@@ -53,16 +56,36 @@ struct MeshLightmap
     {
         irr::core::vector3df worldPos;
         irr::core::vector3df worldNormal;
-        bool covered     = false;
-        int  bufferIndex = -1;
+        bool covered = false;   // a triangle covers the texel centre
+        bool filled  = false;   // holds a usable value (see LightmapBaker::dilate)
     };
     std::vector<Texel> texels;
 
-    // Baked RGB values, row-major [3 * (y * width + x)].
+    // Baked values, row-major [kChannels * (y * width + x)], all linear sums:
+    //   0-2  light arriving (E), RGB
+    //   3-5  world-space direction it comes from, weighted by its luminance
+    //   6    ambient visibility: 1 = open, 0 = fully occluded
+    // Alive only while its target is being baked.
+    static const int   kChannels = 7;
     std::vector<float> pixels;
+
+    // The finished RGBA8 texture, waiting for the main thread to upload it.
+    std::vector<uint32_t> encoded;
+    uint32_t encodedWidth  = 0;
+    uint32_t encodedHeight = 0;
+
+    float worldDensity = 1.0f;          // measured texels per metre
+    float peak         = 0.0f;          // brightest baked value
+    irr::core::matrix4 worldToObject;
 
     // GPU texture — null until uploadLightmap() is called.
     irr::video::ITexture* texture = nullptr;
+
+    // `texture` as PNG file bytes, so saving a map does not re-encode lightmaps
+    // that have not changed. Empty until the first save after a bake, or filled
+    // from the pak on load (editor only). See LightmapBaker::getLightmapPng().
+    // A bake replaces the whole MeshLightmap, which is what invalidates this.
+    std::vector<uint8_t> png;
 };
 
 // ---------------------------------------------------------------------------
@@ -90,7 +113,20 @@ public:
         uint32_t padding        = 2;     // chart padding in texels
         float    shadowBias     = 0.05f; // world-unit ray offset to avoid self-hits
         uint32_t dilationPasses = 2;     // outward-fill iterations for seam texels
-        uint32_t blurRadius     = 0;     // Gaussian blur radius in texels applied after baking; 1–3 smooths shadow edges
+        uint32_t blurRadius     = 0;     // Gaussian blur radius in texels applied to direct light; 1–3 smooths shadow edges
+        uint32_t shadowSamples  = 24;    // rays per light inside a penumbra (4 decide whether it is one)
+
+        // Indirect light: bounces, sky and ambient occlusion. 0 rays = off.
+        uint32_t indirectRays    = 64;   // per sample; quality against noise
+        uint32_t bounces         = 2;
+        float    indirectDensity = 8.0f; // samples per metre, whatever the texel density
+        float    aoRadius        = 2.5f; // metres within which geometry darkens the ambient
+        float    bounceIntensity = 1.0f;
+        float    skyIntensity    = 1.0f; // the skydome as a light source
+
+        // The settings a map is stored with. What the toolbar button and a bare
+        // `lm_bake` both use.
+        static BakeSettings fromScene(const SceneDescriptor& scene);
     };
 
     // Compact light descriptor used during baking.
@@ -100,8 +136,11 @@ public:
         irr::core::vector3df direction;  // spot: normalised forward, unused for point
         irr::video::SColorf  color;
         float                radius;
-        float                outerCone;  // spot half-angle in degrees (point = 180)
+        float                cosOuter;   // spot cone, cosines of the half-angles
+        float                cosInner;
         int                  type;       // mirrors LIGHT_TYPE: 0=point,1=spot,2=area
+        float                sourceRadius; // point/spot: size of the lamp in metres, softens shadows
+        float                sourceAngle;  // area: half-angle of the sun's disc in degrees
     };
 
     // True when a mesh's buffers are NOT placed by their own stored vertex
@@ -122,36 +161,41 @@ public:
     // Phase 3: Rasterize triangles into lightmap texels.
     static void rasterizeTexels(MeshLightmap& lightmap);
 
-    // Everything that blocks light: world-space triangles (static entities,
-    // castShadows props, brush chunks), the alpha masks of cut-out materials
-    // so leaf cards and grass cast leaf-shaped shadows, and the BVH over them.
-    // Defined in LightmapBaker.cpp; collected on the main thread, then
-    // read-only on the workers.
-    struct Occluders;
-
-    // Phase 4: Compute direct lighting per texel via shadow rays.
-    // `occluders` must already have its BVH built; it is only read, so bake()
-    // can run from several threads at once.
+    // Phase 4: Direct light per texel, with soft shadows. The scene is only
+    // read. Work is spread over the bake's thread pool.
     static void bake(
-        MeshLightmap&                              lightmap,
-        const std::vector<BakeLight>&              lights,
-        const Occluders&                           occluders,
-        const BakeSettings&                        settings);
+        MeshLightmap&           lightmap,
+        const baketrace::Scene& scene,
+        const BakeSettings&     settings,
+        uint32_t                seed);
 
     // Phase 4b: Gaussian blur — smooths shadow edges in texel space.
     // Only blurs covered texels; seam and uncovered texels are untouched.
     static void blurLightmap(MeshLightmap& lightmap, uint32_t radius);
 
+    // Phase 4c: Adds bounced light and sky light, and fills in the ambient
+    // occlusion, from a sparse set of hemisphere samples.
+    static void bakeIndirect(
+        MeshLightmap&           lightmap,
+        const baketrace::Scene& scene,
+        const BakeSettings&     settings,
+        uint32_t                seed);
+
     // Phase 5a: Dilation — fill chart-border texels to prevent seam gaps.
     static void dilate(MeshLightmap& lightmap, uint32_t passes);
 
-    // Phase 5b: Upload float pixel buffer to an ITexture.
+    // Phase 5b: Pack light, direction and AO into the RGBA8 texture the shaders
+    // read, and move the mesh's lightmap UVs onto it. `div` is how much coarser
+    // the direction is stored: 1, 2 or 4.
+    static void encode(MeshLightmap& lightmap, uint32_t div);
+
+    // Phase 5c: Upload the encoded pixels to an ITexture.
     static irr::video::ITexture* uploadLightmap(
         irr::video::IVideoDriver* driver,
         MeshLightmap&             lightmap,
         const std::string&        name);
 
-    // Phase 5c: Rebuild the scene node's mesh with S3DVertex2TCoords so that
+    // Phase 5d: Rebuild the scene node's mesh with S3DVertex2TCoords so that
     // UV2 (lightmap coords) reach the vertex shader via gl_MultiTexCoord1.
     // Also applies the lightmap texture to material slot 1.
     // Must be called after uploadLightmap().
@@ -159,8 +203,9 @@ public:
         const MeshLightmap&                  lightmap,
         irr::scene::IAnimatedMeshSceneNode*  node);
 
-    // Full pipeline: bakes ET_STATIC mesh entities, receivesLightmap props and
-    // brush chunks; CPU work runs on a background thread.
+    // Full pipeline: bakes ET_STATIC mesh entities, non-static entities with
+    // MeshComponent::receivesLightmap, receivesLightmap props and brush
+    // chunks; CPU work runs on a background thread.
     // Call flushPendingUploads(driver) every frame from the main thread until
     // both isBaking() and hasPendingUploads() return false.
     static void bakeSceneAsync(const BakeSettings& settings = BakeSettings());
@@ -197,7 +242,23 @@ public:
         irr::video::IVideoDriver* driver,
         const std::string&        tempDir);
 
-    // Read and apply baked lightmaps for all ET_STATIC mesh entities.
+    // The lightmap's texture as PNG bytes: cached if possible, otherwise encoded
+    // through the temporary file tmpPath (deleted on return) and cached. Empty
+    // on failure. Main thread only.
+    static const std::vector<uint8_t>& getLightmapPng(
+        irr::video::IVideoDriver* driver,
+        MeshLightmap&             lightmap,
+        const std::string&        tmpPath);
+
+    // Fill the PNG cache with the file a lightmap's texture was just loaded
+    // from. Does nothing outside the editor, where maps are not saved.
+    static void cacheLightmapPng(
+        irr::io::IFileSystem* fs,
+        MeshLightmap&         lightmap,
+        const std::string&    pngName);
+
+    // Read and apply baked lightmaps for every entity the bake accepts:
+    // ET_STATIC mesh entities plus any with MeshComponent::receivesLightmap.
     // The zip must already be mounted on `fs` (addFileArchive) before calling;
     // it is NOT unmounted here — that is the caller's responsibility.
     static void loadLightmaps(

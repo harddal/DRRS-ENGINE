@@ -17,15 +17,12 @@ struct SkillDef;
 //      SkillTreeView structs below. It knows nothing about ImGui. It answers
 //      "what should be on screen and what state is each node in".
 //
-//   2. draw() renders those structs with ImGui, and does nothing else.
+//   2. draw() renders those structs with GameUI, the look shared with the
+//      inventory, and does nothing else.
 //
-// ImGui is the layout and testing backend, not the intended final one — RmlUi
-// or something with more presentational control is expected to replace it. When
-// that happens, half 2 is thrown away and half 1 is kept: the view structs are
-// the actual interface between the game's skill state and whatever draws it.
 // So resist putting decisions in draw(). If the renderer has to work something
 // out — whether a node is affordable, what a row's effect reads as in English —
-// that belongs in the view, or the next backend has to re-derive it.
+// that belongs in the view.
 //
 // The one thing the view does NOT carry is the input lock. InventoryController
 // owns that, because it already owns the mouse cursor and the "player cannot
@@ -62,15 +59,13 @@ struct SkillNodeView
 	// One line per row sharing this id: "Splash radius  +8% per rank".
 	std::vector<std::string> effects;
 
-	// What the stat rows are ACTUALLY doing right now, as the transform the
-	// weapon reads through — "x1.240  +0.00". Empty for a pure unlock node.
+	// The bonus the stat rows' stats have right now, from every skill bought:
+	// "Splash radius  +24%". One line per stat row, empty for a pure unlock.
 	//
-	// NOT shown as base -> effective, which is what the plan originally asked
-	// for. The base lives in the weapon's own private member and is not
-	// reachable from here; worse, for the staff it is not even well defined,
-	// because directDamage is per SPELL rather than per weapon. Showing the
-	// transform is what the console settled on for the same reason, and the two
-	// agreeing matters more than either being prettier.
+	// NOT shown as base -> effective. The base lives in the weapon's own private
+	// member and is not reachable from here; worse, for the staff it is not even
+	// well defined, because directDamage is per SPELL rather than per weapon.
+	// The console's skill_stats prints the same bonus as a raw "x1.240 +0.00".
 	std::string currentEffect;
 };
 
@@ -106,9 +101,10 @@ public:
 	void setOpen(bool open) { m_open = open; }
 	void toggle() { m_open = !m_open; }
 
-	// ImGui half. Assumes the caller has already decided the panel is open and
-	// has dealt with the cursor and the input lock.
-	void draw();
+	// Drawing half. Does nothing while closed. The caller has dealt with the
+	// cursor and the input lock, and owns the key that closes the panel; closeKey
+	// is its name.
+	void draw(const std::string& closeKey);
 
 	// --- Backend-neutral half -----------------------------------------------
 	// Everything the UI needs, derived from the skill table and the live
@@ -132,5 +128,10 @@ private:
 	// more thing to invalidate on every buy, save load and skill_reset.
 	std::vector<SkillTreeView> m_view;
 
-	void drawNode(const SkillNodeView& node);
+	SKILL_TREE  m_activeTree = STREE_NONE;
+	std::string m_selected;   // skill id
+
+	// Moves both onto something m_view holds. The active tree, or nullptr when
+	// there is none to show.
+	const SkillTreeView* validateSelection();
 };

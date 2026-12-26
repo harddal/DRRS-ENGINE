@@ -375,6 +375,26 @@ void PhysicsSystem::onEntityAdded(Entity& entity)
         ImpactEvents::tagActor(body, BodyKind::ENTITY,
                                static_cast<int>(entity.getComponent<DescriptorComponent>().id),
                                freeBody ? IMPACT_REPORT : 0u);
+
+        // Thin and small bodies fall THROUGH the floor without this. Brush floors
+        // are triangle meshes with no thickness, and at our gravity something
+        // dropped from 0.6 m moves 11 cm a step: a key (6 mm) or a medkit (7 cm)
+        // is above the floor in one step and under it in the next, and discrete
+        // contacts never see it. Speculative CCD needs no scene or filter flag,
+        // unlike sweep CCD. Only for small bodies, because it can also catch a
+        // fast mover on an edge it would have cleared, which shows on a big one.
+        if (freeBody && body->getNbShapes() == 1)
+        {
+            // At the actor's own orientation this would be a world AABB, wide for
+            // a tilted body, so measure the shape unrotated.
+            PxShape* shape = nullptr;
+            body->getShapes(&shape, 1);
+            const PxVec3 half = PxGeometryQuery::getWorldBounds(
+                shape->getGeometry().any(), PxTransform(PxIdentity), 1.0f).getExtents();
+
+            if (half.minElement() < 0.15f)
+                body->is<PxRigidDynamic>()->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD, true);
+        }
     }
 }
 
@@ -391,6 +411,7 @@ void PhysicsSystem::onEntityRemoved(anax::Entity& entity)
         entity.getComponent<PhysicsComponent>().actor) {
         // Before release: a new actor can reuse the address.
         Buoyancy::forget(entity.getComponent<PhysicsComponent>().actor);
+        CharacterInteraction::forgetPassable(entity.getComponent<PhysicsComponent>().actor);
         PhysicsManager::Get()->scene()->removeActor(*entity.getComponent<PhysicsComponent>().actor);
 		entity.getComponent<PhysicsComponent>().actor->release();
     }

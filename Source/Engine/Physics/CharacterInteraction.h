@@ -106,8 +106,40 @@ namespace CharacterInteraction
 	physx::PxControllerBehaviorCallback* behaviorCallback();
 
 	// Set as PxControllerFilters::mFilterCallback on every move(): drops debris
-	// from the sweep. Only removes shapes; the word0 groups still apply first.
+	// AND passable movers (see below) from the sweep. Only removes shapes; the
+	// word0 groups still apply first.
 	physx::PxQueryFilterCallback* moveFilter();
+
+	// --- Passable movers ------------------------------------------------------
+	// A kinematic mover the player's controllers sweep straight THROUGH for as
+	// long as it is marked. A door is the reason: a swinging leaf is a wall that
+	// moves, and a wall that moves into a CCT either shoves it across the room
+	// or wedges it inside the leaf, because a controller only ever resolves
+	// collisions during its own move(). Marked while the leaf swings, the leaf
+	// passes through whoever is standing in its arc instead.
+	//
+	// setPassable(actor, false) does NOT take effect at once: it asks for the
+	// mover to go solid again, and the engine holds the pass open until the
+	// capsule is clear of the actor's bounds. Without that, a door that shut on
+	// the player would turn solid around them -- exactly the wedge the pass was
+	// opened to avoid. So a door arms it when it starts moving and disarms it
+	// when it stops, and the player walks out of the leaf in their own time.
+	//
+	// ONLY the player's controllers read this (moveFilter is theirs alone):
+	// raycasts, NPC movement, props and bullets all still see the mover, so a
+	// swinging door still blocks and is still shot, shoved and interacted with.
+	//
+	// The actor is dereferenced (its bounds), so a released actor MUST be
+	// dropped first -- forgetPassable() in PhysicsSystem::onEntityRemoved, the
+	// same contract as Buoyancy::forget. clearPassable() goes with the scene.
+	void setPassable(physx::PxRigidActor* actor, bool passable);
+	bool isPassable(const physx::PxRigidActor* actor);
+	void forgetPassable(const physx::PxRigidActor* actor);
+	void clearPassable();
+
+	// Drops the movers that have asked to go solid again and are no longer
+	// under the capsule. Called from afterMove(); safe to call with no entries.
+	void resolvePassable(physx::PxController& controller);
 
 	// Before move(). Returns the ride displacement to ADD to the move.
 	physx::PxVec3 beforeMove(Body& body, physx::PxController& controller,

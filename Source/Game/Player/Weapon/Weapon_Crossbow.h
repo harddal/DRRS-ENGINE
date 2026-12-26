@@ -46,6 +46,13 @@ private:
 
 	bool  m_firedThisPress = false; // one bolt per click
 
+	// Alternate mode, toggled with alt-fire: a bolt that lands in a wooden BRUSH
+	// lets a rope down from it to climb (see HangingRopes). Decided when the bolt
+	// is loosed, so it can be switched with one already on the rail. Costs a bolt,
+	// which the player gets back by taking the rope down.
+	bool  m_ropeMode      = false;
+	bool  m_altWasPressed = false;
+
 	// Is there a bolt on the rail? Survives holstering, which is the whole point:
 	// the recock is long enough that switching away mid-reload is a real thing a
 	// player will do, and coming back to a loaded crossbow would make it a free
@@ -129,8 +136,11 @@ private:
 	WeaponEffects m_effects;
 
 	irr::video::ITexture* m_crosshair = nullptr;
+	irr::video::ITexture* m_ropeCrosshair = nullptr;
 
 	void enterState(State next);
+	void drawCrosshair();
+	void updateRopeToggle();
 	void updateBolt(float frame);
 	void launchBolt();
 	void updateProjectiles(float dt);

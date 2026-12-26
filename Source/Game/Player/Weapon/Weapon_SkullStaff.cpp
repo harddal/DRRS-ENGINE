@@ -177,10 +177,9 @@ bool Weapon_SkullStaff::canCastCurrent() const
 
 // --- Utility spell: Mend -----------------------------------------------------
 //
-// DamageReceiverComponent::health is the single source of truth for player
-// health — PlayerController copies it out into g_PlayerData.currentHealth every
-// frame — so healing means writing that one field and letting the mirror catch
-// up. Writing g_PlayerData directly would be overwritten within the frame.
+// Through healEntity(), which lowers damageReceived. That is the state; 'health'
+// is recomputed from it every tick by GameplaySystem's damage pass, so adding to
+// 'health' here spent the mana and healed nothing.
 void Weapon_SkullStaff::spellMend(const SpellDesc& desc)
 {
 	anax::Entity& player = WorldManager::Get()->managerSystem()->getEntityByName("player");
@@ -188,16 +187,11 @@ void Weapon_SkullStaff::spellMend(const SpellDesc& desc)
 	if (!player.isValid() || !player.hasComponent<DamageReceiverComponent>())
 		return;
 
-	auto& receiver = player.getComponent<DamageReceiverComponent>();
-
 	// Healing scales off what the spell cost, so retuning manaCost retunes the
 	// spell rather than leaving two numbers to keep in step by hand.
-	const int amount = desc.manaCost;
-
-	receiver.health += amount;
-
-	if (receiver.health > receiver.threshold)
-		receiver.health = receiver.threshold;
+	WorldManager::Get()->gameplaySystem()->healEntity(
+		player.getComponent<DescriptorComponent>().id,
+		static_cast<unsigned int>(desc.manaCost));
 }
 
 // The gate that stops Mend being cast at full health. Without it the mana is

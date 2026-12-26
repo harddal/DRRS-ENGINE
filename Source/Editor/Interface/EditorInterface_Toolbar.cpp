@@ -109,7 +109,7 @@ void EditorInterface::draw_toolbar()
 		gap + sep_w + gap +
 		btnW("Entity") + sp + btnW("Brush") + sp + btnW("Constraint") +
 		gap + sep_w + gap +
-		textW("Res:") + sp + lm_res_w + gap + textW("Density:") + sp + lm_den_w + gap + textW("Bias:") + sp + lm_bias_w + sp + btnW("Bake Shadows") + sp + btnW("Clear") +
+		textW("Res:") + sp + lm_res_w + gap + textW("Density:") + sp + lm_den_w + gap + textW("Bias:") + sp + lm_bias_w + gap + btnW("GI...") + sp + btnW("Bake Shadows") + sp + btnW("Clear") +
 		gap + sep_w + gap +
 		textW("NavMesh:") + sp + textW("Not baked") + sp + btnW("Bake NavMesh") +
 		gap + sep_w + gap +
@@ -270,28 +270,21 @@ void EditorInterface::draw_toolbar()
 	// the map's pak, so re-baking at a density the map was not tuned at
 	// silently rewrites its lighting. Read from the descriptor every frame
 	// (const ref, no copy) and write back only on an edit.
-	LightmapBaker::BakeSettings bakeSettings;
-	{
-		const SceneDescriptor& sd = WorldManager::Get()->currentSceneDescriptor();
-		bakeSettings.texelDensity = sd.lightmapDensity;
-		bakeSettings.resolution   = sd.lightmapResolution;
-		bakeSettings.shadowBias   = sd.lightmapShadowBias;
-	}
+	LightmapBaker::BakeSettings bakeSettings =
+		LightmapBaker::BakeSettings::fromScene(WorldManager::Get()->currentSceneDescriptor());
 	auto storeBakeSettings = [](const LightmapBaker::BakeSettings& b)
 	{
 		SceneDescriptor desc    = WorldManager::Get()->getCurrentSceneDescriptor();
 		desc.lightmapDensity    = b.texelDensity;
 		desc.lightmapResolution = b.resolution;
 		desc.lightmapShadowBias = b.shadowBias;
+		desc.lightmapRays            = b.indirectRays;
+		desc.lightmapBounces         = b.bounces;
+		desc.lightmapAORadius        = b.aoRadius;
+		desc.lightmapBounceIntensity = b.bounceIntensity;
+		desc.lightmapSkyIntensity    = b.skyIntensity;
 		WorldManager::Get()->setCurrentSceneDescriptor(desc);
 	};
-	// Blur is measured in TEXELS, so what it smooths in world units follows the
-	// density. The old radius of 4 was set when a texel was under a millimetre
-	// across (the packer filled a 2048 atlas whatever the mesh's size); at 8
-	// texels/m the same number would smear every shadow edge over half a metre.
-	// 1 is a 3-tap smooth over roughly one texel of stair-stepping.
-	bakeSettings.blurRadius = (bakeSettings.texelDensity > 0.0f) ? 1u : 4u;
-
 	// The three bake fields are preset pickers rather than free entry: every
 	// one of them has a handful of values worth using and a wide range of
 	// values that waste memory or look wrong, and they are read far more often
@@ -384,6 +377,61 @@ void EditorInterface::draw_toolbar()
 	                      "12.5 cm, so 0.050 is the safe middle.\n"
 	                      "Saved with the map, like Res and Density.");
 
+	// -- GI: indirect light, behind a button because it is set once per map --
+	ImGui::SameLine(0.0f, gap);
+	if (ImGui::Button("GI..."))
+		ImGui::OpenPopup("##bake_gi");
+	ImGui::SetItemTooltip("Bounced light, sky light and ambient occlusion in the bake.");
+	if (ImGui::BeginPopup("##bake_gi"))
+	{
+		static const struct { const char* name; uint32_t rays; } kQuality[] = {
+			{ "Off (direct light only)", 0 }, { "Preview (16 rays)", 16 },
+			{ "Normal (64 rays)", 64 }, { "Final (256 rays)", 256 } };
+		char rays[48];
+		snprintf(rays, sizeof(rays), "%u rays", bakeSettings.indirectRays);
+		const char* current = rays;
+		for (const auto& q : kQuality)
+			if (q.rays == bakeSettings.indirectRays)
+				current = q.name;
+
+		bool changed = false;
+		ImGui::PushItemWidth(190.0f);
+		if (ImGui::BeginCombo("Quality", current))
+		{
+			for (const auto& q : kQuality)
+				if (ImGui::Selectable(q.name, q.rays == bakeSettings.indirectRays))
+				{
+					bakeSettings.indirectRays = q.rays;
+					changed = true;
+				}
+			ImGui::EndCombo();
+		}
+		ImGui::SetItemTooltip("Rays per sample. More = less blotchiness, and bake time rises in step.\n"
+		                      "Preview while placing lights, Normal or Final before saving.");
+
+		int bounces = static_cast<int>(bakeSettings.bounces);
+		if (ImGui::SliderInt("Bounces", &bounces, 0, 4))
+		{
+			bakeSettings.bounces = static_cast<uint32_t>(bounces);
+			changed = true;
+		}
+		ImGui::SetItemTooltip("How many times light carries on from surface to surface.\n"
+		                      "Bright rooms gain from 3; past that the change is hard to see.");
+		changed |= ImGui::SliderFloat("Bounce strength", &bakeSettings.bounceIntensity, 0.0f, 4.0f, "%.2f");
+		ImGui::SetItemTooltip("1 = physically plausible. Raise to fill shadows without adding lights.");
+		changed |= ImGui::SliderFloat("Sky strength", &bakeSettings.skyIntensity, 0.0f, 8.0f, "%.2f");
+		ImGui::SetItemTooltip("Light coming from the skydome picture through every opening.\n"
+		                      "A black or starry sky gives next to none.");
+		changed |= ImGui::SliderFloat("AO distance", &bakeSettings.aoRadius, 0.0f, 10.0f, "%.1f m");
+		ImGui::SetItemTooltip("How near other geometry must be to darken the scene's ambient light.\n"
+		                      "Ambient itself stays live: its colour can change without a re-bake.");
+		ImGui::PopItemWidth();
+		ImGui::TextDisabled("Saved with the map. Applies on the next bake.");
+		if (changed)
+			storeBakeSettings(bakeSettings);
+		ImGui::EndPopup();
+	}
+
 	// Flush any completed CPU bakes to the GPU every frame
 	if (LightmapBaker::isBaking() || LightmapBaker::hasPendingUploads())
 		LightmapBaker::flushPendingUploads(RenderManager::Get()->driver());
@@ -411,12 +459,12 @@ void EditorInterface::draw_toolbar()
 			spdlog::info("EditorInterface: starting lightmap bake...");
 			LightmapBaker::bakeSceneAsync(bakeSettings);
 		}
-		ImGui::SetItemTooltip("Bake static lighting into lightmap textures.\nUses STATIC entities and STATIC lights only; replaces any previous bake.\nBrush chunks no static light reaches get no lightmap.");
+		ImGui::SetItemTooltip("Bake static lighting into lightmap textures.\nUses STATIC entities and STATIC lights only; replaces any previous bake.\nAlso bakes bounced light (see GI) and any reflection probes.");
 
 		ImGui::SameLine();
 		if (ImGui::Button("Clear"))
 			ImGui::OpenPopup("Clear Lightmaps?");
-		ImGui::SetItemTooltip("Remove every baked lightmap in the scene\n(entities, props and brushes).");
+		ImGui::SetItemTooltip("Remove every baked lightmap in the scene\n(entities, props and brushes), and the reflection probes\' captures.");
 
 		if (ImGui::BeginPopupModal("Clear Lightmaps?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{

@@ -1,3 +1,4 @@
+#include "Engine/Renderer/Lightmapper/ReflectionProbes.h"
 #include "Engine/Renderer/RenderManager.h"
 
 #include <chrono>
@@ -164,7 +165,7 @@ struct PerFrameData
     float invView[16];        // main camera view inverse — world-pos reconstruction
     float shadowMat[4][16];   // lightProj*lightView per atlas slot
     float shadowRect[4][4];   // xy = atlas offset, z = scale, w = slot active
-    float fogVolParams[4];                    // x = active count, y = feather distance
+    float fogVolParams[4];                    // x = active count, y = feather distance, z = 1 in the sky pass
     float fogVolMin  [MAX_FOG_VOLUMES][4];    // xyz = AABB min, w = density
     float fogVolMax  [MAX_FOG_VOLUMES][4];    // xyz = AABB max, w = start distance
     float fogVolColor[MAX_FOG_VOLUMES][4];    // rgb = color, w = reserved
@@ -574,6 +575,18 @@ void ShaderConstantSetCallBack::OnSetConstants(IMaterialRendererServices* servic
         services->setPixelShaderConstant("tEnvMap", &envMapSlot, 1);
     }
 
+    // Baked reflection probes, bound once per frame by bindPerFrameTextures().
+    // A preview scene is somewhere else entirely, so it gets none.
+    {
+        int probeMapSlot = ReflectionProbes::UNIT_MAP, probeDataSlot = ReflectionProbes::UNIT_DATA;
+        float probeCount = RenderManager::Get()->isRenderingPreview() || !reflectionProbes ? 0.0f
+                         : static_cast<float>(ReflectionProbes::get().count());
+        services->setPixelShaderConstant("tProbeMap",   &probeMapSlot,  1);
+        services->setPixelShaderConstant("tProbeData",  &probeDataSlot, 1);
+        services->setPixelShaderConstant("uProbeCount", &probeCount,    1);
+        services->setPixelShaderConstant("uBakedDirection", &bakedDirection, 1);
+    }
+
     // Fresnel rim + per-material alpha — read from MaterialTypeParams slots [2]/[3]
     // and DiffuseColor.alpha so crystal/glassy props need no separate shader.
     // Non-crystal materials leave these at 0/0/255 so defaults are harmless.
@@ -934,6 +947,19 @@ void RenderManager::updatePerFrameUBO(bool useClusters)
     d.fogDensity  = m_shaderConstantCallBack->fogDensity;
     d.fogStart    = m_shaderConstantCallBack->fogStart;
 
+    // Scene fog in the 3D skybox. The miniature is 1/m_skyScale of life size, so
+    // the same fog needs m_skyScale times the density and a start distance that
+    // much closer; unscaled it would be invisible there. fogTarget can also limit
+    // the scene fog to just the map or just the skybox.
+    const bool skyPass = m_skyCamera && m_sceneManager->getActiveCamera() == m_skyCamera;
+    if (skyPass)
+    {
+        d.fogDensity *= m_skyScale;
+        d.fogStart   /= m_skyScale;
+    }
+    if (m_shaderConstantCallBack->fogTarget == (skyPass ? FOG_MAP_ONLY : FOG_SKYBOX_ONLY))
+        d.fogDensity = 0.0f;
+
     // ---- Localized fog volumes ----
     // Gather CONTENT_FOG brushes as world-space AABBs; the shaders integrate fog
     // along each view ray through these boxes, using the global fog above as the
@@ -941,6 +967,7 @@ void RenderManager::updatePerFrameUBO(bool useClusters)
     // overflow (same rule as the old camera-zone selection).
     d.fogVolParams[0] = 0.0f;                 // count
     d.fogVolParams[1] = kFogVolumeFeather;    // feather distance (world units)
+    d.fogVolParams[2] = skyPass ? 1.0f : 0.0f; // scene fog adds to the volumes in the skybox
     if (BrushManager::Get() && !m_renderingPreview)
     {
         struct FogVol { const Brush* b; float vol; };
@@ -1073,6 +1100,11 @@ void RenderManager::bindPerFrameTextures()
     // stable across frames; contents update in place when drawPrePass renders.
     GLExt::ActiveTexture(GL_TEXTURE0 + 14);
     glBindTexture(GL_TEXTURE_2D, m_prepassRTT ? m_prepassRTT->getNativeHandle() : 0);
+
+    // Reflection probe atlas + data (units 16/17). Past the 16 samplers ONE
+    // shader may use, but units are counted across the whole context (48+ since
+    // GL 3.0), and no lit shader reaches 16 samplers.
+    ReflectionProbes::get().bind();
 
     GLExt::ActiveTexture(GL_TEXTURE0);
 }
@@ -3618,6 +3650,17 @@ void RenderManager::draw(f32 dt)
     }
     // --- End prop icon bake pass ---
 
+    // --- Overlay scene pass (see setOverlayScene) ---
+    if (m_overlaySM && m_overlayRTT)
+    {
+        m_renderingPreview = true;
+        m_driver->setRenderTarget(m_overlayRTT, true, true, SColor(0, 0, 0, 0));
+        m_overlaySM->drawAll();
+        m_driver->setRenderTarget(nullptr, false, false);
+        m_renderingPreview = false;
+    }
+    // --- End overlay scene pass ---
+
     // Redirect 3D scene into the RGBA16F scene RTT for post-processing
     if (m_sceneRTT)
     {
@@ -4143,6 +4186,8 @@ float HairShaderCallback::s_coreOff    = 0.0f;
 FoliageShaderCallback::Tuning FoliageShaderCallback::s_tuning;
 float ShaderConstantSetCallBack::shadowSoftness = 1.5f;
 float ShaderConstantSetCallBack::parallaxSteps  = 24.0f;
+float ShaderConstantSetCallBack::bakedDirection = 1.0f;
+bool  ShaderConstantSetCallBack::reflectionProbes = true;
 
 void FoliageShaderCallback::OnSetConstants(IMaterialRendererServices* services, s32 userData)
 {

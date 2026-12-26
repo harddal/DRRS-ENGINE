@@ -334,6 +334,15 @@ struct PostProcessPass
         : name(std::move(n)), materialTypeIndex(mat), callback(cb), enabled(en) {}
 };
 
+// What the scene-wide fog (Scene Properties) applies to. Stored in scene files:
+// append only. Fog brushes are not affected.
+enum FOG_TARGET
+{
+    FOG_MAP_AND_SKYBOX = 0,
+    FOG_MAP_ONLY       = 1,
+    FOG_SKYBOX_ONLY    = 2
+};
+
 class ShaderConstantSetCallBack : public irr::video::IShaderConstantSetCallBack
 {
 public:
@@ -351,6 +360,7 @@ public:
     float fogColor[3] = { 0.0f, 0.3f, 0.6f };
     float fogDensity  = 0.0f;   // 0 = fog off; ~0.02 = dense zone fog
     float fogStart    = 5.0f;   // view-space distance before fog begins
+    int   fogTarget   = FOG_MAP_AND_SKYBOX;
 
     // Spotlight shadow PCF half-width in atlas texels (uShadowSoftness; console
     // r_shadow_softness). Static: one value for every lit shader and callback.
@@ -359,6 +369,12 @@ public:
     // Parallax occlusion mapping: most height-field march steps per pixel
     // (uParallaxSteps; console r_parallax_steps).  0 turns POM off everywhere.
     static float parallaxSteps;
+
+    // Baked lighting, for A/B comparison. How strongly normal maps respond to the
+    // baked light direction (uBakedDirection; console r_baked_direction), and
+    // whether baked reflection probes are used (console r_reflection_probes).
+    static float bakedDirection;
+    static bool  reflectionProbes;
 
 protected:
     // Subclassed shaders read their per-material tuning out of MaterialTypeParams.
@@ -1303,6 +1319,18 @@ public:
     // scale with it (the rig lives in view space, see RenderManager.cpp).
     void setIconRigDistance(float d);
 
+    // A small 3D scene the game lays over the finished frame (the lock of the
+    // lockpicking minigame). Drawn once per frame into 'rtt', cleared to
+    // transparent, before anything else; whoever set it then draws 'rtt' with
+    // ImGui. In its own slot because the two above belong to the editor, which
+    // can have them in use while the game is being played inside it.
+    void setOverlayScene(irr::scene::ISceneManager* sm, irr::video::ITexture* rtt)
+    {
+        m_overlaySM  = sm;
+        m_overlayRTT = rtt;
+    }
+    void clearOverlayScene() { setOverlayScene(nullptr, nullptr); }
+
     void setPreviewParticle(irr::scene::ISceneNode* node) { m_previewParticle = node; }
     void clearPreviewParticle()                           { m_previewParticle = nullptr; }
 
@@ -1784,6 +1812,10 @@ private:
     irr::video::ITexture*      m_iconRTTBlack    = nullptr;
     irr::video::ITexture*      m_iconRTTWhite    = nullptr;
     unsigned int               m_iconRenderCount = 0;
+
+    // Overlay slot (see setOverlayScene)
+    irr::scene::ISceneManager* m_overlaySM       = nullptr;
+    irr::video::ITexture*      m_overlayRTT      = nullptr;
 
 	AnimatedSpriteLoader m_AnimatedSpriteLoader;
 

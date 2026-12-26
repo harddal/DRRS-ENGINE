@@ -1,5 +1,6 @@
 #include "Engine/Physics/PhysicsManager.h"
 #include "Engine/Physics/ImpactEvents.h"
+#include "Engine/Physics/CharacterInteraction.h"
 #include "Engine/Engine.h"
 #include "Engine/Resource/MaterialBuilder.h"
 
@@ -337,6 +338,10 @@ void PhysicsManager::destroyScene()
     // Pending impacts hold values only, but they describe this scene. The
     // surface tables describe its meshes, which go with it.
     ImpactEvents::clear();
+
+    // Entries name actors of the scene being torn down, and resolvePassable
+    // reads their bounds.
+    CharacterInteraction::clearPassable();
     ImpactEvents::forgetTriangleSurfaces();
 
     if (m_scene) 

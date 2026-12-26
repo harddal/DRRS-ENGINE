@@ -87,6 +87,22 @@ int PlayerInventory::remove(const std::string& id, int count)
 	return removed;
 }
 
+int PlayerInventory::removeAt(size_t index, int count)
+{
+	if (index >= m_stacks.size() || count <= 0)
+		return 0;
+
+	ItemStack& stack = m_stacks[index];
+	const int  taken = (count < stack.count) ? count : stack.count;
+
+	stack.count -= taken;
+
+	if (stack.count <= 0)
+		m_stacks.erase(m_stacks.begin() + index);
+
+	return taken;
+}
+
 int PlayerInventory::count(const std::string& id) const
 {
 	int total = 0;

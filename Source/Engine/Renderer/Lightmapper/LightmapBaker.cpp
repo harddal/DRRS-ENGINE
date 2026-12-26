@@ -16,6 +16,7 @@
 #include <spdlog/spdlog.h>
 
 // bakeSceneAsync() needs world access
+#include "Engine/Engine.h"
 #include "Engine/World/WorldManager.h"
 #include "Engine/World/Components/MeshComponent.h"
 #include "Engine/World/Components/LightComponent.h"
@@ -25,8 +26,14 @@
 #include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Prop/PropManager.h"
 #include "Engine/Brush/BrushManager.h"
+#include "Game/Components/MarkerComponent.h"
 
 #include "irrlicht.h"
+
+#undef min
+#undef max
+#include "BakeTracer.h"
+#include "ReflectionProbes.h"
 
 using namespace irr;
 using namespace core;
@@ -39,6 +46,11 @@ using namespace video;
 // ---------------------------------------------------------------------------
 static std::atomic<int> g_texelsDone{0};
 static std::atomic<int> g_texelsTotal{0};
+static std::atomic<long long> g_samplesTraced{0};
+
+// Progress a texel is worth in bakeIndirect() against 1 in bake(). Only the
+// progress bar cares; the indirect pass is the slower of the two.
+static const int kIndirectProgressWeight = 3;
 
 // ---------------------------------------------------------------------------
 // BakeThreadPool - one set of worker threads for a whole bake.
@@ -161,9 +173,19 @@ private:
 
 // The pool for the bake currently running, owned by the bake thread in
 // bakeSceneAsync(). Only ever read by bake(), which is called from that same
-// thread (one bake at a time - g_baking guards it). Null outside a bake, where
-// bake() falls back to spawning its own threads.
+// thread (one bake at a time - g_baking guards it). Null outside a bake.
 static BakeThreadPool* g_bakePool = nullptr;
+
+// Runs fn(0..count-1) on the bake's pool, or right here when there is none.
+// Never call it from inside itself (see BakeThreadPool).
+static void runParallel(size_t count, const std::function<void(size_t)>& fn)
+{
+    if (g_bakePool)
+        g_bakePool->parallelFor(count, fn);
+    else
+        for (size_t i = 0; i < count; ++i)
+            fn(i);
+}
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -434,7 +456,9 @@ bool LightmapBaker::unwrapMesh(
     // parameterisation on each call, so re-packing is safe and repeatable.
     // -----------------------------------------------------------------------
     xatlas::PackOptions packOptions;
-    packOptions.padding  = settings.padding;
+    // The light direction is stored at half resolution on dense maps, so charts
+    // have to stand twice as far apart there (see encode()).
+    packOptions.padding  = std::max(settings.padding, settings.texelDensity >= 16.0f ? 4u : 2u);
     packOptions.bilinear = true;
 
     if (settings.texelDensity <= 0.0f)
@@ -557,10 +581,12 @@ bool LightmapBaker::unwrapMesh(
             bufData.indices[ii] = xmesh.indexArray[ii];
     }
 
-    // Pre-allocate pixel and texel storage (zeroed)
+    // Texel storage only: bake() allocates the pixels, one target at a time.
     const uint32_t texelCount = outLightmap.width * outLightmap.height;
-    outLightmap.pixels.assign(texelCount * 3, 0.0f);
     outLightmap.texels.resize(texelCount);
+
+    outLightmap.worldToObject = worldTransform;
+    outLightmap.worldToObject.makeInverse();
 
     xatlas::Destroy(atlas);
     return true;
@@ -674,7 +700,7 @@ void LightmapBaker::rasterizeTexels(MeshLightmap& lightmap)
                         n.normalize();
                         texel.worldNormal = n;
                         texel.covered     = true;
-                        texel.bufferIndex = b;
+                        texel.filled      = true;
                     }
                 }
             }
@@ -686,6 +712,19 @@ void LightmapBaker::rasterizeTexels(MeshLightmap& lightmap)
     for (const auto& tx : lightmap.texels)
         if (tx.covered) ++coveredCount;
 
+    // Real texels per metre. Not the density that was asked for: xatlas packs in
+    // OBJECT units, so a scaled prop differs from it, and so does any mesh the
+    // Res cap made coarser.
+    double area = 0.0;
+    for (const auto& buf : lightmap.buffers)
+        for (size_t i = 0; i + 2 < buf.indices.size(); i += 3)
+        {
+            const vector3df& a = buf.vertices[buf.indices[i]].worldPos;
+            area += 0.5 * (buf.vertices[buf.indices[i + 1]].worldPos - a)
+                .crossProduct(buf.vertices[buf.indices[i + 2]].worldPos - a).getLength();
+        }
+    lightmap.worldDensity = area > 1e-9 ? static_cast<float>(std::sqrt(coveredCount / area)) : 1.0f;
+
     spdlog::info("LightmapBaker: rasterized {} / {} texels covered ({:.1f}%)",
                  coveredCount, lightmap.texels.size(),
                  100.0f * coveredCount / std::max<uint32_t>(1, static_cast<uint32_t>(lightmap.texels.size())));
@@ -693,137 +732,247 @@ void LightmapBaker::rasterizeTexels(MeshLightmap& lightmap)
 
 // ---------------------------------------------------------------------------
 // Phase 4b: blurLightmap — separable Gaussian blur over covered texels.
-// Smooths hard shadow edges in texel space without touching seam/uncovered
-// texels, so dilation still fills chart borders cleanly afterwards.
+// Smooths shadow edges in texel space without touching seam/uncovered texels,
+// so dilation still fills chart borders cleanly afterwards. Runs on the direct
+// light only: every channel is a linear sum, so blurring them alike keeps the
+// stored direction consistent with the stored light.
 // ---------------------------------------------------------------------------
 void LightmapBaker::blurLightmap(MeshLightmap& lightmap, uint32_t radius)
 {
     if (radius == 0) return;
 
-    const uint32_t W = lightmap.width;
-    const uint32_t H = lightmap.height;
+    const int W = static_cast<int>(lightmap.width);
+    const int H = static_cast<int>(lightmap.height);
+    const int C = MeshLightmap::kChannels;
 
-    // Build a 1-D Gaussian kernel of size (2*radius+1).
-    const int kSize = (int)(radius * 2) + 1;
+    // 1-D Gaussian kernel of size (2*radius+1).
+    const int r     = static_cast<int>(radius);
+    const int kSize = r * 2 + 1;
     std::vector<float> kernel(kSize);
-    const float sigma = (float)radius * 0.5f;
-    float kSum = 0.0f;
+    const float sigma = static_cast<float>(radius) * 0.5f;
     for (int k = 0; k < kSize; k++)
     {
-        const float d = (float)(k - (int)radius);
+        const float d = static_cast<float>(k - r);
         kernel[k] = std::exp(-d * d / (2.0f * sigma * sigma));
-        kSum += kernel[k];
     }
-    for (float& w : kernel) w /= kSum;
 
-    std::vector<float> temp(W * H * 3, 0.0f);
+    std::vector<float> temp(lightmap.pixels.size(), 0.0f);
 
-    // Horizontal pass: pixels → temp
-    for (uint32_t y = 0; y < H; y++)
+    auto pass = [&](const std::vector<float>& src, std::vector<float>& dst, bool horizontal)
     {
-        for (uint32_t x = 0; x < W; x++)
+        const std::function<void(size_t)> row = [&](size_t yy)
         {
-            if (!lightmap.texels[y * W + x].covered) continue;
-            float r = 0.0f, g = 0.0f, b = 0.0f, wTotal = 0.0f;
-            for (int k = 0; k < kSize; k++)
+            const int y = static_cast<int>(yy);
+            for (int x = 0; x < W; x++)
             {
-                const int sx = (int)x + k - (int)radius;
-                if (sx < 0 || sx >= (int)W) continue;
-                if (!lightmap.texels[y * W + sx].covered) continue;
-                const float w = kernel[k];
-                r += lightmap.pixels[(y * W + sx) * 3 + 0] * w;
-                g += lightmap.pixels[(y * W + sx) * 3 + 1] * w;
-                b += lightmap.pixels[(y * W + sx) * 3 + 2] * w;
-                wTotal += w;
+                const size_t at = static_cast<size_t>(y) * W + x;
+                if (!lightmap.texels[at].covered) continue;
+                float sum[MeshLightmap::kChannels] = {};
+                float wTotal = 0.0f;
+                for (int k = 0; k < kSize; k++)
+                {
+                    const int sx = horizontal ? x + k - r : x;
+                    const int sy = horizontal ? y : y + k - r;
+                    if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+                    const size_t from = static_cast<size_t>(sy) * W + sx;
+                    if (!lightmap.texels[from].covered) continue;
+                    for (int c = 0; c < C; c++)
+                        sum[c] += src[from * C + c] * kernel[k];
+                    wTotal += kernel[k];
+                }
+                for (int c = 0; c < C; c++)
+                    dst[at * C + c] = sum[c] / wTotal;   // the texel itself always counts
             }
-            if (wTotal > 0.0f)
-            {
-                temp[(y * W + x) * 3 + 0] = r / wTotal;
-                temp[(y * W + x) * 3 + 1] = g / wTotal;
-                temp[(y * W + x) * 3 + 2] = b / wTotal;
-            }
-        }
-    }
-
-    // Vertical pass: temp → pixels
-    for (uint32_t y = 0; y < H; y++)
-    {
-        for (uint32_t x = 0; x < W; x++)
-        {
-            if (!lightmap.texels[y * W + x].covered) continue;
-            float r = 0.0f, g = 0.0f, b = 0.0f, wTotal = 0.0f;
-            for (int k = 0; k < kSize; k++)
-            {
-                const int sy = (int)y + k - (int)radius;
-                if (sy < 0 || sy >= (int)H) continue;
-                if (!lightmap.texels[sy * W + x].covered) continue;
-                const float w = kernel[k];
-                r += temp[(sy * W + x) * 3 + 0] * w;
-                g += temp[(sy * W + x) * 3 + 1] * w;
-                b += temp[(sy * W + x) * 3 + 2] * w;
-                wTotal += w;
-            }
-            if (wTotal > 0.0f)
-            {
-                lightmap.pixels[(y * W + x) * 3 + 0] = r / wTotal;
-                lightmap.pixels[(y * W + x) * 3 + 1] = g / wTotal;
-                lightmap.pixels[(y * W + x) * 3 + 2] = b / wTotal;
-            }
-        }
-    }
+        };
+        runParallel(static_cast<size_t>(H), row);
+    };
+    pass(lightmap.pixels, temp, true);
+    pass(temp, lightmap.pixels, false);
 }
 
 // ---------------------------------------------------------------------------
 // Phase 5: Dilation
-// Expands covered texels into uncovered neighbours to eliminate seam gaps.
+// Grows the charts into the uncovered texels around them, so bilinear taps at a
+// chart edge never read black. Also overwrites texels that turned out to lie
+// inside other geometry (Texel::filled is false for those): they are black, and
+// would otherwise draw a dark line along every wall a prop is pushed into.
 // ---------------------------------------------------------------------------
 void LightmapBaker::dilate(MeshLightmap& lightmap, uint32_t passes)
 {
-    const uint32_t W = lightmap.width;
-    const uint32_t H = lightmap.height;
+    const int W = static_cast<int>(lightmap.width);
+    const int H = static_cast<int>(lightmap.height);
+    const int C = MeshLightmap::kChannels;
 
-    static const int dx[] = { 1, -1,  0,  0 };
-    static const int dy[] = { 0,  0,  1, -1 };
+    static const int dx[] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+    static const int dy[] = { 0, 0, 1, -1, 1, -1, 1, -1 };
 
+    std::vector<size_t> grown;
     for (uint32_t pass = 0; pass < passes; pass++)
     {
-        std::vector<MeshLightmap::Texel> next = lightmap.texels;
-        std::vector<float> nextPix = lightmap.pixels;
-
-        for (uint32_t y = 0; y < H; y++)
-        {
-            for (uint32_t x = 0; x < W; x++)
+        grown.clear();
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
             {
-                if (lightmap.texels[y * W + x].covered)
+                const size_t at = static_cast<size_t>(y) * W + x;
+                if (lightmap.texels[at].filled)
                     continue;
 
-                // Look for a covered neighbour
-                for (int d = 0; d < 4; d++)
+                float sum[MeshLightmap::kChannels] = {};
+                int   n = 0;
+                for (int d = 0; d < 8; d++)
                 {
-                    const int nx = static_cast<int>(x) + dx[d];
-                    const int ny = static_cast<int>(y) + dy[d];
-                    if (nx < 0 || ny < 0 || nx >= static_cast<int>(W) || ny >= static_cast<int>(H))
+                    const int nx = x + dx[d], ny = y + dy[d];
+                    if (nx < 0 || ny < 0 || nx >= W || ny >= H)
                         continue;
-
-                    const uint32_t nIdx = static_cast<uint32_t>(ny) * W + static_cast<uint32_t>(nx);
-                    if (!lightmap.texels[nIdx].covered)
+                    const size_t from = static_cast<size_t>(ny) * W + nx;
+                    if (!lightmap.texels[from].filled)
                         continue;
-
-                    const uint32_t dstIdx = y * W + x;
-                    next[dstIdx]          = lightmap.texels[nIdx];
-                    next[dstIdx].covered  = false; // mark as dilated, not baked
-
-                    nextPix[dstIdx * 3 + 0] = lightmap.pixels[nIdx * 3 + 0];
-                    nextPix[dstIdx * 3 + 1] = lightmap.pixels[nIdx * 3 + 1];
-                    nextPix[dstIdx * 3 + 2] = lightmap.pixels[nIdx * 3 + 2];
-                    break;
+                    for (int c = 0; c < C; c++)
+                        sum[c] += lightmap.pixels[from * C + c];
+                    ++n;
                 }
+                if (!n)
+                    continue;
+                for (int c = 0; c < C; c++)
+                    lightmap.pixels[at * C + c] = sum[c] / n;
+                grown.push_back(at);
             }
-        }
-
-        lightmap.texels = std::move(next);
-        lightmap.pixels = std::move(nextPix);
+        // Marked only now, so one pass grows exactly one texel.
+        for (size_t at : grown)
+            lightmap.texels[at].filled = true;
     }
+
+    for (auto& t : lightmap.texels)
+        t.filled = t.filled || t.covered;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: Encode
+//
+// One RGBA8 texture holds everything, so nothing about how a lightmap is saved,
+// loaded or bound had to change. Top to bottom:
+//
+//   LIGHT      RGB = E, sRGB-encoded and divided by a per-texture scale;
+//              A = 1 / scale. Alpha so a bake may exceed 1.0; CONSTANT across
+//              the texture, so bilinear taps and mips reconstruct it exactly,
+//              unlike a per-texel RGBM multiplier.
+//   DIRECTION  at 1/div of the resolution. RGB = direction of the light,
+//              scaled by how directional it is (1 = one lamp, 0 = from all
+//              round), packed * 0.5 + 0.5. A = ambient occlusion, which the
+//              shader multiplies onto the scene's LIVE ambient colour.
+//
+// The direction is in OBJECT space, so gl_ModelViewMatrix takes it to view
+// space and it stays right on an entity that has been turned since the bake.
+//
+// Shaders tell this layout from an older bake by the lightmap UV itself: V is
+// raised by 2 + log2(div). The texture wraps, so a shader that knows nothing of
+// the direction still reads the right light, and the marker is saved with the
+// UVs. With f = fract(V):
+//   light at (u, f), direction at (u / div, div / (div + 1) + f / div).
+// See decodeLightmap() in phong_perpixel.frag.
+// ---------------------------------------------------------------------------
+void LightmapBaker::encode(MeshLightmap& lightmap, uint32_t div)
+{
+    const int W = static_cast<int>(lightmap.width);
+    const int H = static_cast<int>(lightmap.height);
+    const int C = MeshLightmap::kChannels;
+    const int D = static_cast<int>(div);
+
+    // Gutter rows, so a tap near one part's edge never reads the other part.
+    const int gutter = 2 * D;
+    const int outW   = ((W + D - 1) / D) * D;
+    const int lightH = ((H + 2 * gutter + D - 1) / D) * D;
+    const int dirH   = lightH / D;
+    const int outH   = lightH + dirH;
+
+    float peak = 0.0f;
+    for (size_t i = 0; i < lightmap.texels.size(); ++i)
+        for (int c = 0; c < 3; ++c)
+            peak = std::max(peak, lightmap.pixels[i * C + c]);
+
+    // Quantise 1/scale to the byte we can actually store, then encode against
+    // the value that byte decodes to, so encode and decode agree exactly.
+    // TRUNCATE rather than round: that can only make scale LARGER than peak, so
+    // the brightest texel never clips.
+    const uint32_t invScaleByte = (peak > 1.0f)
+        ? static_cast<uint32_t>(irr::core::clamp(static_cast<int>(255.0f / peak), 1, 255))
+        : 255u;
+    const float scale = 255.0f / static_cast<float>(invScaleByte);
+    lightmap.peak = peak;
+
+    lightmap.encoded.assign(static_cast<size_t>(outW) * outH, 0u);
+    lightmap.encodedWidth  = static_cast<uint32_t>(outW);
+    lightmap.encodedHeight = static_cast<uint32_t>(outH);
+
+    auto srgb = [scale](float v)
+    {
+        const float e = std::pow(irr::core::clamp(v / scale, 0.0f, 1.0f), 1.0f / 2.2f);
+        return static_cast<uint32_t>(e * 255.0f + 0.5f);
+    };
+
+    const std::function<void(size_t)> lightRow = [&](size_t y)
+    {
+        const int sy = irr::core::clamp(static_cast<int>(y) - gutter, 0, H - 1);
+        for (int x = 0; x < outW; ++x)
+        {
+            const float* p = &lightmap.pixels[(static_cast<size_t>(sy) * W + std::min(x, W - 1)) * C];
+            lightmap.encoded[y * outW + x] =
+                (invScaleByte << 24) | (srgb(p[0]) << 16) | (srgb(p[1]) << 8) | srgb(p[2]);
+        }
+    };
+    runParallel(static_cast<size_t>(lightH), lightRow);
+
+    auto pack = [](float v)
+    { return static_cast<uint32_t>(irr::core::clamp(v * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f); };
+
+    const std::function<void(size_t)> dirRow = [&](size_t yy)
+    {
+        for (int x = 0; x < outW; ++x)
+        {
+            // Average the texels this cell covers. The strip right of the map
+            // is unused; it repeats the last column to keep mips clean.
+            const int cx = std::min(x, outW / D - 1);
+            float sum[MeshLightmap::kChannels] = {};
+            int   n = 0;
+            for (int j = 0; j < D; ++j)
+                for (int i = 0; i < D; ++i)
+                {
+                    const int sx = std::min(cx * D + i, W - 1);
+                    const int sy = irr::core::clamp(static_cast<int>(yy) * D + j - gutter, 0, H - 1);
+                    const size_t at = static_cast<size_t>(sy) * W + sx;
+                    if (!lightmap.texels[at].filled)
+                        continue;
+                    for (int c = 0; c < C; ++c)
+                        sum[c] += lightmap.pixels[at * C + c];
+                    ++n;
+                }
+
+            uint32_t out = 0xFF808080u;     // no direction, unoccluded
+            if (n)
+            {
+                const float lum = baketrace::luminance(vector3df(sum[0], sum[1], sum[2]));
+                vector3df   d(sum[3], sum[4], sum[5]);
+                const float w = lum > 1e-7f ? std::min(d.getLength() / lum, 1.0f) : 0.0f;
+                lightmap.worldToObject.rotateVect(d);
+                d.normalize();
+                d *= w;
+                const uint32_t ao = static_cast<uint32_t>(
+                    irr::core::clamp(sum[6] / n, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out = (ao << 24) | (pack(d.X) << 16) | (pack(d.Y) << 8) | pack(d.Z);
+            }
+            lightmap.encoded[(lightH + yy) * outW + x] = out;
+        }
+    };
+    runParallel(static_cast<size_t>(dirH), dirRow);
+
+    // Point the mesh at the new layout.
+    const float marker = 2.0f + (D == 1 ? 0.0f : D == 2 ? 1.0f : 2.0f);
+    for (auto& buffer : lightmap.buffers)
+        for (auto& v : buffer.vertices)
+        {
+            v.uv2.X = v.uv2.X * W / outW;
+            v.uv2.Y = marker + (gutter + v.uv2.Y * H) / outH;
+        }
 }
 
 // ---------------------------------------------------------------------------
@@ -834,101 +983,23 @@ irr::video::ITexture* LightmapBaker::uploadLightmap(
     MeshLightmap&       lightmap,
     const std::string&  name)
 {
-    const uint32_t W = lightmap.width;
-    const uint32_t H = lightmap.height;
+    const uint32_t W = lightmap.encodedWidth;
+    const uint32_t H = lightmap.encodedHeight;
 
-    if (W == 0 || H == 0 || lightmap.pixels.empty())
+    if (lightmap.encoded.empty())
     {
         spdlog::error("LightmapBaker::uploadLightmap: lightmap has no pixel data");
         return nullptr;
     }
 
-    // Create a software image (RGBA8) and copy float pixels into it
-    IImage* img = driver->createImage(
-        ECF_A8R8G8B8,
-        dimension2du(W, H));
-
+    // The image borrows our memory; addTexture copies out of it.
+    IImage* img = driver->createImageFromData(ECF_A8R8G8B8, dimension2du(W, H),
+                                              lightmap.encoded.data(), true, false);
     if (!img)
     {
         spdlog::error("LightmapBaker::uploadLightmap: failed to create IImage");
         return nullptr;
     }
-
-    // --- Encoding (see the matching decode in phong_perpixel.frag) ---------
-    //
-    // Two problems with writing min(linear, 1.0) * 255 straight out, as this
-    // did:
-    //
-    //  1. The values were LINEAR, but the shader applied pow(texel, 2.2) as if
-    //     they were sRGB, so baked light was effectively raised to the 2.2 — a
-    //     half-lit texel read 0.21 instead of 0.5. (terrain_blend.frag read the
-    //     same PNG as linear and was the correct one of the two.) The fix is to
-    //     sRGB-ENCODE here, which also buys precision in the darks for the same
-    //     8 bits.
-    //  2. The clamp to 1.0 left no headroom: several overlapping lights, or any
-    //     light brighter than white, flattened into a solid ceiling, so there
-    //     was no bright range to drive a convincing highlight.
-    //
-    // So: divide by a scale that brings the brightest texel to 1.0, and store
-    // 1/scale in ALPHA. Alpha is used because it needs no format or container
-    // change -- the three persistence paths (entity, brush chunk, prop) all
-    // round-trip RGBA8 already, ETCF_ALWAYS_32_BIT is set and
-    // ETCF_NO_ALPHA_CHANNEL never is, and CImageWriterPNG writes
-    // PNG_COLOR_TYPE_RGB_ALPHA for A8R8G8B8.
-    //
-    // The scale is CONSTANT across the texture, unlike a per-texel RGBM
-    // multiplier, so bilinear taps and mip levels interpolate it exactly. A
-    // lightmap is magnified most of the time, which is RGBM's worst case.
-    //
-    // scale == 1 encodes as alpha 255, which is what every map baked before
-    // this change already stores -- so those keep decoding exactly as they did
-    // (still linear-written, hence still dark; they need a re-bake).
-    float peak = 0.0f;
-    for (float v : lightmap.pixels)
-        peak = std::max(peak, v);
-
-    // Quantise 1/scale to the byte we can actually store, then encode against
-    // the value that byte decodes to, so encode and decode agree exactly.
-    // TRUNCATE rather than round: that can only make scale LARGER than peak, so
-    // the brightest texel never clips against the std::min below. Rounding to
-    // nearest would land just under peak half the time (peak 2.0 -> byte 128 ->
-    // scale 1.992) and flat-top the highlight it exists to preserve.
-    // A bake peaking above 255 still clips, which the min() keeps safe.
-    const u32   invScaleByte = (peak > 1.0f)
-        ? static_cast<u32>(irr::core::clamp(
-              static_cast<int>(255.0f / peak), 1, 255))
-        : 255u;
-    const float scale = 255.0f / static_cast<float>(invScaleByte);
-
-    for (uint32_t y = 0; y < H; y++)
-    {
-        for (uint32_t x = 0; x < W; x++)
-        {
-            const uint32_t idx = y * W + x;
-            const float r = std::min(lightmap.pixels[idx * 3 + 0] / scale, 1.0f);
-            const float g = std::min(lightmap.pixels[idx * 3 + 1] / scale, 1.0f);
-            const float b = std::min(lightmap.pixels[idx * 3 + 2] / scale, 1.0f);
-
-            // Linear -> sRGB. The shader's pow(x, 2.2) is the inverse.
-            const float er = std::pow(r, 1.0f / 2.2f);
-            const float eg = std::pow(g, 1.0f / 2.2f);
-            const float eb = std::pow(b, 1.0f / 2.2f);
-
-            // Round, don't truncate (the old code truncated): same cost, about
-            // half the quantisation error, and it matters more now that the
-            // encoded value is sRGB and one byte covers a wider linear range.
-            img->setPixel(x, y,
-                SColor(
-                    invScaleByte,
-                    static_cast<u32>(er * 255.0f + 0.5f),
-                    static_cast<u32>(eg * 255.0f + 0.5f),
-                    static_cast<u32>(eb * 255.0f + 0.5f)));
-        }
-    }
-
-    if (scale > 1.0f)
-        spdlog::info("LightmapBaker::uploadLightmap: '{}' peak {:.2f}, stored at 1/{:.2f}",
-                     name, peak, scale);
 
     ITexture* tex = driver->addTexture(name.c_str(), img);
     img->drop();
@@ -939,7 +1010,7 @@ irr::video::ITexture* LightmapBaker::uploadLightmap(
     {
         // The texture quality setting caps Driver->MaxTextureSize, and a
         // lightmap goes up through the ordinary addTexture path, so a high Res
-        // can come back smaller than it was baked at. Harmless - UV2 is
+        // can come back smaller than it was baked at. Harmless - every UV is
         // normalised, so it just renders softer - but say so, or someone will
         // raise Res and wonder why nothing sharpened.
         const core::dimension2du got = tex->getSize();
@@ -948,7 +1019,8 @@ irr::video::ITexture* LightmapBaker::uploadLightmap(
                          "- the texture quality setting is capping it (r_texquality full to lift)",
                          name, W, H, got.Width, got.Height);
         else
-            spdlog::info("LightmapBaker::uploadLightmap: uploaded '{}' ({}x{})", name, W, H);
+            spdlog::info("LightmapBaker::uploadLightmap: uploaded '{}' ({}x{}, peak {:.3f})",
+                         name, W, H, lightmap.peak);
     }
 
     lightmap.texture = tex;
@@ -956,240 +1028,94 @@ irr::video::ITexture* LightmapBaker::uploadLightmap(
 }
 
 // ---------------------------------------------------------------------------
-// Shadow ray helpers — thread-safe, no Irrlicht state involved
+// Collecting the scene for the tracer — main thread only
 // ---------------------------------------------------------------------------
+namespace {
 
-// Return the world-space position of vertex vi from any supported buffer type.
-static vector3df getVertexWorldPos(IMeshBuffer* buf, u32 vi, const matrix4& worldT)
+// Texture -> tracer index, alive only while a scene is being collected.
+struct CollectCache
 {
-    vector3df p;
-    switch (buf->getVertexType())
-    {
-    case EVT_STANDARD:
-        p = static_cast<const S3DVertex*>(buf->getVertices())[vi].Pos; break;
-    case EVT_2TCOORDS:
-        p = static_cast<const S3DVertex2TCoords*>(buf->getVertices())[vi].Pos; break;
-    case EVT_TANGENTS:
-        p = static_cast<const S3DVertexTangents*>(buf->getVertices())[vi].Pos; break;
-    default: break;
-    }
-    worldT.transformVect(p);
-    return p;
-}
-
-// Möller–Trumbore ray-triangle intersection.
-// Returns true if the ray from `orig` along unit `dir` hits `tri` at distance (0, maxDist).
-// On a hit, outU / outV are the barycentric weights of pointB / pointC.
-static bool rayHitsTriangle(
-    const vector3df&  orig,
-    const vector3df&  dir,
-    float             maxDist,
-    const triangle3df& tri,
-    float&            outU,
-    float&            outV)
-{
-    const vector3df edge1 = tri.pointB - tri.pointA;
-    const vector3df edge2 = tri.pointC - tri.pointA;
-    const vector3df h     = dir.crossProduct(edge2);
-    const float     a     = edge1.dotProduct(h);
-
-    if (std::fabs(a) < 1e-7f) return false; // ray parallel to triangle
-
-    const float     f = 1.0f / a;
-    const vector3df s = orig - tri.pointA;
-    const float     u = f * s.dotProduct(h);
-    if (u < 0.0f || u > 1.0f) return false;
-
-    const vector3df q = s.crossProduct(edge1);
-    const float     v = f * dir.dotProduct(q);
-    if (v < 0.0f || u + v > 1.0f) return false;
-
-    const float t = f * edge2.dotProduct(q);
-    outU = u;
-    outV = v;
-    return t > 1e-4f && t < maxDist;
-}
-
-// ---------------------------------------------------------------------------
-// BVH for O(log N) shadow ray testing
-// ---------------------------------------------------------------------------
-
-struct BvhNode
-{
-    vector3df aabbMin;
-    vector3df aabbMax;
-    int       leftChild  = -1; // >= 0 on internal nodes
-    int       rightChild = -1;
-    int       triFirst   =  0; // leaf: first index into BvhAccel::triIdx
-    int       triCount   =  0; // > 0 on leaves, 0 on internal nodes
+    std::unordered_map<const ITexture*, int> mask, color;
 };
 
-struct BvhAccel
+// A texture shrunk to ColorMap::kMaxDim, averaging up to 4x4 samples per cell
+// in linear light.
+bool readColorMap(ITexture* texture, baketrace::ColorMap& out)
 {
-    std::vector<BvhNode> nodes;
-    std::vector<int>     triIdx; // reordered indices into Occluders::tris
-};
+    if (!texture)
+        return false;
+    const uint32_t maxDim = baketrace::ColorMap::kMaxDim;
+    const uint32_t width  = texture->getSize().Width;
+    const uint32_t height = texture->getSize().Height;
+    if (!width || !height || texture->getColorFormat() != ECF_A8R8G8B8)
+        return false;
 
-static int buildBvhNode(
-    BvhAccel&                       accel,
-    const std::vector<triangle3df>& tris,
-    int start, int end)
-{
-    const int nodeIdx = static_cast<int>(accel.nodes.size());
-    accel.nodes.push_back(BvhNode{});
+    const u8* bytes = static_cast<const u8*>(texture->lock(ETLM_READ_ONLY, 0));
+    if (!bytes)
+        return false;
+    const uint32_t pitch  = texture->getPitch();
+    const float*   linear = baketrace::srgbToLinearTable();
 
-    // Compute AABB of all triangles in [start, end)
-    vector3df aabbMin( 1e30f,  1e30f,  1e30f);
-    vector3df aabbMax(-1e30f, -1e30f, -1e30f);
-    for (int i = start; i < end; i++)
-    {
-        const triangle3df& t = tris[accel.triIdx[i]];
-        aabbMin.X = std::min({aabbMin.X, t.pointA.X, t.pointB.X, t.pointC.X});
-        aabbMin.Y = std::min({aabbMin.Y, t.pointA.Y, t.pointB.Y, t.pointC.Y});
-        aabbMin.Z = std::min({aabbMin.Z, t.pointA.Z, t.pointB.Z, t.pointC.Z});
-        aabbMax.X = std::max({aabbMax.X, t.pointA.X, t.pointB.X, t.pointC.X});
-        aabbMax.Y = std::max({aabbMax.Y, t.pointA.Y, t.pointB.Y, t.pointC.Y});
-        aabbMax.Z = std::max({aabbMax.Z, t.pointA.Z, t.pointB.Z, t.pointC.Z});
-    }
-    accel.nodes[nodeIdx].aabbMin = aabbMin;
-    accel.nodes[nodeIdx].aabbMax = aabbMax;
-
-    const int count = end - start;
-    if (count <= 8) // leaf
-    {
-        accel.nodes[nodeIdx].triFirst = start;
-        accel.nodes[nodeIdx].triCount = count;
-        return nodeIdx;
-    }
-
-    // Split along the longest AABB axis at the centroid median
-    const vector3df extent = aabbMax - aabbMin;
-    int axis = 0;
-    if (extent.Y > extent.X) axis = 1;
-    if (extent.Z > (axis == 0 ? extent.X : extent.Y)) axis = 2;
-
-    const int mid = (start + end) / 2;
-    std::nth_element(
-        accel.triIdx.begin() + start,
-        accel.triIdx.begin() + mid,
-        accel.triIdx.begin() + end,
-        [&](int a, int b)
+    out.width  = std::min(width,  maxDim);
+    out.height = std::min(height, maxDim);
+    out.rgb.resize(static_cast<size_t>(out.width) * out.height * 3);
+    for (uint32_t y = 0; y < out.height; ++y)
+        for (uint32_t x = 0; x < out.width; ++x)
         {
-            const triangle3df& ta = tris[a];
-            const triangle3df& tb = tris[b];
-            const float ca = axis == 0 ? (ta.pointA.X + ta.pointB.X + ta.pointC.X)
-                           : axis == 1 ? (ta.pointA.Y + ta.pointB.Y + ta.pointC.Y)
-                                       : (ta.pointA.Z + ta.pointB.Z + ta.pointC.Z);
-            const float cb = axis == 0 ? (tb.pointA.X + tb.pointB.X + tb.pointC.X)
-                           : axis == 1 ? (tb.pointA.Y + tb.pointB.Y + tb.pointC.Y)
-                                       : (tb.pointA.Z + tb.pointB.Z + tb.pointC.Z);
-            return ca < cb;
-        });
-
-    const int left  = buildBvhNode(accel, tris, start, mid);
-    const int right = buildBvhNode(accel, tris, mid,   end);
-    accel.nodes[nodeIdx].leftChild  = left;
-    accel.nodes[nodeIdx].rightChild = right;
-    // triCount stays 0 (internal node marker)
-    return nodeIdx;
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 4; ++i)
+                {
+                    const uint32_t sx = static_cast<uint32_t>((x + (i + 0.5f) * 0.25f) * width  / out.width);
+                    const uint32_t sy = static_cast<uint32_t>((y + (j + 0.5f) * 0.25f) * height / out.height);
+                    const u32 c = reinterpret_cast<const u32*>(bytes + static_cast<size_t>(sy) * pitch)[sx];
+                    r += linear[(c >> 16) & 255]; g += linear[(c >> 8) & 255]; b += linear[c & 255];
+                }
+            uint8_t* o = &out.rgb[(static_cast<size_t>(y) * out.width + x) * 3];
+            const float v[3] = { r, g, b };
+            for (int k = 0; k < 3; ++k)
+                o[k] = static_cast<uint8_t>(std::pow(v[k] / 16.0f, 1.0f / 2.2f) * 255.0f + 0.5f);
+        }
+    texture->unlock();
+    return true;
 }
 
-static BvhAccel buildBvh(const std::vector<triangle3df>& tris)
+int colorMapFor(baketrace::Scene& scene, CollectCache& cache, ITexture* tex)
 {
-    BvhAccel accel;
-    if (tris.empty()) return accel;
+    if (!tex)
+        return -1;
+    const auto cached = cache.color.find(tex);
+    if (cached != cache.color.end())
+        return cached->second;
 
-    const int N = static_cast<int>(tris.size());
-    accel.nodes.reserve(N * 2); // 2N-1 nodes worst case
-    accel.triIdx.resize(N);
-    std::iota(accel.triIdx.begin(), accel.triIdx.end(), 0);
-
-    buildBvhNode(accel, tris, 0, N);
-    return accel;
-}
-
-// Ray-AABB slab test using precomputed inverse direction.
-static bool rayHitsAABB(
-    const vector3df& orig, const vector3df& invDir, float maxDist,
-    const vector3df& aabbMin, const vector3df& aabbMax)
-{
-    float tmin = 0.0f, tmax = maxDist;
-
-    auto testSlab = [&](float o, float id, float lo, float hi)
+    int index = -1;
+    baketrace::ColorMap map;
+    if (readColorMap(tex, map))
     {
-        float t0 = (lo - o) * id, t1 = (hi - o) * id;
-        if (t0 > t1) std::swap(t0, t1);
-        tmin = std::max(tmin, t0);
-        tmax = std::min(tmax, t1);
-    };
-    testSlab(orig.X, invDir.X, aabbMin.X, aabbMax.X);
-    testSlab(orig.Y, invDir.Y, aabbMin.Y, aabbMax.Y);
-    testSlab(orig.Z, invDir.Z, aabbMin.Z, aabbMax.Z);
-    return tmin <= tmax;
-}
-
-// ---------------------------------------------------------------------------
-// Occluders — everything that blocks light, with alpha cut-outs
-// ---------------------------------------------------------------------------
-
-// A cut-out texture's alpha, copied to the CPU on the main thread so worker
-// threads can test shadow-ray hits against it (leaf cards, grass).
-struct AlphaMask
-{
-    uint32_t             width  = 0;
-    uint32_t             height = 0;
-    uint8_t              cutoff = 128;  // texels below this let light through
-    std::vector<uint8_t> alpha;         // row 0 = top (Irrlicht UV v = 0)
-};
-
-// Per-triangle alpha lookup, parallel to Occluders::tris.
-struct TriAlpha
-{
-    int       mask = -1;                // index into Occluders::masks; -1 = opaque
-    vector2df uvA, uvB, uvC;            // diffuse UVs, only set when mask >= 0
-};
-
-struct LightmapBaker::Occluders
-{
-    std::vector<triangle3df> tris;
-    std::vector<TriAlpha>    triAlpha;  // same size as tris
-    std::vector<AlphaMask>   masks;
-    BvhAccel                 bvh;       // build with buildBvh(tris) once collection is done
-
-    // Collection-time cache (main thread): mask index per texture, -1 = opaque.
-    std::unordered_map<const ITexture*, int> maskByTexture;
-};
-
-// True when the hit point (barycentrics u, v) lands on an opaque texel.
-static bool alphaBlocks(const AlphaMask& m, const TriAlpha& ta, float u, float v)
-{
-    const float w = 1.0f - u - v;
-    float x = ta.uvA.X * w + ta.uvB.X * u + ta.uvC.X * v;
-    float y = ta.uvA.Y * w + ta.uvB.Y * u + ta.uvC.Y * v;
-    x -= std::floor(x);   // repeat wrap, like the material samplers
-    y -= std::floor(y);
-    const uint32_t px = std::min(static_cast<uint32_t>(x * static_cast<float>(m.width)),  m.width  - 1);
-    const uint32_t py = std::min(static_cast<uint32_t>(y * static_cast<float>(m.height)), m.height - 1);
-    return m.alpha[static_cast<size_t>(py) * m.width + px] >= m.cutoff;
+        index = static_cast<int>(scene.colors.size());
+        scene.colors.push_back(std::move(map));
+    }
+    cache.color[tex] = index;
+    return index;
 }
 
 // Mask index for a material, or -1 when it is opaque. Only materials that
 // render as cut-outs (ShaderMaterialManager::cutoutRef > 0) get one, and only
 // when their texture really has texels below the cut-off: bark on the foliage
-// shader is RGB and costs nothing. Main thread only (reads texture memory).
-static int alphaMaskFor(LightmapBaker::Occluders& occ, const SMaterial& material)
+// shader is RGB and costs nothing.
+int alphaMaskFor(baketrace::Scene& scene, CollectCache& cache, const SMaterial& material)
 {
     const float ref = ShaderMaterialManager::cutoutRef(material);
     ITexture*   tex = material.getTexture(0);
     if (ref <= 0.0f || !tex)
         return -1;
 
-    auto cached = occ.maskByTexture.find(tex);
-    if (cached != occ.maskByTexture.end())
+    const auto cached = cache.mask.find(tex);
+    if (cached != cache.mask.end())
         return cached->second;
 
     int index = -1;
-    AlphaMask m;
+    baketrace::AlphaMask m;
     // 1024 is plenty for a shadow: a lightmap texel covers far more than one
     // texel of a leaf texture.
     if (FoliagePrep::readAlpha(tex, 1024, m.alpha, m.width, m.height) && !m.alpha.empty())
@@ -1198,22 +1124,23 @@ static int alphaMaskFor(LightmapBaker::Occluders& occ, const SMaterial& material
         const uint8_t cutoff = m.cutoff;
         if (std::any_of(m.alpha.begin(), m.alpha.end(), [cutoff](uint8_t a) { return a < cutoff; }))
         {
-            index = static_cast<int>(occ.masks.size());
-            occ.masks.push_back(std::move(m));
+            index = static_cast<int>(scene.masks.size());
+            scene.masks.push_back(std::move(m));
         }
     }
-    occ.maskByTexture[tex] = index;
+    cache.mask[tex] = index;
     return index;
 }
 
 // Appends every triangle of `mesh` (transformed by worldT) as an occluder.
 // `materialNode` supplies per-buffer materials — node materials are what is
 // rendered (props can override textures); null falls back to the buffer's own.
-static void appendOccluderMesh(
-    LightmapBaker::Occluders& occ,
-    IMesh*                    mesh,
-    const matrix4&            worldT,
-    ISceneNode*               materialNode)
+void appendOccluderMesh(
+    baketrace::Scene& scene,
+    CollectCache&     cache,
+    IMesh*            mesh,
+    const matrix4&    worldT,
+    ISceneNode*       materialNode)
 {
     if (!mesh)
         return;
@@ -1224,23 +1151,46 @@ static void appendOccluderMesh(
         const u32 indexCount = buf->getIndexCount();
         const SMaterial& mat = (materialNode && b < materialNode->getMaterialCount())
             ? materialNode->getMaterial(b) : buf->getMaterial();
-        const int mask = alphaMaskFor(occ, mat);
+
+        baketrace::Material m;
+        m.mask     = alphaMaskFor(scene, cache, mat);
+        m.albedo   = colorMapFor(scene, cache, mat.getTexture(SLOT_DIFFUSE));
+        m.emission = colorMapFor(scene, cache, mat.getTexture(SLOT_EMISSION));
+        const int material = static_cast<int>(scene.materials.size());
+        scene.materials.push_back(m);
 
         auto addTri = [&](u32 i0, u32 i1, u32 i2)
         {
-            occ.tris.push_back({
-                getVertexWorldPos(buf, i0, worldT),
-                getVertexWorldPos(buf, i1, worldT),
-                getVertexWorldPos(buf, i2, worldT) });
-            TriAlpha ta;
-            if (mask >= 0)
-            {
-                ta.mask = mask;
-                ta.uvA  = buf->getTCoords(i0);
-                ta.uvB  = buf->getTCoords(i1);
-                ta.uvC  = buf->getTCoords(i2);
-            }
-            occ.triAlpha.push_back(ta);
+            vector3df p0 = buf->getPosition(i0), p1 = buf->getPosition(i1), p2 = buf->getPosition(i2);
+            worldT.transformVect(p0);
+            worldT.transformVect(p1);
+            worldT.transformVect(p2);
+
+            baketrace::TriIsect tri;
+            tri.a    = p0;
+            tri.e1   = p1 - p0;
+            tri.e2   = p2 - p0;
+            tri.info = static_cast<int>(scene.info.size());
+            tri.mask = m.mask;
+
+            baketrace::TriInfo info;
+            info.normal = tri.e1.crossProduct(tri.e2);
+            if (info.normal.getLengthSQ() <= 0.0f)
+                return;                 // degenerate: blocks nothing, has no side
+            info.normal.normalize();
+            // Winding is not trusted (mirrored transforms flip it); the vertex
+            // normals say which side is the outside.
+            vector3df vn = buf->getNormal(i0) + buf->getNormal(i1) + buf->getNormal(i2);
+            worldT.rotateVect(vn);
+            if (vn.dotProduct(info.normal) < 0.0f)
+                info.normal = -info.normal;
+            info.uvA      = buf->getTCoords(i0);
+            info.uvB      = buf->getTCoords(i1);
+            info.uvC      = buf->getTCoords(i2);
+            info.material = material;
+
+            scene.tris.push_back(tri);
+            scene.info.push_back(info);
         };
 
         if (buf->getIndexType() == EIT_16BIT)
@@ -1256,179 +1206,423 @@ static void appendOccluderMesh(
     }
 }
 
-// BVH traversal — returns true if any triangle occludes the path orig→light.
-// A hit on a cut-out triangle only counts where its texture is opaque.
-static bool rayHitsScene(
-    const vector3df&                  orig,
-    const vector3df&                  dir,
-    float                             maxDist,
-    const LightmapBaker::Occluders&   occ)
+// Mixes a target's name into the texel seeds, so neighbouring lightmaps do not
+// repeat each other's noise.
+uint32_t seedFor(const std::string& name)
 {
-    const BvhAccel& accel = occ.bvh;
-    if (accel.nodes.empty()) return false;
-
-    const vector3df invDir(
-        dir.X != 0.0f ? 1.0f / dir.X : 1e30f,
-        dir.Y != 0.0f ? 1.0f / dir.Y : 1e30f,
-        dir.Z != 0.0f ? 1.0f / dir.Z : 1e30f);
-
-    int stack[64], top = 0;
-    stack[top++] = 0; // root
-
-    while (top > 0)
-    {
-        const BvhNode& node = accel.nodes[stack[--top]];
-
-        if (!rayHitsAABB(orig, invDir, maxDist, node.aabbMin, node.aabbMax))
-            continue;
-
-        if (node.triCount > 0) // leaf
-        {
-            for (int i = 0; i < node.triCount; i++)
-            {
-                const int ti = accel.triIdx[node.triFirst + i];
-                float u, v;
-                if (!rayHitsTriangle(orig, dir, maxDist, occ.tris[ti], u, v))
-                    continue;
-                const TriAlpha& ta = occ.triAlpha[ti];
-                if (ta.mask >= 0 && !alphaBlocks(occ.masks[ta.mask], ta, u, v))
-                    continue;   // passed through a transparent texel
-                return true;
-            }
-        }
-        else // internal
-        {
-            stack[top++] = node.leftChild;
-            stack[top++] = node.rightChild;
-        }
-    }
-    return false;
+    uint32_t h = 2166136261u;
+    for (char c : name)
+        h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
+    return h;
 }
 
+baketrace::GatherSettings gatherSettings(const LightmapBaker::BakeSettings& s)
+{
+    baketrace::GatherSettings g;
+    g.rays      = static_cast<int>(s.indirectRays);
+    g.bounces   = static_cast<int>(s.bounces);
+    g.intensity = s.bounceIntensity;
+    g.aoRadius  = s.aoRadius;
+    g.bias      = s.shadowBias;
+    return g;
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
-// Phase 4: bake — direct lighting per texel
+// Phase 4: bake — direct light, one value per texel
 // ---------------------------------------------------------------------------
 void LightmapBaker::bake(
-    MeshLightmap&                              lightmap,
-    const std::vector<BakeLight>&              lights,
-    const Occluders&                           occluders,
-    const BakeSettings&                        settings)
+    MeshLightmap&           lightmap,
+    const baketrace::Scene& scene,
+    const BakeSettings&     settings,
+    uint32_t                seed)
 {
-    const uint32_t texelCount = static_cast<uint32_t>(lightmap.texels.size());
+    const int    C          = MeshLightmap::kChannels;
+    const size_t texelCount = lightmap.texels.size();
+    lightmap.pixels.assign(texelCount * C, 0.0f);
 
-    // Split texels evenly across hardware threads.
-    // Each thread writes to a disjoint slice of lightmap.pixels (indices [begin*3, end*3))
-    // and only reads occluders/lights — no locks needed. The BVH is built once
-    // per bake by the caller, not once per lightmap.
-    const uint32_t threadCount = g_bakePool
-        ? g_bakePool->size()
-        : std::max(1u, std::thread::hardware_concurrency());
-    const uint32_t chunk       = (texelCount + threadCount - 1) / threadCount;
-
-    auto bakeRange = [&](uint32_t begin, uint32_t end)
+    // Small blocks handed out as threads free up: lit and shadowed regions
+    // differ several times over in cost.
+    const size_t block = 2048;
+    const std::function<void(size_t)> job = [&](size_t b)
     {
-        for (uint32_t i = begin; i < end; i++)
+        const size_t end = std::min(texelCount, (b + 1) * block);
+        int done = 0;
+        for (size_t i = b * block; i < end; ++i)
         {
             const MeshLightmap::Texel& texel = lightmap.texels[i];
             if (!texel.covered)
                 continue;
+            float* p = &lightmap.pixels[i * C];
 
-            // Offset start point along normal to avoid self-intersection
-            const vector3df rayOrigin = texel.worldPos + texel.worldNormal * settings.shadowBias;
-
-            float accumR = 0.0f, accumG = 0.0f, accumB = 0.0f;
-
-            for (const BakeLight& light : lights)
-            {
-                // Directional area light: uniform parallel rays, no distance falloff
-                if (light.type == 2) // LT_AREA
-                {
-                    const vector3df L = -light.direction; // rays travel opposite to facing dir
-                    const float NdotL = texel.worldNormal.dotProduct(L);
-                    if (NdotL <= 0.0f)
-                        continue;
-                    if (rayHitsScene(rayOrigin, L, 1e6f, occluders))
-                        continue;
-                    accumR += light.color.r * NdotL;
-                    accumG += light.color.g * NdotL;
-                    accumB += light.color.b * NdotL;
-                    continue;
-                }
-
-                const vector3df toLight = light.position - rayOrigin;
-                const float     distSq  = toLight.getLengthSQ();
-                const float     dist    = std::sqrt(distSq);
-
-                // Outside light radius — skip
-                const float radSq = light.radius * light.radius;
-                if (distSq >= radSq)
-                    continue;
-
-                const vector3df L = toLight / dist; // normalised direction to light
-
-                // N·L — back-face check
-                const float NdotL = texel.worldNormal.dotProduct(L);
-                if (NdotL <= 0.0f)
-                    continue;
-
-                // Spot-light cone check (type 1 = LT_SPOT)
-                if (light.type == 1)
-                {
-                    const float cosOuter = std::cos(irr::core::DEGTORAD * light.outerCone);
-                    const vector3df fromLight = -L;
-                    if (fromLight.dotProduct(light.direction) < cosOuter)
-                        continue;
-                }
-
-                if (rayHitsScene(rayOrigin, L, dist, occluders))
-                    continue; // texel is in shadow for this light
-
-                // Quadratic attenuation matching the dynamic shader
-                const float atten = irr::core::clamp(1.0f - distSq / radSq, 0.0f, 1.0f);
-
-                accumR += light.color.r * NdotL * atten;
-                accumG += light.color.g * NdotL * atten;
-                accumB += light.color.b * NdotL * atten;
-            }
-
-            lightmap.pixels[i * 3 + 0] = accumR;
-            lightmap.pixels[i * 3 + 1] = accumG;
-            lightmap.pixels[i * 3 + 2] = accumB;
-            g_texelsDone.fetch_add(1, std::memory_order_relaxed);
+            baketrace::Rng rng(seed ^ static_cast<uint32_t>(i));
+            vector3df dir;
+            const vector3df E = baketrace::directLight(scene, texel.worldPos, texel.worldNormal,
+                settings.shadowBias, static_cast<int>(settings.shadowSamples), rng, &dir);
+            p[0] = E.X;   p[1] = E.Y;   p[2] = E.Z;
+            p[3] = dir.X; p[4] = dir.Y; p[5] = dir.Z;
+            p[6] = 1.0f;    // unoccluded until bakeIndirect() says otherwise
+            ++done;
         }
+        g_texelsDone.fetch_add(done, std::memory_order_relaxed);
+    };
+    runParallel((texelCount + block - 1) / block, job);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4c: bakeIndirect — bounced light, sky light and ambient occlusion
+//
+// All three come from one hemisphere of rays per SAMPLE, not per texel. They
+// vary slowly, so a texel is far finer than they need: at 64 texels/m a sample
+// per texel would be 64x the rays of the 8 samples/m used here, for the same
+// picture. Samples are placed by the surface, not by the atlas: a grid cell
+// holding pieces of several charts gets one sample per distinct surface.
+//
+// Each texel then blends the samples within two cells that lie on its own
+// surface (similar normal, same plane). That spans a dozen samples or more, so
+// it is also what filters out the sampling noise.
+// ---------------------------------------------------------------------------
+void LightmapBaker::bakeIndirect(
+    MeshLightmap&           lightmap,
+    const baketrace::Scene& scene,
+    const BakeSettings&     settings,
+    uint32_t                seed)
+{
+    if (settings.indirectRays == 0)
+        return;
+
+    const int   W = static_cast<int>(lightmap.width);
+    const int   H = static_cast<int>(lightmap.height);
+    const int   C = MeshLightmap::kChannels;
+    const float texelsPerMetre = std::max(lightmap.worldDensity, 0.01f);
+    const int   step      = irr::core::clamp(
+        static_cast<int>(texelsPerMetre / std::max(settings.indirectDensity, 0.25f) + 0.5f), 1, 64);
+    const float cellSize  = step / texelsPerMetre;
+    const int   gridW     = (W + step - 1) / step;
+    const int   gridH     = (H + step - 1) / step;
+
+    struct Sample
+    {
+        vector3df              pos, normal;
+        baketrace::GatherResult result;
+        uint32_t               seed;
     };
 
-    const uint32_t rangeCount = chunk > 0
-        ? std::min(threadCount, (texelCount + chunk - 1) / chunk)
-        : 0u;
-
-    if (g_bakePool)
+    // Shared by placement and blending, so a texel always finds a sample: the
+    // one that was accepted as covering it scores above zero here too.
+    const float reach  = 2.0f * cellSize;
+    const float planar = 0.35f * cellSize + 0.002f;
+    auto weight = [reach, planar](const vector3df& p, const vector3df& n, const Sample& s)
     {
-        // Pool threads already exist for the whole bake: no std::thread is
-        // created here, which used to cost ~16 creations per target.
-        const std::function<void(size_t)> job = [&](size_t t)
+        const vector3df to = p - s.pos;
+        const float d2 = to.getLengthSQ() / (reach * reach);
+        const float nn = (n.dotProduct(s.normal) - 0.7f) / 0.3f;
+        const float pl = 1.0f - std::fabs(to.dotProduct(s.normal)) / planar;
+        if (d2 >= 1.0f || nn <= 0.0f || pl <= 0.0f)
+            return 0.0f;
+        return (1.0f - d2) * (1.0f - d2) * nn * pl;
+    };
+
+    // Cell texels nearest the centre first: those make the best samples.
+    std::vector<std::pair<int, int>> order;
+    for (int y = 0; y < step; ++y)
+        for (int x = 0; x < step; ++x)
+            order.push_back(std::make_pair(x, y));
+    std::stable_sort(order.begin(), order.end(),
+        [step](const std::pair<int, int>& a, const std::pair<int, int>& b)
         {
-            const uint32_t begin = static_cast<uint32_t>(t) * chunk;
-            bakeRange(begin, std::min(begin + chunk, texelCount));
+            auto d = [step](const std::pair<int, int>& p)
+            { const int x = 2 * p.first + 1 - step, y = 2 * p.second + 1 - step; return x * x + y * y; };
+            return d(a) < d(b);
+        });
+
+    // 1. Place.
+    std::vector<std::vector<Sample>> cells(static_cast<size_t>(gridW) * gridH);
+    {
+        const std::function<void(size_t)> job = [&](size_t gy)
+        {
+            for (int gx = 0; gx < gridW; ++gx)
+            {
+                std::vector<Sample>& cell = cells[gy * gridW + gx];
+                for (const auto& o : order)
+                {
+                    const int x = gx * step + o.first, y = static_cast<int>(gy) * step + o.second;
+                    if (x >= W || y >= H)
+                        continue;
+                    const size_t at = static_cast<size_t>(y) * W + x;
+                    const MeshLightmap::Texel& t = lightmap.texels[at];
+                    if (!t.covered)
+                        continue;
+                    bool have = false;
+                    for (const Sample& s : cell)
+                        if (weight(t.worldPos, t.worldNormal, s) > 0.05f) { have = true; break; }
+                    if (have)
+                        continue;
+                    Sample s;
+                    s.pos    = t.worldPos;
+                    s.normal = t.worldNormal;
+                    s.seed   = seed ^ static_cast<uint32_t>(at) ^ 0x9E3779B9u;
+                    cell.push_back(s);
+                }
+            }
         };
-        g_bakePool->parallelFor(rangeCount, job);
-    }
-    else
-    {
-        std::vector<std::thread> threads;
-        threads.reserve(rangeCount);
-        for (uint32_t t = 0; t < rangeCount; t++)
-        {
-            const uint32_t begin = t * chunk;
-            threads.emplace_back(bakeRange, begin, std::min(begin + chunk, texelCount));
-        }
-        for (auto& th : threads)
-            th.join();
+        runParallel(static_cast<size_t>(gridH), job);
     }
 
-    spdlog::debug("LightmapBaker::bake: {} texels, {} ranges, BVH {} nodes / {} tris",
-                  texelCount, rangeCount, occluders.bvh.nodes.size(), occluders.tris.size());
+    // 2. Trace.
+    std::vector<Sample*> samples;
+    for (auto& cell : cells)
+        for (Sample& s : cell)
+            samples.push_back(&s);
+    {
+        const baketrace::GatherSettings gs = gatherSettings(settings);
+        const size_t block = 32;
+        const std::function<void(size_t)> job = [&](size_t b)
+        {
+            const size_t end = std::min(samples.size(), (b + 1) * block);
+            for (size_t i = b * block; i < end; ++i)
+            {
+                baketrace::Rng rng(samples[i]->seed);
+                samples[i]->result = baketrace::gather(scene, samples[i]->pos, samples[i]->normal, gs, rng);
+            }
+        };
+        runParallel((samples.size() + block - 1) / block, job);
+        g_samplesTraced.fetch_add(static_cast<long long>(samples.size()), std::memory_order_relaxed);
+    }
+
+    // 3. Blend into the texels.
+    {
+        const std::function<void(size_t)> job = [&](size_t yy)
+        {
+            const int y  = static_cast<int>(yy);
+            const int gy = y / step;
+            int done = 0;
+            for (int x = 0; x < W; ++x)
+            {
+                const size_t at = static_cast<size_t>(y) * W + x;
+                MeshLightmap::Texel& t = lightmap.texels[at];
+                if (!t.covered)
+                    continue;
+                ++done;
+
+                const int gx = x / step;
+                vector3df light, dir;
+                float ao = 0.0f, back = 0.0f, total = 0.0f, plain = 0.0f;
+                for (int cy = std::max(0, gy - 2); cy <= std::min(gridH - 1, gy + 2); ++cy)
+                    for (int cx = std::max(0, gx - 2); cx <= std::min(gridW - 1, gx + 2); ++cx)
+                        for (const Sample& s : cells[static_cast<size_t>(cy) * gridW + cx])
+                        {
+                            float w = weight(t.worldPos, t.worldNormal, s);
+                            if (w <= 0.0f)
+                                continue;
+                            plain += w;
+                            back  += w * s.result.backface;
+                            // A sample buried in a wall knows nothing about the
+                            // room; let its open neighbours speak for it.
+                            const float open = 1.0f - s.result.backface;
+                            w *= open * open + 1e-4f;
+                            total += w;
+                            light += s.result.light * w;
+                            dir   += s.result.dir * w;
+                            ao    += s.result.ao * w;
+                        }
+                if (total <= 0.0f)
+                    continue;
+
+                const float inv = 1.0f / total;
+                float* p = &lightmap.pixels[at * C];
+                p[0] += light.X * inv; p[1] += light.Y * inv; p[2] += light.Z * inv;
+                p[3] += dir.X * inv;   p[4] += dir.Y * inv;   p[5] += dir.Z * inv;
+                p[6]  = ao * inv;
+
+                // Inside other geometry: hand it to dilate().
+                if (back > 0.5f * plain)
+                    t.filled = false;
+            }
+            g_texelsDone.fetch_add(done * kIndirectProgressWeight, std::memory_order_relaxed);
+        };
+        runParallel(static_cast<size_t>(H), job);
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Reflection probes — see ReflectionProbes.h
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ProbeImage
+{
+    int w = 0, h = 0;
+    std::vector<vector3df> px;
+
+    // Bilinear, wrapping in u and clamping at the poles.
+    vector3df sample(float u, float v) const
+    {
+        const float x = baketrace::wrap01(u) * w - 0.5f;
+        const float y = irr::core::clamp(v, 0.0f, 1.0f) * h - 0.5f;
+        const int   x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
+        const float fx = x - x0, fy = y - y0;
+        auto at = [this](int ix, int iy) -> const vector3df&
+        {
+            ix = ((ix % w) + w) % w;
+            iy = irr::core::clamp(iy, 0, h - 1);
+            return px[static_cast<size_t>(iy) * w + ix];
+        };
+        return (at(x0, y0)     * (1.0f - fx) + at(x0 + 1, y0)     * fx) * (1.0f - fy)
+             + (at(x0, y0 + 1) * (1.0f - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    }
+
+    ProbeImage halved() const
+    {
+        ProbeImage o;
+        o.w = std::max(1, w / 2);
+        o.h = std::max(1, h / 2);
+        o.px.resize(static_cast<size_t>(o.w) * o.h);
+        for (int y = 0; y < o.h; ++y)
+            for (int x = 0; x < o.w; ++x)
+                o.px[static_cast<size_t>(y) * o.w + x] =
+                    (px[(2 * y) * w + 2 * x]     + px[(2 * y) * w + 2 * x + 1]
+                   + px[(2 * y + 1) * w + 2 * x] + px[(2 * y + 1) * w + 2 * x + 1]) * 0.25f;
+        return o;
+    }
+};
+
+ReflectionProbe bakeReflectionProbe(const baketrace::Scene& scene, const vector3df& pos,
+                                    const LightmapBaker::BakeSettings& settings, uint32_t seed)
+{
+    const int   W   = ReflectionProbes::BASE_W, H = ReflectionProbes::BASE_H;
+    const float kFar = 50.0f;
+    const int   spp  = 64;
+
+    ProbeImage base;
+    base.w = W; base.h = H;
+    base.px.resize(static_cast<size_t>(W) * H);
+    std::vector<vector3df> reached(base.px.size());     // offset to what a ray hit
+
+    const baketrace::GatherSettings gs = gatherSettings(settings);
+    const std::function<void(size_t)> row = [&](size_t y)
+    {
+        for (int x = 0; x < W; ++x)
+        {
+            const size_t at = y * W + x;
+            baketrace::Rng rng(seed ^ static_cast<uint32_t>(at));
+            {
+                const vector3df d = baketrace::equirectToDirection((x + 0.5f) / W, (y + 0.5f) / H);
+                baketrace::Hit hit;
+                reached[at] = d * (scene.closest(pos, d, hit) ? std::min(hit.t, kFar) : kFar);
+            }
+            vector3df sum;
+            for (int s = 0; s < spp; ++s)
+            {
+                const vector3df d = baketrace::equirectToDirection(
+                    (x + rng.next()) / W, (y + rng.next()) / H);
+                baketrace::Hit hit;
+                if (!scene.closest(pos, d, hit))
+                {
+                    sum += scene.skyRadiance(d);
+                    continue;
+                }
+                const baketrace::TriInfo& ti = scene.info[hit.info];
+                sum += scene.emissionAt(ti, hit) + baketrace::mul(scene.albedoAt(ti, hit), scene.ambient)
+                     + baketrace::bouncedLight(scene, pos, d, hit, gs.bounces + 1, gs.bias, rng);
+            }
+            base.px[at] = sum / static_cast<float>(spp);
+        }
+    };
+    runParallel(static_cast<size_t>(H), row);
+
+    // The room: for each of the six directions, the MEDIAN distance to whatever
+    // the rays facing that way reached. A median shrugs off a doorway (a few
+    // rays much too long) and furniture (a few much too short).
+    std::vector<float> face[6];
+    for (const vector3df& d : reached)
+    {
+        const float ax = std::fabs(d.X), ay = std::fabs(d.Y), az = std::fabs(d.Z);
+        const int   k  = (ax >= ay && ax >= az) ? 0 : (ay >= az ? 1 : 2);
+        const float v  = k == 0 ? d.X : (k == 1 ? d.Y : d.Z);
+        face[k * 2 + (v > 0.0f ? 1 : 0)].push_back(std::fabs(v));
+    }
+    float extent[6];
+    for (int f = 0; f < 6; ++f)
+    {
+        extent[f] = kFar;
+        if (!face[f].empty())
+        {
+            std::nth_element(face[f].begin(), face[f].begin() + face[f].size() / 2, face[f].end());
+            extent[f] = std::max(0.25f, face[f][face[f].size() / 2]);
+        }
+    }
+
+    ReflectionProbe probe;
+    probe.position = pos;
+    probe.boxMin   = pos - vector3df(extent[0], extent[2], extent[4]);
+    probe.boxMax   = pos + vector3df(extent[1], extent[3], extent[5]);
+    probe.tile.assign(static_cast<size_t>(ReflectionProbes::TILE_W) * ReflectionProbes::TILE_H * 3, 0.0f);
+
+    // Roughness levels: level l holds the GGX blur for roughness l / 5, taken
+    // from a source already averaged down to its own size, which is what keeps
+    // 64 samples free of sparkle.
+    ProbeImage source = base;
+    for (int l = 0; l < ReflectionProbes::LEVELS; ++l)
+    {
+        if (l > 0)
+            source = source.halved();
+        ProbeImage out = source;
+        const float rough = static_cast<float>(l) / (ReflectionProbes::LEVELS - 1);
+        const float a2    = rough * rough * rough * rough;
+        if (l > 0)
+        {
+            const std::function<void(size_t)> filterRow = [&](size_t y)
+            {
+                for (int x = 0; x < out.w; ++x)
+                {
+                    const vector3df n = baketrace::equirectToDirection((x + 0.5f) / out.w, (y + 0.5f) / out.h);
+                    vector3df t, b, sum;
+                    baketrace::basis(n, t, b);
+                    float total = 0.0f;
+                    for (int i = 0; i < 64; ++i)
+                    {
+                        const float u1  = (i + 0.5f) / 64.0f;
+                        const float phi = 2.0f * irr::core::PI * baketrace::radicalInverse2(i);
+                        const float c   = std::sqrt((1.0f - u1) / (1.0f + (a2 - 1.0f) * u1));
+                        const float s   = std::sqrt(std::max(0.0f, 1.0f - c * c));
+                        const vector3df h = t * (s * std::cos(phi)) + b * (s * std::sin(phi)) + n * c;
+                        const vector3df L = h * (2.0f * n.dotProduct(h)) - n;
+                        const float NdotL = n.dotProduct(L);
+                        if (NdotL <= 0.0f)
+                            continue;
+                        const vector2df uv = baketrace::directionToEquirect(L);
+                        sum   += source.sample(uv.X, uv.Y) * NdotL;
+                        total += NdotL;
+                    }
+                    if (total > 0.0f)
+                        out.px[y * out.w + x] = sum / total;
+                }
+            };
+            runParallel(static_cast<size_t>(out.h), filterRow);
+        }
+
+        // Into the tile, with a border: wrapped sideways, repeated at the poles.
+        for (int y = -1; y <= out.h; ++y)
+            for (int x = -1; x <= out.w; ++x)
+            {
+                const vector3df& c = out.px[static_cast<size_t>(irr::core::clamp(y, 0, out.h - 1)) * out.w
+                                            + (x + out.w) % out.w];
+                float* o = &probe.tile[(static_cast<size_t>(ReflectionProbes::levelOffset(l) + 1 + y)
+                                        * ReflectionProbes::TILE_W + 1 + x) * 3];
+                o[0] = c.X; o[1] = c.Y; o[2] = c.Z;
+            }
+    }
+
+    spdlog::info("LightmapBaker: reflection probe at ({:.1f}, {:.1f}, {:.1f}), room "
+                 "({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f})",
+                 pos.X, pos.Y, pos.Z, probe.boxMin.X, probe.boxMin.Y, probe.boxMin.Z,
+                 probe.boxMax.X, probe.boxMax.Y, probe.boxMax.Z);
+    return probe;
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Phase 5c: applyLightmapUVsToNode
@@ -1514,6 +1708,65 @@ void LightmapBaker::applyLightmapUVsToNode(
 }
 
 // ---------------------------------------------------------------------------
+// PNG cache - encoding is nearly the whole cost of saving a map
+// ---------------------------------------------------------------------------
+const std::vector<uint8_t>& LightmapBaker::getLightmapPng(
+    IVideoDriver*      driver,
+    MeshLightmap&      lightmap,
+    const std::string& tmpPath)
+{
+    if (!lightmap.png.empty() || !lightmap.texture)
+        return lightmap.png;
+
+    // createImage(ITexture*, pos, size) extracts a CPU-side software image.
+    IImage* img = driver->createImage(
+        lightmap.texture, core::position2di(0, 0), lightmap.texture->getSize());
+    if (!img)
+        return lightmap.png;
+
+    const bool written = driver->writeImageToFile(img, tmpPath.c_str());
+    img->drop();
+
+    if (written)
+    {
+        std::ifstream ifs(tmpPath, std::ios::binary | std::ios::ate);
+        const std::streamoff size = ifs ? static_cast<std::streamoff>(ifs.tellg()) : 0;
+        if (size > 0)
+        {
+            lightmap.png.resize(static_cast<size_t>(size));
+            ifs.seekg(0);
+            if (!ifs.read(reinterpret_cast<char*>(lightmap.png.data()), size))
+                lightmap.png.clear();
+        }
+    }
+    std::remove(tmpPath.c_str());
+    return lightmap.png;
+}
+
+void LightmapBaker::cacheLightmapPng(
+    io::IFileSystem*   fs,
+    MeshLightmap&      lightmap,
+    const std::string& pngName)
+{
+    lightmap.png.clear();
+    if (!Engine::Get()->isEditorMode())
+        return;
+
+    io::IReadFile* file = fs->createAndOpenFile(pngName.c_str());
+    if (!file)
+        return;
+
+    const long size = file->getSize();
+    if (size > 0)
+    {
+        lightmap.png.resize(static_cast<size_t>(size));
+        if (static_cast<long>(file->read(lightmap.png.data(), static_cast<u32>(size))) != size)
+            lightmap.png.clear();
+    }
+    file->drop();
+}
+
+// ---------------------------------------------------------------------------
 // BinWriter — simple byte-buffer builder used by collectLightmapFiles.
 // Defined at file scope because MSVC (C2892) prohibits member templates on
 // local classes (classes defined inside a function body).
@@ -1568,33 +1821,8 @@ std::vector<LightmapBaker::LightmapFiles> LightmapBaker::collectLightmapFiles(
         LightmapFiles lf;
         lf.id = dc.id;
 
-        // --- PNG: write to a temp file via Irrlicht, read back as bytes ---
-        {
-            ITexture* tex = mc.lightmap->texture;
-            // createImage(ITexture*, pos, size) extracts a CPU-side software image.
-            IImage* img = driver->createImage(
-                tex,
-                core::position2di(0, 0),
-                tex->getSize());
-
-            if (img)
-            {
-                const std::string tmpPath =
-                    tempDir + "/lightmap_" + std::to_string(dc.id) + "_tmp.png";
-
-                driver->writeImageToFile(img, tmpPath.c_str());
-                img->drop();
-
-                std::ifstream ifs(tmpPath, std::ios::binary);
-                if (ifs)
-                {
-                    lf.pngBytes.assign(
-                        std::istreambuf_iterator<char>(ifs),
-                        std::istreambuf_iterator<char>());
-                }
-                std::remove(tmpPath.c_str());
-            }
-        }
+        lf.pngBytes = LightmapBaker::getLightmapPng(
+            driver, *mc.lightmap, tempDir + "/lightmap_" + std::to_string(dc.id) + "_tmp.png");
 
         // --- UVMesh: extract from the scene node's EVT_2TCOORDS mesh ---
         {
@@ -1671,10 +1899,15 @@ void LightmapBaker::loadLightmaps(io::IFileSystem* fs, IVideoDriver* driver)
             continue;
 
         auto& dc = ent.getComponent<DescriptorComponent>();
-        if (dc.type != ET_STATIC)
+        auto& mc = ent.getComponent<MeshComponent>();
+
+        // ET_STATIC is a bake target unconditionally; anything else has to opt
+        // in through MeshComponent::receivesLightmap. Must match the toBake
+        // gather in bakeSceneAsync() exactly, or a baked lightmap is written
+        // into the pak and then never loaded back.
+        if (dc.type != ET_STATIC && !mc.receivesLightmap)
             continue;
 
-        auto& mc = ent.getComponent<MeshComponent>();
         if (!mc.node)
             continue;
 
@@ -1739,6 +1972,7 @@ void LightmapBaker::loadLightmaps(io::IFileSystem* fs, IVideoDriver* driver)
         }
         lm->width  = lm->texture->getSize().Width;
         lm->height = lm->texture->getSize().Height;
+        cacheLightmapPng(fs, *lm, pngName);
 
         // Remove any existing lightmap on this entity (re-load scenario)
         if (mc.lightmap)
@@ -1796,9 +2030,14 @@ std::atomic<bool>          g_baking{false};
 std::mutex                 g_uploadMutex;
 std::vector<PendingUpload> g_pendingUploads;
 
+// Finished reflection probes. A bake always delivers a set, even an empty one:
+// that is what removes the probes of a marker that has been deleted.
+std::vector<ReflectionProbe> g_pendingProbes;
+bool                         g_haveProbes = false;
+
 // CSG brush chunks block light like any other static geometry. Chunk verts
 // are world-space, so no transform is applied.
-void appendBrushChunkOccluders(LightmapBaker::Occluders& occ)
+void appendBrushChunkOccluders(baketrace::Scene& scene, CollectCache& cache)
 {
     if (!BrushManager::Get())
         return;
@@ -1809,7 +2048,7 @@ void appendBrushChunkOccluders(LightmapBaker::Occluders& occ)
         IAnimatedMesh* animMesh = node->getMesh();
         if (!animMesh)
             continue;
-        appendOccluderMesh(occ, animMesh->getMesh(0), identity, node);
+        appendOccluderMesh(scene, cache, animMesh->getMesh(0), identity, node);
     }
 }
 
@@ -1838,14 +2077,36 @@ void freeBakeIntermediates(MeshLightmap& lightmap)
     { std::vector<MeshLightmap::BufferData>().swap(lightmap.buffers); }
     { std::vector<MeshLightmap::Texel>().swap(lightmap.texels); }
     { std::vector<float>().swap(lightmap.pixels); }
+    { std::vector<uint32_t>().swap(lightmap.encoded); }
 }
 
 } // namespace
 
+LightmapBaker::BakeSettings LightmapBaker::BakeSettings::fromScene(const SceneDescriptor& scene)
+{
+    BakeSettings s;
+    s.texelDensity    = scene.lightmapDensity;
+    s.resolution      = scene.lightmapResolution;
+    s.shadowBias      = scene.lightmapShadowBias;
+    s.indirectRays    = scene.lightmapRays;
+    s.bounces         = scene.lightmapBounces;
+    s.aoRadius        = scene.lightmapAORadius;
+    s.bounceIntensity = scene.lightmapBounceIntensity;
+    s.skyIntensity    = scene.lightmapSkyIntensity;
+
+    // Blur is measured in TEXELS, so what it smooths in world units follows the
+    // density. The old radius of 4 was set when a texel was under a millimetre
+    // across (the packer filled a 2048 atlas whatever the mesh's size); at 8
+    // texels/m the same number would smear every shadow edge over half a metre.
+    // 1 is a 3-tap smooth over roughly one texel of stair-stepping.
+    s.blurRadius = (s.texelDensity > 0.0f) ? 1u : 4u;
+    return s;
+}
+
 float LightmapBaker::getBakeProgress()
 {
     const int total = g_texelsTotal.load(std::memory_order_relaxed);
-    return total > 0 ? static_cast<float>(g_texelsDone.load(std::memory_order_relaxed)) / static_cast<float>(total) : 0.0f;
+    return total > 0 ? std::min(1.0f, static_cast<float>(g_texelsDone.load(std::memory_order_relaxed)) / static_cast<float>(total)) : 0.0f;
 }
 
 void LightmapBaker::clearAllLightmaps(IVideoDriver* driver)
@@ -1884,12 +2145,14 @@ void LightmapBaker::clearAllLightmaps(IVideoDriver* driver)
     if (BrushManager::Get())
         chunks = BrushManager::Get()->clearAllChunkLightmaps();
 
+    ReflectionProbes::get().clear();
+
     spdlog::info("LightmapBaker::clearAllLightmaps: cleared {} entity, {} prop and {} brush chunk lightmap(s)",
                  entities, props, chunks);
 }
 
 bool LightmapBaker::isBaking()          { return g_baking.load(); }
-bool LightmapBaker::hasPendingUploads() { std::lock_guard<std::mutex> lk(g_uploadMutex); return !g_pendingUploads.empty(); }
+bool LightmapBaker::hasPendingUploads() { std::lock_guard<std::mutex> lk(g_uploadMutex); return !g_pendingUploads.empty() || g_haveProbes; }
 
 void LightmapBaker::flushPendingUploads(IVideoDriver* driver)
 {
@@ -1897,6 +2160,13 @@ void LightmapBaker::flushPendingUploads(IVideoDriver* driver)
     {
         std::lock_guard<std::mutex> lk(g_uploadMutex);
         batch = std::move(g_pendingUploads);
+        g_pendingUploads.clear();
+        if (g_haveProbes)
+        {
+            ReflectionProbes::get().set(std::move(g_pendingProbes));
+            g_pendingProbes.clear();
+            g_haveProbes = false;
+        }
     }
 
     for (auto& upload : batch)
@@ -1991,6 +2261,38 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
                 }
     }
 
+    // The same problem on the entity side, and worse, because the flag is
+    // editable: an entity baked while it was ET_STATIC (or while Receives
+    // Lightmap was ticked) still holds that lightmap after the flag goes off.
+    // collectLightmapFiles() has no type filter, so it would keep writing the
+    // orphan into every save for ever, and nothing below will ever replace it
+    // because the entity is no longer a bake target. Drop it here, while the
+    // GL context and the main thread are both ours. loadLightmaps() would
+    // ignore the file anyway; this stops it being saved again.
+    if (RenderManager::Get())
+    {
+        if (IVideoDriver* entDriver = RenderManager::Get()->driver())
+            for (auto& ent : entities)
+            {
+                if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<DescriptorComponent>())
+                    continue;
+
+                auto& mc = ent.getComponent<MeshComponent>();
+                if (!mc.lightmap)
+                    continue;
+
+                auto& dc = ent.getComponent<DescriptorComponent>();
+                const bool stillATarget =
+                    (dc.type == ET_STATIC || mc.receivesLightmap) && !meshIsAnimated(mc.trimesh);
+                if (stillATarget)
+                    continue;
+
+                spdlog::info("LightmapBaker::bakeSceneAsync: dropping stale lightmap on entity {} "
+                             "('{}') - no longer a bake target", dc.id, dc.name);
+                releaseLightmap(mc.lightmap, mc.node, entDriver);
+            }
+    }
+
     // ------------------------------------------------------------------
     // Collect everything we need from the main thread before launching.
     // This avoids any concurrent access to Irrlicht scene objects — and the
@@ -1999,17 +2301,22 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
 
     // Occluders: ET_STATIC entities, castShadows props, brush chunks.
     // Animated meshes are skipped throughout - see meshIsAnimated().
-    Occluders occluders;
+    baketrace::Scene scene;
+    CollectCache     cache;
     size_t animatedSkipped = 0;
     for (auto& ent : entities)
     {
         if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<TransformComponent>() || !ent.hasComponent<DescriptorComponent>())
             continue;
-        if (ent.getComponent<DescriptorComponent>().type != ET_STATIC) continue;
         auto& mc = ent.getComponent<MeshComponent>();
+        // An opted-in non-static entity blocks light too, but only when it is
+        // also a shadow caster: otherwise a lightmapped door receives light on
+        // both faces and throws nothing onto the floor.
+        if (ent.getComponent<DescriptorComponent>().type != ET_STATIC &&
+            !(mc.receivesLightmap && mc.castShadows)) continue;
         if (!mc.trimesh || !mc.node) continue;
         if (meshIsAnimated(mc.trimesh)) { ++animatedSkipped; continue; }
-        appendOccluderMesh(occluders, mc.trimesh->getMesh(0), mc.node->getAbsoluteTransformation(), mc.node);
+        appendOccluderMesh(scene, cache, mc.trimesh->getMesh(0), mc.node->getAbsoluteTransformation(), mc.node);
     }
 
     // Props block light even when they are not baked themselves. Hidden props
@@ -2021,14 +2328,36 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         {
             if (!prop.castShadows || !prop.trimesh || !prop.node) continue;
             if (meshIsAnimated(prop.trimesh)) { ++animatedSkipped; continue; }
-            appendOccluderMesh(occluders, prop.trimesh->getMesh(0),
+            appendOccluderMesh(scene, cache, prop.trimesh->getMesh(0),
                                prop.node->getAbsoluteTransformation(), prop.node);
             ++propCasters;
         }
     }
 
-    appendBrushChunkOccluders(occluders);
-    occluders.maskByTexture.clear();   // texture pointers mean nothing on the worker
+    appendBrushChunkOccluders(scene, cache);
+
+    // Sky and ambient. The skydome is what the player sees through a window, so
+    // it is what lights the room through one.
+    {
+        const SceneDescriptor& sd = WorldManager::Get()->currentSceneDescriptor();
+        scene.ambient.set(sd.ambient_light.r, sd.ambient_light.g, sd.ambient_light.b);
+        scene.skyIntensity = settings.skyIntensity;
+        if (settings.skyIntensity > 0.0f && !sd.skydome_texture.empty() && RenderManager::Get())
+            if (ITexture* sky = RenderManager::Get()->driver()->getTexture(sd.skydome_texture.c_str()))
+                readColorMap(sky, scene.sky);
+    }
+
+    // Reflection probe markers.
+    std::vector<vector3df> probePositions;
+    for (auto& ent : entities)
+    {
+        if (!ent.hasComponent<MarkerComponent>() || !ent.hasComponent<TransformComponent>())
+            continue;
+        if (ent.getComponent<MarkerComponent>().type != MT_REFLECTION_PROBE)
+            continue;
+        if (auto* node = ent.getComponent<TransformComponent>().node)
+            probePositions.push_back(node->getAbsolutePosition());
+    }
 
     // Static lights
     std::vector<BakeLight> lights;
@@ -2042,9 +2371,17 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         BakeLight bl;
         bl.position  = tc.node->getAbsolutePosition() + lc.offset;
         bl.color     = lc.color_diffuse;
+        // As the real-time path does (RenderSystem::setLightData), so a light
+        // keeps its brightness when it is switched to static.
+        bl.color.r  *= lc.intensity;
+        bl.color.g  *= lc.intensity;
+        bl.color.b  *= lc.intensity;
         bl.radius    = lc.radius;
         bl.type      = static_cast<int>(lc.type);
-        bl.outerCone = lc.outerCone;
+        bl.cosOuter  = std::cos(core::DEGTORAD * lc.outerCone);
+        bl.cosInner  = std::cos(core::DEGTORAD * std::min(lc.innerCone, lc.outerCone));
+        bl.sourceRadius = std::max(0.0f, lc.sourceRadius);
+        bl.sourceAngle  = core::clamp(lc.sourceAngle, 0.0f, 45.0f);
         if (lc.type == LT_SPOT || lc.type == LT_AREA) {
             // Local +Z is forward, exactly as every real-time consumer derives it
             // (CLightSceneNode::render, ClusteredLightManager, the shadow pass) and
@@ -2067,8 +2404,9 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     {
         if (!ent.hasComponent<MeshComponent>() || !ent.hasComponent<TransformComponent>()) continue;
         auto& dc = ent.getComponent<DescriptorComponent>();
-        if (dc.type != ET_STATIC) continue;
         auto& mc = ent.getComponent<MeshComponent>();
+        // Keep in step with loadLightmaps() and the stale-drop above.
+        if (dc.type != ET_STATIC && !mc.receivesLightmap) continue;
         if (!mc.trimesh || !mc.node) continue;
         if (meshIsAnimated(mc.trimesh)) continue;   // counted with the occluders above
         auto& tc = ent.getComponent<TransformComponent>();
@@ -2095,8 +2433,14 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     // lights are directional with no range, so they reach everything. The
     // spot cone is ignored here: this test only has to be conservative, and
     // the post-bake black check below catches what it lets through.
-    auto chunkReachedByLight = [&lights](const aabbox3df& box)
+    //
+    // None of that holds once indirect light is baked: a chunk no lamp reaches
+    // still gets bounced light, sky and ambient occlusion.
+    const bool indirect = settings.indirectRays > 0;
+    auto chunkReachedByLight = [&lights, indirect](const aabbox3df& box)
     {
+        if (indirect)
+            return true;
         for (const BakeLight& l : lights)
         {
             if (l.type == 2) // LT_AREA
@@ -2161,13 +2505,20 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     // Reset progress — texel totals are filled after Phase 1 in the background thread
     g_texelsDone  = 0;
     g_texelsTotal = 0;
+    g_samplesTraced = 0;
     g_baking      = true;
-    { std::lock_guard<std::mutex> lk(g_uploadMutex); g_pendingUploads.clear(); }
+    { std::lock_guard<std::mutex> lk(g_uploadMutex); g_pendingUploads.clear(); g_pendingProbes.clear(); g_haveProbes = false; }
+
+    scene.lights = std::move(lights);
 
     spdlog::info("LightmapBaker::bakeSceneAsync: {} entities + {} props + {} brush chunks to bake; "
                  "{} occluder tris (incl. {} shadow-casting props), {} alpha mask(s), {} lights",
                  toBake.size(), propsToBake.size(), chunksToBake.size(),
-                 occluders.tris.size(), propCasters, occluders.masks.size(), lights.size());
+                 scene.tris.size(), propCasters, scene.masks.size(), scene.lights.size());
+    spdlog::info("LightmapBaker::bakeSceneAsync: indirect {} rays x {} bounce(s) at {:.1f} samples/m, "
+                 "AO {:.1f} m, bounce x{:.2f}, sky x{:.2f}; {} colour map(s), {} reflection probe(s)",
+                 settings.indirectRays, settings.bounces, settings.indirectDensity, settings.aoRadius,
+                 settings.bounceIntensity, settings.skyIntensity, scene.colors.size(), probePositions.size());
 
     if (animatedSkipped > 0)
         spdlog::info("LightmapBaker::bakeSceneAsync: skipped {} animated mesh(es) - neither baked "
@@ -2176,16 +2527,16 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
     if (chunksUnlit > 0)
         spdlog::info("LightmapBaker::bakeSceneAsync: skipped {} brush chunk(s) no static light reaches",
                      chunksUnlit);
-    if (lights.empty())
+    if (scene.lights.empty())
         spdlog::warn("LightmapBaker::bakeSceneAsync: no STATIC lights in the scene; only lights "
-                     "set to Static are baked, so every lightmap would be black");
+                     "set to Static are baked");
 
     // ------------------------------------------------------------------
     // Background thread: all CPU work only
     // ------------------------------------------------------------------
     std::thread([settings,
-                 occluders      = std::move(occluders),
-                 lights         = std::move(lights),
+                 scene          = std::move(scene),
+                 probePositions = std::move(probePositions),
                  toBake         = std::move(toBake),
                  chunksToBake   = std::move(chunksToBake),
                  propsToBake    = std::move(propsToBake)]() mutable
@@ -2203,7 +2554,7 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         g_bakePool = &pool;
 
         // Phase 0: one BVH over every occluder, shared by all targets.
-        occluders.bvh = buildBvh(occluders.tris);
+        scene.build();
         const double msPhase0 = msSince(tStart);
 
         // Phase 1: unwrap + rasterize every target to discover total covered
@@ -2305,58 +2656,67 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
 
         // Now we know total work; reset per-texel counters before baking.
         const auto tPhase2 = Clock::now();
+        const int  perTexel = 1 + (settings.indirectRays > 0 ? kIndirectProgressWeight : 0);
         g_texelsDone.store(0, std::memory_order_relaxed);
-        g_texelsTotal.store(static_cast<int>(totalCovered.load()), std::memory_order_relaxed);
+        g_texelsTotal.store(static_cast<int>(std::min<long long>(totalCovered.load() * perTexel, 0x7fffffff)),
+                            std::memory_order_relaxed);
 
-        // Phase 2: bake (increments g_texelsDone per covered texel) + dilate + queue.
+        // Phase 2, one target at a time, each spread over the whole pool. Every
+        // target sits in the upload queue until the main thread drains it, so it
+        // leaves here as finished 8-bit pixels with its working memory freed:
+        // holding 60 B a texel for all of them is what once ran the machine out
+        // of memory at a large Res.
+        double msDirect = 0.0, msIndirect = 0.0, msFinish = 0.0;
+        const uint32_t dirDiv = settings.texelDensity >= 16.0f ? 2u : 1u;
+        auto processTarget = [&](MeshLightmap& lm, const std::string& texName)
+        {
+            spdlog::info("LightmapBaker: baking '{}'...", texName);
+            const uint32_t seed = seedFor(texName);
+
+            auto t0 = Clock::now();
+            bake(lm, scene, settings, seed);
+            blurLightmap(lm, settings.blurRadius);
+            msDirect += msSince(t0);
+
+            t0 = Clock::now();
+            bakeIndirect(lm, scene, settings, seed);
+            msIndirect += msSince(t0);
+
+            t0 = Clock::now();
+            // At least one direction texel's worth, or charts bleed into each
+            // other in the half-resolution part.
+            dilate(lm, std::max(settings.dilationPasses, dirDiv * 2));
+            encode(lm, dirDiv);
+            { std::vector<MeshLightmap::Texel>().swap(lm.texels); }
+            { std::vector<float>().swap(lm.pixels); }
+            msFinish += msSince(t0);
+        };
+        auto queue = [](PendingUpload&& up)
+        {
+            std::lock_guard<std::mutex> lk(g_uploadMutex);
+            g_pendingUploads.push_back(std::move(up));
+        };
+
         for (auto& r : ready)
         {
-            spdlog::info("LightmapBaker: baking '{}'...", r.texName);
-            bake(*r.lm, lights, occluders, settings);
-            blurLightmap(*r.lm, settings.blurRadius);
-            dilate(*r.lm, settings.dilationPasses);
-            // texels are dead here - bake, blur and dilate are the only
-            // readers, and uploadLightmap takes pixels alone. They are 32 B a
-            // texel against pixels' 12, and every baked target sits in the
-            // upload queue until the main thread drains it a few frames later,
-            // so holding them is what made a large Res run the machine out of
-            // memory.
-            { std::vector<MeshLightmap::Texel>().swap(r.lm->texels); }
-
-            {
-                std::lock_guard<std::mutex> lk(g_uploadMutex);
-                PendingUpload up;
-                up.mc = r.mc;
-                up.lightmap = r.lm;
-                up.texName = r.texName;
-                g_pendingUploads.push_back(std::move(up));
-            }
+            processTarget(*r.lm, r.texName);
+            PendingUpload up;
+            up.mc       = r.mc;
+            up.lightmap = r.lm;
+            up.texName  = r.texName;
+            queue(std::move(up));
         }
 
         for (auto& r : readyChunks)
         {
-            spdlog::info("LightmapBaker: baking '{}'...", r.texName);
-            bake(*r.lm, lights, occluders, settings);
-            blurLightmap(*r.lm, settings.blurRadius);
-            dilate(*r.lm, settings.dilationPasses);
-            // texels are dead here - bake, blur and dilate are the only
-            // readers, and uploadLightmap takes pixels alone. They are 32 B a
-            // texel against pixels' 12, and every baked target sits in the
-            // upload queue until the main thread drains it a few frames later,
-            // so holding them is what made a large Res run the machine out of
-            // memory.
-            { std::vector<MeshLightmap::Texel>().swap(r.lm->texels); }
+            processTarget(*r.lm, r.texName);
 
             // In range of a light but fully shadowed: a peak below 1/255 in
             // LINEAR terms is invisible against any albedo, so the result is the
             // same as no lightmap. Send a null upload, which clears the chunk's
-            // old lightmap on the main thread. (The threshold stays linear on
-            // purpose -- uploadLightmap now sRGB-encodes, which would lift such
-            // a texel to a nonzero byte, but it still decodes to nothing.)
-            float peak = 0.0f;
-            for (float v : r.lm->pixels)
-                peak = std::max(peak, v);
-            if (peak * 255.0f < 1.0f)
+            // old lightmap on the main thread. Only without the indirect pass:
+            // with it, even a black map carries ambient occlusion.
+            if (settings.indirectRays == 0 && r.lm->peak * 255.0f < 1.0f)
             {
                 spdlog::info("LightmapBaker: '{}' baked black (no static light reaches it), not kept",
                              r.texName);
@@ -2364,43 +2724,43 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
                 r.lm = nullptr;
             }
 
-            {
-                std::lock_guard<std::mutex> lk(g_uploadMutex);
-                PendingUpload up;
-                up.lightmap = r.lm;
-                up.texName = r.texName;
-                up.isBrushChunk = true;
-                up.chunkKey = r.key;
-                up.chunkRevision = r.revision;
-                g_pendingUploads.push_back(std::move(up));
-            }
+            PendingUpload up;
+            up.lightmap      = r.lm;
+            up.texName       = r.texName;
+            up.isBrushChunk  = true;
+            up.chunkKey      = r.key;
+            up.chunkRevision = r.revision;
+            queue(std::move(up));
         }
 
         for (auto& r : readyProps)
         {
-            spdlog::info("LightmapBaker: baking '{}'...", r.texName);
-            bake(*r.lm, lights, occluders, settings);
-            blurLightmap(*r.lm, settings.blurRadius);
-            dilate(*r.lm, settings.dilationPasses);
-            // texels are dead here - bake, blur and dilate are the only
-            // readers, and uploadLightmap takes pixels alone. They are 32 B a
-            // texel against pixels' 12, and every baked target sits in the
-            // upload queue until the main thread drains it a few frames later,
-            // so holding them is what made a large Res run the machine out of
-            // memory.
-            { std::vector<MeshLightmap::Texel>().swap(r.lm->texels); }
-
-            {
-                std::lock_guard<std::mutex> lk(g_uploadMutex);
-                PendingUpload up;
-                up.lightmap = r.lm;
-                up.texName  = r.texName;
-                up.isProp   = true;
-                up.propId   = r.id;
-                up.propMesh = r.mesh;
-                g_pendingUploads.push_back(std::move(up));
-            }
+            processTarget(*r.lm, r.texName);
+            PendingUpload up;
+            up.lightmap = r.lm;
+            up.texName  = r.texName;
+            up.isProp   = true;
+            up.propId   = r.id;
+            up.propMesh = r.mesh;
+            queue(std::move(up));
         }
+
+        // Phase 3: reflection probes.
+        const auto tPhase3 = Clock::now();
+        {
+            std::vector<ReflectionProbe> probes;
+            for (size_t i = 0; i < probePositions.size(); ++i)
+                probes.push_back(bakeReflectionProbe(scene, probePositions[i], settings,
+                                                     0x5EED0000u + static_cast<uint32_t>(i)));
+            std::lock_guard<std::mutex> lk(g_uploadMutex);
+            g_pendingProbes = std::move(probes);
+            g_haveProbes    = true;
+        }
+        spdlog::info("LightmapBaker: phase 2 = direct {:.0f} ms, indirect {:.0f} ms ({} samples, {} rays), "
+                     "finish {:.0f} ms; {} probe(s) {:.0f} ms",
+                     msDirect, msIndirect, g_samplesTraced.load(),
+                     g_samplesTraced.load() * static_cast<long long>(settings.indirectRays), msFinish,
+                     probePositions.size(), msSince(tPhase3));
 
         const double msPhase2 = msSince(tPhase2);
 
@@ -2411,8 +2771,8 @@ void LightmapBaker::bakeSceneAsync(const BakeSettings& settings)
         g_baking = false;
         spdlog::info("LightmapBaker::bakeSceneAsync: CPU bake complete in {:.2f} s "
                      "(phase 0 {:.0f} ms, phase 1 {:.0f} ms, phase 2 {:.0f} ms); "
-                     "{} covered texels, {} shadow rays",
+                     "{} covered texels, {} lights",
                      msSince(tStart) / 1000.0, msPhase0, msPhase1, msPhase2,
-                     totalCovered.load(), totalCovered.load() * (long long)lights.size());
+                     totalCovered.load(), scene.lights.size());
     }).detach();
 }

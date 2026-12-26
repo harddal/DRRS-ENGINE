@@ -478,6 +478,7 @@ static void syncSceneDescriptorFromCallbacks()
 		auto* cb = RenderManager::Get()->mainShaderCallback();
 		desc.fogDensity  = cb->fogDensity;
 		desc.fogStart    = cb->fogStart;
+		desc.fogTarget   = cb->fogTarget;
 		desc.fogColor    = irr::video::SColorf(cb->fogColor[0], cb->fogColor[1], cb->fogColor[2], 1.0f);
 	}
 	desc.useColorGrade     = RenderManager::Get()->isColorGradeEnabled();
@@ -508,8 +509,11 @@ static bool exportSceneToPath(const std::string& path)
 	runConstraintCheck(false);
 
 	syncSceneDescriptorFromCallbacks();
-	WorldManager::Get()->exportScene(path);
-	return true;
+	if (WorldManager::Get()->exportScene(path))
+		return true;
+
+	Utility::Warning("The scene was NOT saved. Could not write:\n" + path);
+	return false;
 }
 
 bool EditorInterface::funtion_save_scene()
@@ -683,6 +687,15 @@ void EditorInterface::function_play_scene()
 	}
 
 	syncSceneDescriptorFromCallbacks();
+
+	// Entering play clears the live scene, so never do it without a copy.
+	if (!EditorState::writeScratchScene())
+	{
+		Utility::Warning("Cannot start play: the working copy of the scene could not be written to "
+			"content\\scene\\editor.\n\nYour scene is still open and unchanged.");
+		return;
+	}
+
 	Engine::Get()->stateManager()->setStatePauseResume(ESID_EDITORGAME);
 }
 

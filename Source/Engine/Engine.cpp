@@ -19,6 +19,7 @@
 #include "Game/Gore/GoreManager.h"
 #include "Game/Gore/FractureManager.h"
 #include "Game/Behavior/HeldProp.h"
+#include "Game/Player/Lockpicking.h"
 #include "Game/Player/ThrownDynamite.h"
 #include "Editor/EditorState.h"
 #include "Editor/EditorGameState.h"

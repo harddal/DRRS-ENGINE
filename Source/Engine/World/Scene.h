@@ -27,7 +27,10 @@ private:
 	struct CVars         { ~CVars(); };
 	struct RenderHooks   { ~RenderHooks(); };
 	struct LitDynamite   { ~LitDynamite(); };
+	struct LockpickGame  { ~LockpickGame(); };
+	struct RopesHung     { ~RopesHung(); };
 	struct DroppedProps  { ~DroppedProps(); };
+	struct Probes        { ~Probes(); };
 	struct NavMesh       { ~NavMesh(); };
 	struct Brushes       { ~Brushes(); };
 	struct Props         { ~Props(); };
@@ -49,7 +52,10 @@ private:
 	CVars         m_cvars;
 	RenderHooks   m_renderHooks;   // after every node that could be registered
 	LitDynamite   m_litDynamite;   // raw nodes + bodies: before the PxScene
+	LockpickGame  m_lockpicking;
+	RopesHung     m_ropesHung;     // raw nodes, hung from this level's brushes
 	DroppedProps  m_droppedProps;  // after entities: a dying carrier can still drop one
+	Probes        m_probes;
 	NavMesh       m_navMesh;
 	Brushes       m_brushes;
 	Props         m_props;

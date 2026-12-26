@@ -246,6 +246,100 @@ void RopeVisual::update(const core::vector3df& a, const core::vector3df& b,
 	m_node->setVisible(true);
 }
 
+void RopeVisual::updateLoose(const core::vector3df& a, float length, const core::vector3df* held, float dt)
+{
+	if (!m_node || !m_buffer)
+		return;
+
+	const bool sameInput = m_initialised && !held && !m_wasHeld
+		&& a.equals(m_endA) && core::equals(length, m_lastLength);
+
+	if (sameInput && m_settled)
+	{
+		m_node->setVisible(true);
+		return;
+	}
+
+	m_endA       = a;
+	m_lastLength = length;
+	m_wasHeld    = held != nullptr;
+
+	// Starts bunched at the top, a hair apart so every segment has a direction.
+	if (!m_initialised)
+	{
+		for (int i = 0; i < kPoints; ++i)
+			m_pos[i] = m_prev[i] = a - core::vector3df(0.0f, 0.01f * i, 0.0f);
+		m_initialised = true;
+	}
+
+	dt = core::clamp(dt, 0.0f, 1.0f / 30.0f);
+
+	// The last point that is not free: the anchor, or the one in the hands.
+	int   pinned  = 0;
+	float hanging = length;
+	m_pos[0] = m_prev[0] = a;
+
+	if (held)
+	{
+		const float above = a.getDistanceFrom(*held);
+		hanging = std::max(length - above, 0.0f);
+		pinned  = core::clamp(core::round32(above / std::max(length, 0.01f) * (kPoints - 1)),
+			1, hanging > 0.05f ? kPoints - 2 : kPoints - 1);
+
+		for (int i = 1; i <= pinned; ++i)
+			m_pos[i] = m_prev[i] = a + (*held - a) * (static_cast<float>(i) / pinned);
+	}
+
+	const float segment = pinned < kPoints - 1 ? hanging / (kPoints - 1 - pinned) : 0.0f;
+
+	for (int i = pinned + 1; i < kPoints; ++i)
+	{
+		const core::vector3df velocity = (m_pos[i] - m_prev[i]) * kDamping;
+		m_prev[i] = m_pos[i];
+		m_pos[i] += velocity + kGravity * (dt * dt);
+	}
+
+	for (int it = 0; it < kIterations; ++it)
+	{
+		for (int i = pinned; i < kPoints - 1; ++i)
+		{
+			// Pulls, never pushes. Pushing neighbours apart in a rope that is
+			// hanging dead straight sends some of them the wrong way, and it comes
+			// to rest folded up on itself.
+			const core::vector3df d = m_pos[i + 1] - m_pos[i];
+			const float len = d.getLength();
+			if (len <= segment || len < 1e-6f)
+				continue;
+
+			const core::vector3df fix = d * ((len - segment) / len);
+			if (i == pinned)
+				m_pos[i + 1] -= fix;
+			else
+			{
+				m_pos[i]     += fix * 0.5f;
+				m_pos[i + 1] -= fix * 0.5f;
+			}
+		}
+	}
+
+	// With nothing holding the far end the passes above leave the rope a little
+	// long. One pass down from the top takes that back.
+	for (int i = pinned; i < kPoints - 1; ++i)
+	{
+		core::vector3df d = m_pos[i + 1] - m_pos[i];
+		if (d.getLengthSQ() > segment * segment && d.getLengthSQ() > 1e-12f)
+			m_pos[i + 1] = m_pos[i] + d.normalize() * segment;
+	}
+
+	float moved = 0.0f;
+	for (int i = pinned + 1; i < kPoints; ++i)
+		moved = std::max(moved, m_pos[i].getDistanceFrom(m_prev[i]));
+	m_settled = sameInput && moved < std::max(1e-4f, m_width * 0.01f);
+
+	rebuildMesh();
+	m_node->setVisible(true);
+}
+
 float RopeVisual::simulate(const core::vector3df& a, const core::vector3df& b, float length, float dt)
 {
 	const float segment = length / static_cast<float>(kPoints - 1);

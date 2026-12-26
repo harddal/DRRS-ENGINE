@@ -7,12 +7,14 @@
 #include "Engine/Navigation/CrowdManager.h"
 #include "Engine/Physics/PhysicsManager.h"
 #include "Engine/Renderer/Lightmapper/LightmapBaker.h"
+#include "Engine/Renderer/Lightmapper/ReflectionProbes.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/Prop/PropManager.h"
 #include "Engine/Physics/Constraints/ConstraintManager.h"
 #include "Engine/Physics/Cloth/ClothManager.h"
 
+#include <chrono>
 #include <string>
 #include <fstream>
 #include <sstream>
@@ -934,6 +936,14 @@ void WorldManager::importScene(const std::string& file)
 		// and fs->createAndOpenFile find the lightmap files transparently
 		LightmapBaker::loadLightmaps(fs, driver);
 
+		if (irr::io::IReadFile* probeFile = fs->createAndOpenFile("probes.bin"))
+		{
+			std::vector<uint8_t> probeBuf(static_cast<size_t>(probeFile->getSize()));
+			probeFile->read(probeBuf.data(), static_cast<irr::u32>(probeBuf.size()));
+			probeFile->drop();
+			ReflectionProbes::get().deserialize(probeBuf);
+		}
+
 		// Load static props and their baked lightmaps
 		irr::io::IReadFile* propsFile = fs->createAndOpenFile("props.xml");
 		if (propsFile && PropManager::Get())
@@ -1120,6 +1130,7 @@ void WorldManager::importScene(const std::string& file)
 		auto* cb = RenderManager::Get()->mainShaderCallback();
 		cb->fogDensity  = m_currentSceneDescriptor.fogDensity;
 		cb->fogStart    = m_currentSceneDescriptor.fogStart;
+		cb->fogTarget   = m_currentSceneDescriptor.fogTarget;
 		cb->fogColor[0] = m_currentSceneDescriptor.fogColor.r;
 		cb->fogColor[1] = m_currentSceneDescriptor.fogColor.g;
 		cb->fogColor[2] = m_currentSceneDescriptor.fogColor.b;
@@ -1254,7 +1265,7 @@ void WorldManager::clearVisitedScenes()
 	m_visitedScenes.clear();
 }
 
-void WorldManager::exportScene(const std::string& file)
+bool WorldManager::exportScene(const std::string& file)
 {
 	const bool isZip = file.size() >= 4 &&
 	                   file.compare(file.size() - 4, 4, ".pak") == 0;
@@ -1280,10 +1291,11 @@ void WorldManager::exportScene(const std::string& file)
 		for (auto e : m_gameWorld.getEntities())
 			serializeEntity(e, archive, true);
 
-		return;
+		return ofs_entity.good();
 	}
 
 	// ---- .pak path — bundle scene XML + baked lightmaps ----
+	const auto exportStart = std::chrono::steady_clock::now();
 	auto* driver = RenderManager::Get()->driver();
 
 	// Temp directory for PNG encoding (same folder as the zip)
@@ -1292,6 +1304,13 @@ void WorldManager::exportScene(const std::string& file)
 		const auto slash = file.find_last_of("/\\");
 		if (slash != std::string::npos)
 			tempDir = file.substr(0, slash);
+
+		// miniz will not make the folder. content/scene/editor holds only the
+		// editor's scratch paks, so it is easily tidied away.
+		boost::system::error_code ec;
+		boost::filesystem::create_directories(tempDir, ec);
+		if (ec)
+			spdlog::error("WorldManager::exportScene: cannot create folder '{}': {}", tempDir, ec.message());
 	}
 
 	// 1. Serialize scene XML to memory
@@ -1331,19 +1350,21 @@ void WorldManager::exportScene(const std::string& file)
 	if (!mz_zip_writer_init_file(&zip, file.c_str(), 0))
 	{
 		spdlog::error("WorldManager::exportScene: failed to create zip '{}'", file);
-		return;
+		return false;
 	}
 
 	mz_zip_writer_add_mem(&zip, "scene.scn",
 	    scnData.data(), scnData.size(), MZ_DEFAULT_COMPRESSION);
 
+	// PNGs are stored, not deflated: they are already compressed, and a second
+	// pass costs time to save about 1%.
 	for (auto& lm : lightmapFiles)
 	{
 		const std::string pngName    = "lightmap_" + std::to_string(lm.id) + ".png";
 		const std::string uvmeshName = "lightmap_" + std::to_string(lm.id) + ".uvmesh";
 
 		mz_zip_writer_add_mem(&zip, pngName.c_str(),
-		    lm.pngBytes.data(), lm.pngBytes.size(), MZ_DEFAULT_COMPRESSION);
+		    lm.pngBytes.data(), lm.pngBytes.size(), MZ_NO_COMPRESSION);
 		mz_zip_writer_add_mem(&zip, uvmeshName.c_str(),
 		    lm.uvmeshBytes.data(), lm.uvmeshBytes.size(), MZ_DEFAULT_COMPRESSION);
 	}
@@ -1352,6 +1373,15 @@ void WorldManager::exportScene(const std::string& file)
 	{
 		mz_zip_writer_add_mem(&zip, "navmesh.nav",
 		    navBytes.data(), navBytes.size(), MZ_DEFAULT_COMPRESSION);
+	}
+
+	// Baked reflection probes (map only, like the lightmaps they were baked with)
+	if (!asSaveGame)
+	{
+		const std::vector<uint8_t> probeBytes = ReflectionProbes::get().serialize();
+		if (!probeBytes.empty())
+			mz_zip_writer_add_mem(&zip, "probes.bin",
+			    probeBytes.data(), probeBytes.size(), MZ_DEFAULT_COMPRESSION);
 	}
 
 	// 4. Serialize static props + their lightmaps (map only — see asSaveGame)
@@ -1373,7 +1403,7 @@ void WorldManager::exportScene(const std::string& file)
 			const std::string pngName    = "prop_lightmap_" + std::to_string(plm.propId) + ".png";
 			const std::string uvmeshName = "prop_lightmap_" + std::to_string(plm.propId) + ".uvmesh";
 			mz_zip_writer_add_mem(&zip, pngName.c_str(),
-			    plm.pngBytes.data(), plm.pngBytes.size(), MZ_DEFAULT_COMPRESSION);
+			    plm.pngBytes.data(), plm.pngBytes.size(), MZ_NO_COMPRESSION);
 			mz_zip_writer_add_mem(&zip, uvmeshName.c_str(),
 			    plm.uvmeshBytes.data(), plm.uvmeshBytes.size(), MZ_DEFAULT_COMPRESSION);
 		}
@@ -1403,7 +1433,7 @@ void WorldManager::exportScene(const std::string& file)
 			const std::string pngName    = "brush_lightmap_" + std::to_string(blm.chunkKey) + ".png";
 			const std::string uvmeshName = "brush_lightmap_" + std::to_string(blm.chunkKey) + ".uvmesh";
 			mz_zip_writer_add_mem(&zip, pngName.c_str(),
-			    blm.pngBytes.data(), blm.pngBytes.size(), MZ_DEFAULT_COMPRESSION);
+			    blm.pngBytes.data(), blm.pngBytes.size(), MZ_NO_COMPRESSION);
 			mz_zip_writer_add_mem(&zip, uvmeshName.c_str(),
 			    blm.uvmeshBytes.data(), blm.uvmeshBytes.size(), MZ_DEFAULT_COMPRESSION);
 		}
@@ -1511,7 +1541,8 @@ void WorldManager::exportScene(const std::string& file)
 		    constraintData.data(), constraintData.size(), MZ_DEFAULT_COMPRESSION);
 	}
 
-	if (!mz_zip_writer_finalize_archive(&zip))
+	const bool written = mz_zip_writer_finalize_archive(&zip) != 0;
+	if (!written)
 		spdlog::error("WorldManager::exportScene: failed to finalise zip '{}'", file);
 
 	mz_zip_writer_end(&zip);
@@ -1525,14 +1556,17 @@ void WorldManager::exportScene(const std::string& file)
 		if (ec) writtenBytes = -1;
 	}
 
-	spdlog::info("WorldManager::exportScene: {} '{}' ({} bytes; {} lightmap(s), {} prop(s), {} brush(es), {} brush lightmap(s), navmesh: {}, player: {}, constraints: {})",
+	spdlog::info("WorldManager::exportScene: {} '{}' ({} bytes; {} lightmap(s), {} prop(s), {} brush(es), {} brush lightmap(s), navmesh: {}, player: {}, constraints: {}) in {} ms",
 	    asSaveGame ? "save over '" + m_currentSceneBase + "' ->" : "map", file, writtenBytes,
 	    lightmapFiles.size(), propCount, brushCount, brushLightmapCount,
-	    navBytes.empty() ? "no" : "yes", wrotePlayerState ? "yes" : "no", constraintCount);
+	    navBytes.empty() ? "no" : "yes", wrotePlayerState ? "yes" : "no", constraintCount,
+	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - exportStart).count());
 
 	if (asSaveGame && !m_visitedScenes.empty())
 		spdlog::info("WorldManager::exportScene: '{}' also carries {} remembered scene(s)",
 		    file, m_visitedScenes.size());
+
+	return written;
 }
 
 bool WorldManager::getCVarExists(const std::string& name)

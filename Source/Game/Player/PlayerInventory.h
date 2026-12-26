@@ -31,6 +31,11 @@ public:
 	// the stack entirely when it reaches zero.
 	int remove(const std::string& id, int count = 1);
 
+	// The same, but from ONE stack. remove() picks a stack by id, which is wrong
+	// when the player pointed at a particular one: two stacks of the same item can
+	// carry different 'data'.
+	int removeAt(size_t index, int count = 1);
+
 	bool has(const std::string& id) const { return count(id) > 0; }
 	int  count(const std::string& id) const;
 

@@ -148,6 +148,26 @@ namespace
 		bool m_wantDebris;
 	};
 
+	// Movers the player's controllers pass through -- see CharacterInteraction.h.
+	// One entry per door actually swinging, so a linear search beats any map and
+	// the usual case (empty) costs a single compare per move.
+	struct Passable
+	{
+		PxRigidActor* actor;
+		bool          wantsSolid;   // disarmed: drop it once the capsule is clear
+	};
+
+	std::vector<Passable> s_passable;
+
+	bool passableActor(const PxRigidActor* actor)
+	{
+		for (const auto& p : s_passable)
+			if (p.actor == actor)
+				return true;
+
+		return false;
+	}
+
 	// For the controllers' own move(): debris drops out of the sweep entirely.
 	// Runs AFTER PhysX's filter-data equation (word0 groups, player clip), so it
 	// only ever removes shapes, never adds them. Everything it keeps is eBLOCK,
@@ -158,6 +178,11 @@ namespace
 		PxQueryHitType::Enum preFilter(const PxFilterData&, const PxShape*,
 		                               const PxRigidActor* actor, PxHitFlags&) override
 		{
+			// A door mid-swing is swept THROUGH rather than collided with, so it
+			// cannot shove the capsule or close around it.
+			if (!s_passable.empty() && passableActor(actor))
+				return PxQueryHitType::eNONE;
+
 			const PxRigidDynamic* body = actable(const_cast<PxRigidActor*>(actor));
 			return (body && isDebris(*body)) ? PxQueryHitType::eNONE : PxQueryHitType::eBLOCK;
 		}
@@ -567,6 +592,10 @@ namespace CharacterInteraction
 	{
 		controller.setUserData(nullptr);
 
+		// Before the early-out below: a mover waiting to go solid again has to
+		// be let go on every step, not only the ones the player was moving on.
+		resolvePassable(controller);
+
 		if (body.savedStepOffset >= 0.0f)
 		{
 			controller.setStepOffset(body.savedStepOffset);
@@ -604,6 +633,69 @@ namespace CharacterInteraction
 		body.lastWishVelocity = body.wishVelocity;
 		body.ground = nullptr;
 		body.pushes.clear();
+	}
+
+	void setPassable(PxRigidActor* actor, bool passable)
+	{
+		if (!actor)
+			return;
+
+		for (auto& p : s_passable)
+		{
+			if (p.actor != actor)
+				continue;
+
+			// Arming again cancels a pending disarm (a door caught mid-swing and
+			// sent back); disarming only ASKS -- resolvePassable says when.
+			p.wantsSolid = !passable;
+			return;
+		}
+
+		if (passable)
+			s_passable.push_back({ actor, false });
+	}
+
+	bool isPassable(const PxRigidActor* actor) { return passableActor(actor); }
+
+	void forgetPassable(const PxRigidActor* actor)
+	{
+		for (size_t i = s_passable.size(); i-- > 0; )
+			if (s_passable[i].actor == actor)
+				s_passable.erase(s_passable.begin() + i);
+	}
+
+	void clearPassable() { s_passable.clear(); }
+
+	void resolvePassable(PxController& controller)
+	{
+		if (s_passable.empty())
+			return;
+
+		PxRigidActor* capsule = controller.getActor();
+		if (!capsule)
+			return;
+
+		// Bounds, not an exact overlap: the question is only "is the player
+		// still inside the thing", and a leaf at rest -- which is the only state
+		// this is ever asked about -- has bounds that are the leaf. Inflated 5%
+		// past the capsule because the controller hovers contactOffset off every
+		// surface, so a leaf resting against its skin still counts as touching.
+		const PxBounds3 player = capsule->getWorldBounds(1.05f);
+
+		for (size_t i = s_passable.size(); i-- > 0; )
+		{
+			const Passable& p = s_passable[i];
+
+			if (!p.wantsSolid)
+				continue;
+
+			// Still standing in the leaf: hold the pass open, or it would turn
+			// solid around them.
+			if (p.actor->getWorldBounds().intersects(player))
+				continue;
+
+			s_passable.erase(s_passable.begin() + i);
+		}
 	}
 
 	void reset(Body& body)

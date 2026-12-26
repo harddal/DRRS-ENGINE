@@ -112,11 +112,10 @@ void EditorState::destroy()
 	Engine::Get()->closeScene();
 }
 
-void EditorState::pause()
-{
-	RenderManager::Get()->device()->getCursorControl()->setVisible(false);
-	WorldManager::Get()->renderSystem()->setDebugSpriteVisible(false);
+bool EditorState::s_scratchWritten = false;
 
+bool EditorState::writeScratchScene()
+{
 	// Pinned HERE, at the moment play starts, and read by resume() and by
 	// EditorGameState. g_currentScene follows the GAME: walk through a
 	// level_change zone during play and it becomes the destination's name, so
@@ -130,7 +129,19 @@ void EditorState::pause()
 	scenedesc.skydome_texture = RenderManager::Get()->getCurrentSkydomeTexture();
 	scenedesc.envmap_texture  = RenderManager::Get()->getCurrentEnvMapTexture();
 	scenedesc.name = g_editorScene;
-	WorldManager::Get()->exportScene(_asset_zip_scn(std::string("editor/") + g_editorScene));
+	s_scratchWritten = WorldManager::Get()->exportScene(_asset_zip_scn(std::string("editor/") + g_editorScene));
+	return s_scratchWritten;
+}
+
+void EditorState::pause()
+{
+	RenderManager::Get()->device()->getCursorControl()->setVisible(false);
+	WorldManager::Get()->renderSystem()->setDebugSpriteVisible(false);
+
+	// Play has just written it; any other way out of the editor has not.
+	if (!s_scratchWritten)
+		writeScratchScene();
+	s_scratchWritten = false;
 
 	Engine::Get()->closeScene();
 }

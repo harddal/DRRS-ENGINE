@@ -1,5 +1,6 @@
 #include "Game/Behavior/Classes/PickupBehavior.h"
 
+#include "Engine/World/Components/PhysicsComponent.h"
 #include "Engine/World/Components/TransformComponent.h"
 #include "Game/Components/InteractionComponent.h"
 #include "Game/Components/ItemComponent.h"
@@ -10,6 +11,24 @@
 #include "Game/Player/PlayerController.h"
 
 #include <cmath>
+
+namespace
+{
+    // A simulated body owns this entity's transform: PhysicsSystem has already
+    // written it this tick. Animating on top pinned the item to its SPAWN height
+    // (even with bobSpeed 0, since m_baseY was still assigned) while its body
+    // fell away underneath.
+    bool isPhysicsDriven(anax::Entity& entity)
+    {
+        if (!entity.hasComponent<PhysicsComponent>())
+            return false;
+
+        const auto& physics = entity.getComponent<PhysicsComponent>();
+
+        return physics.actor && physics.active && !physics.kinematic
+            && physics.type != PCT_TRIANGLE && physics.type != PCT_CONVEX;
+    }
+}
 
 void PickupBehavior::init(anax::Entity& entity)
 {
@@ -104,12 +123,17 @@ void PickupBehavior::update(anax::Entity& entity, float dt)
 
     // TransformSystem syncs component -> node on its own, so this writes
     // tc.position/rotation and never touches tc.node directly.
-    m_bobTimer += dt_s * m_bobSpeed;
-    tc.position.Y  = m_baseY + std::sin(m_bobTimer) * 0.1f;
-    tc.rotation.Y += dt_s * m_spinSpeed;
+    const bool physicsDriven = isPhysicsDriven(entity);
 
-    if (tc.rotation.Y >= 360.0f)
-        tc.rotation.Y -= 360.0f;
+    if (!physicsDriven)
+    {
+        m_bobTimer += dt_s * m_bobSpeed;
+        tc.position.Y  = m_baseY + std::sin(m_bobTimer) * 0.1f;
+        tc.rotation.Y += dt_s * m_spinSpeed;
+
+        if (tc.rotation.Y >= 360.0f)
+            tc.rotation.Y -= 360.0f;
+    }
 
     // --- Collection ---------------------------------------------------------
 
@@ -147,9 +171,11 @@ void PickupBehavior::update(anax::Entity& entity, float dt)
         const irr::core::vector3df playerPos = player.getComponent<TransformComponent>().getPosition();
 
         // Measured against the pickup's BASE height, not its bobbing one, so the
-        // trigger does not breathe in and out with the animation.
+        // trigger does not breathe in and out with the animation. A simulated
+        // body has no base height: it is wherever it landed.
         irr::core::vector3df toPickup = tc.getPosition() - playerPos;
-        toPickup.Y = m_baseY - playerPos.Y;
+        if (!physicsDriven)
+            toPickup.Y = m_baseY - playerPos.Y;
 
         if (toPickup.getLengthSQ() > m_pickupRadius * m_pickupRadius)
             return;
@@ -184,17 +210,14 @@ void PickupBehavior::update(anax::Entity& entity, float dt)
         weapons->addAmmo(ammoType, static_cast<unsigned int>(ammoAmount));
 
     // --- Health --------------------------------------------------------------
-    // Into the COMPONENT, clamped at the threshold. g_PlayerData.currentHealth is
-    // only a copy refreshed from here every frame, so writing to that would be
-    // undone before anything read it.
+    // Through healEntity(), which lowers damageReceived. This used to add to
+    // 'health', which GameplaySystem recomputes from damageReceived every tick,
+    // so a health pickup was consumed and healed nothing.
     if (m_healthAmount > 0 && player.hasComponent<DamageReceiverComponent>())
     {
-        auto& damage = player.getComponent<DamageReceiverComponent>();
-
-        damage.health += m_healthAmount;
-
-        if (damage.health > damage.threshold)
-            damage.health = damage.threshold;
+        WorldManager::Get()->gameplaySystem()->healEntity(
+            player.getComponent<DescriptorComponent>().id,
+            static_cast<unsigned int>(m_healthAmount));
     }
 
     // --- Item ----------------------------------------------------------------

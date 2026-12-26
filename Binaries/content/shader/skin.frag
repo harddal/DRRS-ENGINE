@@ -17,7 +17,7 @@ layout(std140) uniform PerFrame
     mat4  uInvView;       // main camera view inverse — world-pos reconstruction
     mat4  uShadowMat[4];  // lightProj*lightView per shadow atlas slot
     vec4  uShadowRect[4]; // xy = atlas offset, z = scale, w = 1 if slot active
-    vec4  uFogVolParams;  // x = active fog-volume count, y = feather distance
+    vec4  uFogVolParams;  // x = active fog-volume count, y = feather distance, z = 1 in the 3D skybox pass
     vec4  uFogVolMin[8];  // xyz = AABB min, w = density
     vec4  uFogVolMax[8];  // xyz = AABB max, w = start distance
     vec4  uFogVolColor[8];// rgb = color, w = reserved
@@ -86,8 +86,11 @@ vec3 applyLocalFog(vec3 color, vec3 viewPos)
         inLenSum += inLen;
     }
 
-    // Scene-default fog over the ray portion not covered by any volume.
-    float outDist = max((fragDist - inLenSum) - uFogStart, 0.0);
+    // Scene-default fog over the ray portion not covered by any volume. In the 3D
+    // skybox pass (uFogVolParams.z = 1) it covers the whole ray instead, volumes
+    // included: there a fog brush is haze ON TOP of the scene fog, not a room
+    // that replaces it, and it usually encloses the entire miniature.
+    float outDist = max(fragDist - inLenSum * (1.0 - uFogVolParams.z) - uFogStart, 0.0);
     float tauDef  = uFogDensity * outDist;
     tau    += tauDef;
     colNum += tauDef * uFogColor;
@@ -138,6 +141,13 @@ varying vec2 vLightmapUV;
 uniform sampler2D tDiffuse;
 uniform sampler2D tLightmap;
 uniform float     uHasLightmap; // 1.0 if a baked lightmap texture is bound, else 0.0
+uniform float     uBakedDirection; // 0..1 strength of the baked light direction (r_baked_direction)
+
+// Baked reflection probes (ReflectionProbes.h). One atlas for all of them, so
+// the probe is chosen per pixel and a floor may run through several rooms.
+uniform sampler2D tProbeMap;    // unit 16: 4x4 tiles of 258x264, linear RGB
+uniform sampler2D tProbeData;   // unit 17: 3 texels per probe - position, box min, box max
+uniform float     uProbeCount;  // 0 = none
 
 uniform sampler2D tShadowMap;   // unit 11 — 4096 shadow ATLAS, four 2048 quadrants (R = linear light-space depth, world units)
 uniform float     uShadowSoftness; // PCF half-width in atlas texels (console r_shadow_softness)
@@ -313,6 +323,154 @@ float shadowFactorPCF(vec4 clip, vec4 rect)
         }
     }
     return 1.0 - (shadow / max(total, 1e-6)) * 0.7;
+}
+
+// ---------------------------------------------------------------------------
+// Baked light
+// ---------------------------------------------------------------------------
+
+// Reads the lightmap. Returns the irradiance on the UNBUMPED surface.
+//   dir   view-space direction most of that light comes from
+//   focus 0 = arrives from all round, 1 = all from one direction
+//   ao    how open the surface is to the room; multiply onto uAmbientColor
+//
+// Light and direction are two parts of ONE texture (layout and the marker in V:
+// LightmapBaker::encode). RGB is sRGB-encoded and divided by a per-lightmap
+// scale; ALPHA carries 1/scale so a bake may exceed 1.0. The scale is constant
+// across the texture, so bilinear taps interpolate it exactly.
+vec3 sampleLightmap(out vec3 dir, out float focus, out float ao)
+{
+    dir   = vec3(0.0, 0.0, -1.0);
+    focus = 0.0;
+    ao    = 1.0;
+    if (uHasLightmap < 0.5)
+        return vec3(0.0);
+
+    // Mips below 4 texels per pixel would mix neighbouring charts and the two
+    // parts, so the footprint stops there. Baked light is too smooth to alias.
+    vec2  gx   = dFdx(vLightmapUV);
+    vec2  gy   = dFdy(vLightmapUV);
+    vec2  size = vec2(textureSize(tLightmap, 0));
+    float k    = 4.0 / max(max(length(gx * size), length(gy * size)), 4.0);
+
+    vec4 lm = textureGrad(tLightmap, vLightmapUV, gx * k, gy * k);   // wraps, so the marker drops out
+    if (vLightmapUV.y > 1.5)
+    {
+        float f   = fract(vLightmapUV.y);
+        float div = exp2(floor(vLightmapUV.y) - 2.0);
+        vec4  d   = textureGrad(tLightmap, vec2(vLightmapUV.x, div * div / (div + 1.0) + f) / div,
+                              gx * k / div, gy * k / div);
+        ao = d.a;
+        vec3  objDir = d.rgb * 2.0 - 1.0;
+        float len    = length(objDir);
+        if (len > 0.02)     // below that it is only the rounding of 0.5 to a byte
+        {
+            dir   = normalize(mat3(gl_ModelViewMatrix) * objDir);
+            focus = min(len, 1.0);
+        }
+    }
+    return pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
+}
+
+// Moves baked irradiance from the surface normal Ng to the bumped normal N.
+// A flat bump gives exactly 1, so the bake's own brightness is untouched, and
+// light from all round (focus 0) ignores the bump. The 0.1 keeps a grazing lamp
+// from turning every bump into a spark.
+float bakedNormalRatio(vec3 N, vec3 Ng, vec3 dir, float focus)
+{
+    float ratio = (max(dot(N, dir), 0.0) + 0.1) / (max(dot(Ng, dir), 0.0) + 0.1);
+    return mix(1.0, min(ratio, 4.0), focus * focus * uBakedDirection);
+}
+
+// Highlight of the baked light. light = irradiance after bakedNormalRatio, so
+// it stands in for lightColor * NdotL * atten of a dynamic light. The less
+// focused the light, the wider and weaker the highlight.
+vec3 bakedSpecular(vec3 light, vec3 dir, float focus, vec3 N, vec3 V, float NdotV, vec3 F0, float roughness)
+{
+    float NdotL = dot(N, dir);
+    float f2    = focus * focus;
+    if (roughness >= 0.99 || NdotL <= 0.0 || f2 < 0.01)
+        return vec3(0.0);
+    vec3  H = normalize(dir + V);
+    float r = min(max(roughness, 0.25) + (1.0 - focus) * 0.5, 1.0);
+    vec3  spec = D_GGX(max(dot(N, H), 0.0), r) * G_SmithSchlick(NdotV, NdotL, r)
+               * F_Schlick(max(dot(V, H), 0.0), F0) / max(4.0 * NdotV * NdotL, 0.001);
+    return spec * light * (f2 * f2 * uBakedDirection * smoothstep(0.0, 0.1, NdotL));
+}
+
+// ---------------------------------------------------------------------------
+// Reflection probes
+// ---------------------------------------------------------------------------
+
+// Split-sum environment BRDF, analytic fit (Karis, "Physically Based Shading on
+// Mobile"): how much of a reflection of this roughness comes back to the eye.
+vec3 envBRDF(vec3 F0, float roughness, float NdotV)
+{
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4( 1.0,  0.0425,  1.04, -0.04);
+    vec4  r    = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    vec2  ab   = vec2(-1.04, 1.04) * a004 + r.zw;
+    return F0 * ab.x + ab.y;
+}
+
+// One roughness level of one probe. Mirrors ReflectionProbes.h.
+vec3 probeLevel(int probe, int level, vec2 uv)
+{
+    ivec2 size   = ivec2(256 >> level, 128 >> level);
+    ivec2 origin = ivec2((probe % 4) * 258,
+                         (probe / 4) * 264 + 256 - (256 >> level) + 2 * level) + 1;
+    return textureLod(tProbeMap, (vec2(origin) + uv * vec2(size)) / vec2(1032.0, 1056.0), 0.0).rgb;
+}
+
+// Blurred reflection of the room the pixel is in. rgb = light, premultiplied by
+// a = how much of the pixel the probes cover; the rest is the sky's to fill.
+vec4 sampleProbes(vec3 viewPos, vec3 viewR, float roughness)
+{
+    int count = int(uProbeCount + 0.5);
+    if (count == 0)
+        return vec4(0.0);
+
+    vec3 P = (uInvView * vec4(viewPos, 1.0)).xyz;
+    vec3 R = mat3(uCamRight, uCamUp, uCamForward) * viewR;
+    R += vec3(equal(R, vec3(0.0))) * 1e-6;
+
+    float level = clamp(roughness, 0.0, 1.0) * 5.0;
+    int   lo    = int(level);
+    int   hi    = min(lo + 1, 5);
+
+    vec3  sum  = vec3(0.0);
+    float left = 1.0;
+    for (int i = 0; i < count && left > 0.01; ++i)   // smallest room first
+    {
+        vec3 bmin = texelFetch(tProbeData, ivec2(i * 3 + 1, 0), 0).xyz;
+        vec3 bmax = texelFetch(tProbeData, ivec2(i * 3 + 2, 0), 0).xyz;
+        // Full strength up to the walls, gone 1 m past them.
+        float w = left * clamp(1.0 - length(max(max(bmin - P, P - bmax), vec3(0.0))), 0.0, 1.0);
+        if (w <= 0.0)
+            continue;
+
+        // Where the ray meets the room's wall, as the probe sees that point.
+        vec3 inside = clamp(P, bmin, bmax);
+        vec3 far    = max((bmin - inside) / R, (bmax - inside) / R);
+        vec3 toWall = inside + R * min(min(far.x, far.y), far.z)
+                    - texelFetch(tProbeData, ivec2(i * 3, 0), 0).xyz;
+        // A rough surface sees a wide patch, so the exact wall matters less.
+        vec3 dir = normalize(mix(normalize(toWall + R * 1e-4), normalize(R), roughness * roughness));
+
+        vec2 uv = vec2(atan(dir.x, dir.z) / (2.0 * PI), asin(clamp(-dir.y, -1.0, 1.0)) / PI + 0.5);
+        uv.x = fract(uv.x);
+        sum  += w * mix(probeLevel(i, lo, uv), probeLevel(i, hi, uv), level - float(lo));
+        left -= w;
+    }
+    return vec4(sum, 1.0 - left);
+}
+
+// How much of a reflection an occluded surface still sees (Lagarde): rough
+// surfaces lose it with the ambient light, smooth ones keep it until grazing.
+float specularOcclusion(float NdotV, float ao, float roughness)
+{
+    return clamp(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
 }
 
 // Unit conversion for the scattering table. These three MUST match
@@ -536,21 +694,23 @@ void main()
         specularAccum += thisSpecular;
     }
 
-    // Decode the baked lightmap: sRGB-encoded RGB divided by a per-lightmap
-    // scale, with ALPHA carrying 1/scale so a bake may exceed 1.0 (see
-    // LightmapBaker::uploadLightmap). Maps baked before that encoding stored
-    // alpha = 255, which gives scale 1.0.
-    vec3 lightmapLight = vec3(0.0);
-    if (uHasLightmap > 0.5)
-    {
-        vec4 lm = texture2D(tLightmap, vLightmapUV);
-        lightmapLight = pow(lm.rgb, vec3(2.2)) / max(lm.a, 1.0 / 255.0);
-    }
+    // Same treatment as phong_perpixel.frag: shaded by the bumped normal, with a
+    // highlight, and the bake's occlusion on the flat ambient.
+    vec3  bakedDir;
+    float bakedFocus, bakedAO;
+    vec3  lightmapLight = sampleLightmap(bakedDir, bakedFocus, bakedAO);
+    lightmapLight *= bakedNormalRatio(N, normalize(vViewNormal), bakedDir, bakedFocus);
     // Env-map gate source: total baked irradiance BEFORE occlusion.
     float bakedLum = dot(lightmapLight + uAmbientColor, vec3(0.2126, 0.7152, 0.0722));
 
-    vec3 ambientLight = uAmbientColor  * occlusion;
+    vec3 ambientLight = uAmbientColor  * (occlusion * bakedAO);
     vec3 bakedDiffuse = lightmapLight  * occlusion;
+    specularAccum += bakedSpecular(bakedDiffuse, bakedDir, bakedFocus, N, V, NdotV, F0, roughness);
+
+    // Same extra (1 - roughness) as the env map below.
+    vec4 probe = sampleProbes(vViewPos, reflect(-V, N), roughness);
+    specularAccum += probe.rgb * envBRDF(F0, roughness, NdotV) * (1.0 - roughness)
+                   * specularOcclusion(NdotV, occlusion * bakedAO, roughness);
 
     if (uHasEnvMap > 0.5 && roughness < 0.99)
     {
@@ -567,7 +727,7 @@ void main()
         // at roughness ~0.5, where the shared damping still leaves a bright sky
         // ring around the silhouette that reads as a wet, waxy rim.
         specularAccum += envSample * envF * roughFade * (1.0 - roughness) * occlusion
-                       * smoothstep(0.0, 0.05, bakedLum);
+                       * smoothstep(0.0, 0.05, bakedLum) * (1.0 - probe.a);
     }
 
     // No (1 - metallic) diffuse suppression: skin is a dielectric by definition.
