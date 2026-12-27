@@ -203,6 +203,18 @@ static void AS_Rotate_Entity(entityid e, irr::core::vector3df v)
 static std::string AS_Get_Entity_Name_By_ID(entityid id) { return WorldManager::Get()->managerSystem()->getNameByID(id); }
 static int AS_Get_Entity_ID_By_Name(std::string& name) { return WorldManager::Get()->managerSystem()->getIDByName(name); }
 
+// False for an id entity::spawn() has only just returned: that entity is queued.
+static bool AS_Entity_Exists(entityid id)
+{
+    for (auto& entity : WorldManager::Get()->managerSystem()->getEntities())
+    {
+        if (entity.isValid() && entity.getComponent<DescriptorComponent>().id == id)
+            return true;
+    }
+
+    return false;
+}
+
 static void AS_Set_Entity_Parent(entityid child, entityid parent)
 {
     try {
@@ -943,6 +955,7 @@ void ScriptBindings::RegisterEntity(asIScriptEngine* engine)
 
         engine->RegisterGlobalFunction("string get(int entityId)", asFUNCTION(AS_Get_Entity_Name_By_ID), asCALL_CDECL);
         engine->RegisterGlobalFunction("int get(string name)", asFUNCTION(AS_Get_Entity_ID_By_Name), asCALL_CDECL);
+        engine->RegisterGlobalFunction("bool exists(int entityId)", asFUNCTION(AS_Entity_Exists), asCALL_CDECL);
 
         engine->RegisterGlobalFunction("void setParent(int childId, int parentId)", asFUNCTION(AS_Set_Entity_Parent), asCALL_CDECL);
         engine->RegisterGlobalFunction("void setParentCamera(int entityId)", asFUNCTION(AS_Set_Camera_To_Entity), asCALL_CDECL);

@@ -331,8 +331,24 @@ void WorldManager::updateEntityQueues()
 
     for (const auto& desc : spawned)
     {
+        if (desc.cancelled)
+        {
+            freeEntityID(desc.id);
+            continue;
+        }
+
         this->deserializeEntity(desc.file, desc.id, desc.preserve_transform, desc.name, 
             desc.position, desc.rotation, desc.scale);
+
+        if (desc.vars.empty())
+            continue;
+
+        // The scripts are compiled by now, but init() waits for ScriptSystem::update().
+        auto& ent = m_managerSystem.getEntityByID(desc.id);
+        if (ent.isValid() && ent.hasComponent<ScriptComponent>())
+            ent.getComponent<ScriptComponent>().vars = desc.vars;
+        else
+            spdlog::warn("Spawned '{}' has no script, so the {} vars set on it are dropped", desc.file, desc.vars.size());
     }
 
     m_gameWorld.refresh();
@@ -402,6 +418,14 @@ bool WorldManager::killEntityByName(const std::string& name)
 bool WorldManager::killEntityByID(int id)
 {
     if (id >= 0) {
+        // Not landed yet: call the spawn off. The id is freed when the queue is
+        // walked, not here, so it cannot go to another entity this same tick.
+        if (auto* queued = findQueuedSpawn(static_cast<entityid>(id)))
+        {
+            queued->cancelled = true;
+            return true;
+        }
+
         auto &ent = m_managerSystem.getEntityByID(id);
 
         if (queueKill(ent)) {
@@ -471,6 +495,17 @@ unsigned int WorldManager::spawnEntity(const std::string& file, const std::strin
     m_entitySpawnQueue.emplace_back(entity);
 
     return entity.id;
+}
+
+EntitySpawnDescriptor* WorldManager::findQueuedSpawn(entityid id)
+{
+    // Every spawn made with no id left holds the null id.
+    if (id >= _entity_null_value)
+        return nullptr;
+
+    for (auto& desc : m_entitySpawnQueue) { if (desc.id == id) { return &desc; } }
+
+    return nullptr;
 }
 
 void WorldManager::exportEntity(anax::Entity& entity, const std::string& file, bool save_transform)

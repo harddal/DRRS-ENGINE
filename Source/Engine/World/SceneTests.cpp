@@ -97,6 +97,57 @@ namespace
 
 		Engine::Get()->openScene();
 	}
+
+	// What can be done to a spawn between spawnEntity() and it landing. Leaves an
+	// empty level.
+	void testQueuedSpawns()
+	{
+		auto* wm = WorldManager::Get();
+		auto* ms = wm->managerSystem();
+		const std::string scripted = _asset_ent("logic/counter");
+
+		Engine::Get()->openScene();
+		entityid id = wm->spawnEntity(scripted);
+		auto* queued = wm->findQueuedSpawn(id);
+		check(queued != nullptr, "a queued spawn is found by its id");
+		if (!queued)
+			return;
+
+		queued->vars["test"] = "7";
+		wm->spawnEntity(_asset_ent("prop/cube"));
+		wm->updateEntityQueues();
+		{
+			auto& ent = ms->getEntityByID(id);
+			const bool landed = ent.isValid() && ent.hasComponent<ScriptComponent>();
+			check(landed && ent.getComponent<ScriptComponent>().vars["test"] == "7", "vars set on a queued spawn land with it");
+			check(landed && ent.getComponent<ScriptComponent>().has(ScriptHook::LogicEvent)
+				&& !ent.getComponent<ScriptComponent>().scripts[0].initialized, "they are there before init()");
+			check(!wm->findQueuedSpawn(id), "a landed spawn is no longer queued");
+		}
+
+		// Ids restart from 0, so this spawn gets the first one's.
+		Engine::Get()->openScene();
+		id = wm->spawnEntity(scripted);
+		wm->findQueuedSpawn(id)->vars["test"] = "7";
+		Engine::Get()->openScene();
+		const entityid next = wm->spawnEntity(scripted);
+		wm->updateEntityQueues();
+		check(next == id && ms->getEntityByID(next).isValid()
+			&& ms->getEntityByID(next).getComponent<ScriptComponent>().vars.empty(), "queued vars do not reach the next level");
+
+		// The second kill must not reach a spawn made after the first.
+		Engine::Get()->openScene();
+		const entityid gone = wm->spawnEntity(scripted);
+		wm->killEntityByID(gone);
+		const entityid kept = wm->spawnEntity(scripted);
+		wm->killEntityByID(gone);
+		wm->updateEntityQueues();
+		check(kept != gone && wm->world()->getEntityCount() == 1 && ms->getEntityByID(kept).isValid(),
+			"killing a queued spawn calls off that one only");
+		check(wm->getNewID() == gone, "and its id is free again");
+
+		Engine::Get()->openScene();
+	}
 }
 
 int SceneTests::run()
@@ -134,6 +185,7 @@ int SceneTests::run()
 	check(engine->hasScene() && levelIsEmpty(), "reopen after close");
 
 	testEntityQueues();
+	testQueuedSpawns();
 	check(engine->hasScene() && levelIsEmpty(), "queue tests leave an empty level");
 
 	spdlog::info("[scene_test] SUMMARY pass={} fail={}", s_pass, s_fail);

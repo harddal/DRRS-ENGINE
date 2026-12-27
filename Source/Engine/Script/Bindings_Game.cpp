@@ -839,6 +839,10 @@ static std::unordered_map<std::string, std::string>* AS_Vars_Of(entityid e, cons
         return nullptr;
     }
 
+    // Spawned this tick and still queued: the values wait with the spawn.
+    if (auto* queued = WorldManager::Get()->findQueuedSpawn(e))
+        return &queued->vars;
+
     try {
         auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
         if (!entity.isValid()) throw ex_ent_invalid_name;

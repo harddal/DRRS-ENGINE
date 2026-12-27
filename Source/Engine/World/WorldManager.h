@@ -127,6 +127,14 @@ struct EntitySpawnDescriptor
     irr::core::vector3df rotation;
     irr::core::vector3df scale;
 
+    // Handed to the entity's ScriptComponent::vars when it lands, which is before
+    // its scripts' init(). This is what makes vars:: usable on an id straight out
+    // of entity::spawn().
+    std::unordered_map<std::string, std::string> vars;
+
+    // Killed before it landed.
+    bool cancelled = false;
+
     EntitySpawnDescriptor() : 
         id(_entity_null_value), preserve_transform(false), position(irr::core::vector3df(0.0f, 0.0f, 0.0f)), rotation(irr::core::vector3df(0.0f, 0.0f, 0.0f)), scale(irr::core::vector3df(1.0f, 1.0f, 1.0f)) {}
     EntitySpawnDescriptor(const std::string& file, bool preserve_transform = false, const std::string& name = "",
@@ -386,6 +394,11 @@ public:
         const irr::core::vector3df& position = irr::core::vector3df(0.0f, 0.0f, 0.0f),
         const irr::core::vector3df& rotation = irr::core::vector3df(0.0f, 0.0f, 0.0f),
         const irr::core::vector3df& scale    = irr::core::vector3df(1.0f, 1.0f, 1.0f));
+
+    // The spawn holding this id, or null once it has landed. Only good until the
+    // next spawnEntity() or updateEntityQueues().
+    EntitySpawnDescriptor* findQueuedSpawn(entityid id);
+
 	void exportEntity(anax::Entity& entity, const std::string& file, bool save_transform = false);
 
 	// NOIMP
