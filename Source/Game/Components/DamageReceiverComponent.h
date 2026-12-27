@@ -20,9 +20,39 @@ enum class DAMAGE_TYPE
 	// A physics impact: a moving body hitting this one (ImpactDamage). Gore,
 	// fracture and the death ragdoll run as for any hit; the bullet-style
 	// surface particle + decal do not (a crate landing is not a bullet hole).
-	// Append only.
-	CRUSH
+	CRUSH,
+
+	// What did the wounding. Labels only: none of these changes how a hit is
+	// resolved, they are there for whatever wants to react to them.
+	SLASH,      // blades, claws
+	PIERCE,     // stabs, bites, arrows, shrapnel
+	BLUNT,      // clubs, fists
+	BULLET,
+	EXPLOSIVE,
+	MAGIC,
+	FALL,
+	RADIATION
+	// Append only. DEFAULT is the untyped rest: scripts, the console, hurt volumes.
 };
+
+inline const char* damageTypeName(DAMAGE_TYPE type)
+{
+	switch (type)
+	{
+	case DAMAGE_TYPE::DEFAULT:   return "DEFAULT";
+	case DAMAGE_TYPE::DROWN:     return "DROWN";
+	case DAMAGE_TYPE::CRUSH:     return "CRUSH";
+	case DAMAGE_TYPE::SLASH:     return "SLASH";
+	case DAMAGE_TYPE::PIERCE:    return "PIERCE";
+	case DAMAGE_TYPE::BLUNT:     return "BLUNT";
+	case DAMAGE_TYPE::BULLET:    return "BULLET";
+	case DAMAGE_TYPE::EXPLOSIVE: return "EXPLOSIVE";
+	case DAMAGE_TYPE::MAGIC:     return "MAGIC";
+	case DAMAGE_TYPE::FALL:      return "FALL";
+	case DAMAGE_TYPE::RADIATION: return "RADIATION";
+	}
+	return "?";
+}
 
 // Where a hit landed and which way it was travelling.
 //
@@ -47,7 +77,20 @@ struct DamageContext
 	// and 'normal' is its negation. Gore fans outward instead of downrange.
 	bool explosive = false;
 
+	// A hand-to-hand blow and where the attacker stands: what a guard can stop.
+	// Independent of 'valid', so a melee hit bleeds exactly as one with no context.
+	bool melee = false;
+	irr::core::vector3df attackerPos;
+
 	DamageContext() = default;
+
+	static DamageContext fromMelee(const irr::core::vector3df& attackerPos)
+	{
+		DamageContext c;
+		c.melee       = true;
+		c.attackerPos = attackerPos;
+		return c;
+	}
 
 	// Hitscan / projectile contact hit.
 	//

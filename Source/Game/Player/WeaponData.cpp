@@ -32,6 +32,7 @@ WEAPON_CATEGORY weaponCategory(PLAYER_WEAPON weapon)
 	// Bucket 1 — anything swung rather than fired.
 	case WEAP_MELEE:      return WEAPCAT_MELEE;
 	case WEAP_PITCHFORK:  return WEAPCAT_MELEE;
+	case WEAP_SWORD:      return WEAPCAT_MELEE;
 
 	// Bucket 2 — one-handed. Thin today, but it is the slot muscle memory expects
 	// a sidearm in, so it stays its own bucket rather than being folded elsewhere.
@@ -104,7 +105,8 @@ SKILL_TREE weaponSkillTree(PLAYER_WEAPON weapon)
 	case WEAP_REVOLVER:   return STREE_SIDEARM;
 
 	case WEAP_MELEE:
-	case WEAP_PITCHFORK:  return STREE_MELEE;
+	case WEAP_PITCHFORK:
+	case WEAP_SWORD:      return STREE_MELEE;
 
 	// Empty hands are not upgradeable, and STREE_NONE is a perfectly good answer
 	// for any weapon that is never meant to be.
@@ -119,6 +121,7 @@ const char* weaponDisplayName(PLAYER_WEAPON weapon)
 	{
 	case WEAP_MELEE:      return "Knife";
 	case WEAP_PITCHFORK:  return "Pitchfork";
+	case WEAP_SWORD:      return "Sword";
 	case WEAP_HANDGUN:    return "Pistol";
 	case WEAP_REVOLVER:   return "Revolver";
 	case WEAP_SHOTGUN:    return "Shotgun";
@@ -150,6 +153,7 @@ const char* weaponIconPath(PLAYER_WEAPON weapon)
 	{
 	case WEAP_MELEE:      return "content/texture/ui/weapon/knife.png";
 	case WEAP_PITCHFORK:  return "content/texture/ui/weapon/pitchfork.png";
+	case WEAP_SWORD:      return "content/texture/ui/weapon/sword.png";
 	case WEAP_HANDGUN:    return "content/texture/ui/weapon/pistol.png";
 	case WEAP_REVOLVER:   return "content/texture/ui/weapon/revolver.png";
 	case WEAP_SHOTGUN:    return "content/texture/ui/weapon/shotgun.png";
@@ -203,6 +207,7 @@ AMMO_TYPE weaponAmmoType(PLAYER_WEAPON weapon)
 	// and nothing drops it.
 	case WEAP_MELEE:
 	case WEAP_PITCHFORK:
+	case WEAP_SWORD:
 	case WEAP_SKULLSTAFF:
 	case WEAP_GRAVITYGUN:
 	case WEAP_TOOLGUN:

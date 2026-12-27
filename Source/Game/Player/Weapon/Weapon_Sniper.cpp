@@ -934,7 +934,7 @@ void Weapon_Sniper::fire()
 			{
 				// Damage through the gameplay chokepoint; drives hitmarker/kill feedback
 				registerHitFeedback(
-					WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, shot.scaled(m_damage), DAMAGE_TYPE::DEFAULT,
+					WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, shot.scaled(m_damage), DAMAGE_TYPE::BULLET,
 						DamageContext::fromImpact(raycastResult.point, raycastResult.normal,
 							raycastResult.ray.getVector())));
 

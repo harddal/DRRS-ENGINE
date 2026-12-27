@@ -120,7 +120,7 @@ namespace Explosion
                 if (damage >= 1.0f)
                 {
                     WorldManager::Get()->gameplaySystem()->damageEntity(
-                        desc.id, static_cast<unsigned int>(damage), DAMAGE_TYPE::DEFAULT,
+                        desc.id, static_cast<unsigned int>(damage), DAMAGE_TYPE::EXPLOSIVE,
                         DamageContext::fromBlast(epicentre, otherPos));
                 }
 

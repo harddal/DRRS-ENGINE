@@ -1116,7 +1116,7 @@ void Weapon_SkullStaff::detonate(const SpellDesc& desc, const irr::core::vector3
 	if (directHitID != _entity_null_value)
 	{
 		registerHitFeedback(WorldManager::Get()->gameplaySystem()->damageEntity(
-			directHitID, static_cast<unsigned int>(statf(WSTAT_DAMAGE, desc.directDamage) * waterScale)));
+			directHitID, static_cast<unsigned int>(statf(WSTAT_DAMAGE, desc.directDamage) * waterScale), DAMAGE_TYPE::MAGIC));
 	}
 }
 
@@ -1152,7 +1152,7 @@ void Weapon_SkullStaff::applySplashDamage(const irr::core::vector3df& epicentre,
 		if (damage >= 1.0f)
 		{
 			HIT_RESULT r = WorldManager::Get()->gameplaySystem()->damageEntity(
-				desc_c.id, static_cast<unsigned int>(damage));
+				desc_c.id, static_cast<unsigned int>(damage), DAMAGE_TYPE::MAGIC);
 
 			// Splash-damaging yourself is not a hit confirm
 			if (desc_c.name != "player" && static_cast<int>(r) > static_cast<int>(bestResult))

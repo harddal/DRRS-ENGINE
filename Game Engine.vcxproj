@@ -391,6 +391,7 @@
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Handgun.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Madsen.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Bow.cpp" />
+    <ClCompile Include="Source\Game\Player\Weapon\Weapon_Sword.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_GravityGun.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WaterBallistics.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WeaponEffects.cpp" />
@@ -627,6 +628,7 @@
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Handgun.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Madsen.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Bow.h" />
+    <ClInclude Include="Source\Game\Player\Weapon\Weapon_Sword.h" />
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_GravityGun.h" />
     <ClInclude Include="Source\Game\Player\Weapon\WaterBallistics.h" />
     <ClInclude Include="Source\Game\Player\Weapon\WeaponEffects.h" />

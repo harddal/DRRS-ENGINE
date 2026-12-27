@@ -492,7 +492,7 @@ void SuicideBomberBehavior::detonate(anax::Entity& entity)
     {
         const int threshold = entity.getComponent<DamageReceiverComponent>().threshold;
         WorldManager::Get()->gameplaySystem()->damageEntity(
-            selfId, static_cast<unsigned int>(threshold * 2 + 1), DAMAGE_TYPE::DEFAULT,
+            selfId, static_cast<unsigned int>(threshold * 2 + 1), DAMAGE_TYPE::EXPLOSIVE,
             DamageContext::fromBlast(epicentre, epicentre));
     }
 

@@ -300,7 +300,8 @@ void MeleeZombieBehavior::update(anax::Entity& entity, float dt)
             m_attackTimer = 0.0f;
 
             WorldManager::Get()->gameplaySystem()->damageEntity(
-                targetId, static_cast<unsigned int>(m_attackDamage));
+                targetId, static_cast<unsigned int>(m_attackDamage),
+                DAMAGE_TYPE::SLASH, DamageContext::fromMelee(myPos));
 
             playAnim(mc, "melee");
 

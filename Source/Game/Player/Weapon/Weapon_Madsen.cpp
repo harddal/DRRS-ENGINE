@@ -556,7 +556,7 @@ void Weapon_Madsen::fire()
 			{
 				// Damage through the gameplay chokepoint; drives hitmarker/kill feedback
 				registerHitFeedback(
-					WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, shot.scaled(25.0f), DAMAGE_TYPE::DEFAULT,
+					WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, shot.scaled(25.0f), DAMAGE_TYPE::BULLET,
 						DamageContext::fromImpact(raycastResult.point, raycastResult.normal,
 							raycastResult.ray.getVector())));
 

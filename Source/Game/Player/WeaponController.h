@@ -26,6 +26,7 @@
 #include "Weapon/Weapon_Handgun.h"
 #include "Weapon/Weapon_Madsen.h"
 #include "Weapon/Weapon_Bow.h"
+#include "Weapon/Weapon_Sword.h"
 
 
 #include "Weapon/Weapon_Pistol.h"
@@ -59,6 +60,10 @@ public:
 	// The weapon in hand has a window up that needs the mouse (the tool gun's
 	// menu). Handed to InventoryController alongside isViewmodelDebugOpen().
 	bool weaponWantsCursor() const;
+
+	// Offers a melee hit on the player to the weapon in hand; see
+	// PlayerWeapon::blockHit(). Called by GameplaySystem::damageEntity().
+	bool blockHit(const DamageContext& ctx, unsigned int& damage);
 	void destroy();
 
 	// --- Reserve ammunition --------------------------------------------------
@@ -257,6 +262,7 @@ private:
 	Weapon_Handgun m_weapon_handgun;
 	Weapon_Madsen m_weapon_madsen;
 	Weapon_Bow m_weapon_bow;
+	Weapon_Sword m_weapon_sword;
 	Weapon_Minigun m_weapon_minigun;
 	Weapon_RocketLauncher m_weapon_rocketlauncher;
 	Weapon_Shotgun m_weapon_shotgun;

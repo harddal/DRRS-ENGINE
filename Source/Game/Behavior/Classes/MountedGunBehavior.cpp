@@ -553,7 +553,7 @@ void MountedGunBehavior::fire(anax::Entity& entity)
             if (desc.type == ET_STATIC || desc.type == ET_DYNAMIC)
             {
                 const HIT_RESULT result = WorldManager::Get()->gameplaySystem()->damageEntity(
-                    desc.id, shot.scaled(static_cast<float>(m_damage)), DAMAGE_TYPE::DEFAULT,
+                    desc.id, shot.scaled(static_cast<float>(m_damage)), DAMAGE_TYPE::BULLET,
                     DamageContext::fromImpact(hit.point, hit.normal, dir));
 
                 // The player is the one shooting, so kills award them skill

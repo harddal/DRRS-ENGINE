@@ -753,7 +753,7 @@ void Weapon_LMG::fire()
 				// splatter downrange, instead of spraying from the entity's centre.
 				registerHitFeedback(
 					WorldManager::Get()->gameplaySystem()->damageEntity(
-						hitDescriptor.id, shot.scaled(m_damage), DAMAGE_TYPE::DEFAULT,
+						hitDescriptor.id, shot.scaled(m_damage), DAMAGE_TYPE::BULLET,
 						DamageContext::fromImpact(raycastResult.point, raycastResult.normal, direction)));
 
 				// Sparks and a bullet hole are for hard surfaces. Anything carrying a

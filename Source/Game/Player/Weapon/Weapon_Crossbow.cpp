@@ -748,7 +748,7 @@ void Weapon_Crossbow::updateProjectiles(float dt)
 				// no camera ray, the projectile has been travelling on its own.
 				registerHitFeedback(WorldManager::Get()->gameplaySystem()->damageEntity(
 					hitID, static_cast<unsigned int>(m_damage * WaterBallistics::projectileScale(*it)),
-					DAMAGE_TYPE::DEFAULT,
+					DAMAGE_TYPE::PIERCE,
 					DamageContext::fromImpact(hitPoint, hitNormal, it->velocity)));
 			}
 

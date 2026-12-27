@@ -81,10 +81,11 @@ void WeaponController::init()
 	m_player_weapon.emplace_back(std::make_unique<Weapon_GravityGun>(m_weapon_gravitygun));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_ToolGun>(m_weapon_toolgun));
 	// Registration order must follow the enum: giveWeapon()/switchWeapon() index
-	// this list by PLAYER_WEAPON. WEAP_HANDGUN is 17, WEAP_MADSEN 18, WEAP_BOW 19, so they go last.
+	// this list by PLAYER_WEAPON. WEAP_HANDGUN is 17, WEAP_MADSEN 18, WEAP_BOW 19, WEAP_SWORD 20, so they go last.
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Handgun>(m_weapon_handgun));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Madsen>(m_weapon_madsen));
 	m_player_weapon.emplace_back(std::make_unique<Weapon_Bow>(m_weapon_bow));
+	m_player_weapon.emplace_back(std::make_unique<Weapon_Sword>(m_weapon_sword));
 
 	// The player starts with nothing but empty hands. Every weapon above is still
 	// constructed and init()ed — they need their scene nodes and effect pools —
@@ -363,6 +364,12 @@ bool WeaponController::weaponWantsCursor() const
 {
 	return m_firstUpdate && m_current_weapon < m_player_weapon.size()
 		&& m_player_weapon.at(m_current_weapon)->wantsCursor();
+}
+
+bool WeaponController::blockHit(const DamageContext& ctx, unsigned int& damage)
+{
+	return m_firstUpdate && m_current_weapon < m_player_weapon.size()
+		&& m_player_weapon.at(m_current_weapon)->blockHit(ctx, damage);
 }
 
 void WeaponController::destroy()

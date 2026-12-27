@@ -46,6 +46,7 @@ enum PLAYER_WEAPON
 	WEAP_HANDGUN,      // 17 — pistol_animated.glb (Weapon_Pistol is the legacy blaster)
 	WEAP_MADSEN,       // 18 — madsen_animated.glb, the Madsen on the heavy rifle's rig
 	WEAP_BOW,          // 19 — bow_animated.glb, built by Tools/bow_viewmodel.py
+	WEAP_SWORD,        // 20 — sword_animated.glb, built by Tools/sword_viewmodel.py
 	WEAP_COUNT
 };
 
@@ -535,6 +536,11 @@ public:
 	// No magazine: displayAmmo() is everything the player has, so the HUD leaves
 	// out the separate reserve count. Appended last for the same vtable reason.
 	virtual bool ammoIsLoose() const { return false; }
+
+	// A melee hit is about to land on the player. A weapon that stops it returns
+	// true and lowers 'damage' to what still gets through (0 = nothing at all).
+	// Appended last for the same vtable reason.
+	virtual bool blockHit(const DamageContext& /*ctx*/, unsigned int& /*damage*/) { return false; }
 
 	// Rounds left in the pool this weapon feeds from. Reported as INT_MAX for
 	// AMMO_NONE so "is there anything to reload with" reads the same everywhere.

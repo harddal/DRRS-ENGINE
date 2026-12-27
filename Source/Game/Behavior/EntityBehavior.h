@@ -5,6 +5,7 @@
 
 #include "Game/Components/ImpactSurface.h"
 #include "Game/Components/NPCComponent.h"   // FACTION
+#include "Game/Components/DamageReceiverComponent.h" // DAMAGE_TYPE
 
 // ENTITY / ENTITY_LIST are strings holding entity NAMES (one, or comma-separated).
 // Stored exactly like STRING -- the type is never serialized, values are matched
@@ -67,4 +68,9 @@ public:
     // bones are separate mesh buffers. Judged on the same one-burst bar as a
     // gib, and works whatever bloodType() says -- a skeleton bleeds nothing.
     virtual bool shattersIntoParts() const { return false; }
+
+    // How much of each kind of damage this creature takes: 1 = all of it, below
+    // is a resistance, above is a weakness. Applied by damageEntity() before the
+    // hit is recorded, so it also moves how easily the body gibs or shatters.
+    virtual float damageScale(DAMAGE_TYPE /*type*/) const { return 1.0f; }
 };

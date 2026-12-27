@@ -795,7 +795,7 @@ void Weapon_Bow::updateProjectiles(float dt)
 				// no camera ray, the projectile has been travelling on its own.
 				registerHitFeedback(WorldManager::Get()->gameplaySystem()->damageEntity(
 					hitID, static_cast<unsigned int>((special ? m_creatureDamage : m_damage) * (it->speed / m_projectileSpeed) * WaterBallistics::projectileScale(*it)),
-					DAMAGE_TYPE::DEFAULT,
+					DAMAGE_TYPE::PIERCE,
 					DamageContext::fromImpact(hitPoint, hitNormal, it->velocity)));
 			}
 

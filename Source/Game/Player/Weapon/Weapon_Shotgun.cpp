@@ -694,7 +694,7 @@ void Weapon_Shotgun::fire()
 			entityid hitID = raycastResult.node->getID();
 
 			HIT_RESULT r = WorldManager::Get()->gameplaySystem()->damageEntity(
-				hitID, shot.scaled(m_damagePerPellet), DAMAGE_TYPE::DEFAULT,
+				hitID, shot.scaled(m_damagePerPellet), DAMAGE_TYPE::BULLET,
 				DamageContext::fromImpact(raycastResult.point, raycastResult.normal, pelletDir));
 			if (static_cast<int>(r) > static_cast<int>(bestResult))
 				bestResult = r;

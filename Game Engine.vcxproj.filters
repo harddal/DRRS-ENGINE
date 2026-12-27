@@ -666,6 +666,9 @@
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_Bow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Game\Player\Weapon\Weapon_Sword.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Game\Player\Weapon\Weapon_GravityGun.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1803,6 +1806,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_Bow.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Game\Player\Weapon\Weapon_Sword.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Source\Game\Player\Weapon\Weapon_GravityGun.h">

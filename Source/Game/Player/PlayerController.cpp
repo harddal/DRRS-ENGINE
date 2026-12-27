@@ -1029,14 +1029,14 @@ void PlayerController::update(float dt)
 
 			if (fallSpeed >= m_fallDamageMaxSpeed)
 			{
-				WorldManager::Get()->gameplaySystem()->damageEntity(descriptor.id, 9999);
+				WorldManager::Get()->gameplaySystem()->damageEntity(descriptor.id, 9999, DAMAGE_TYPE::FALL);
 			}
 			else if (fallSpeed > m_fallDamageMinSpeed)
 			{
 				float t = (fallSpeed - m_fallDamageMinSpeed) / (m_fallDamageMaxSpeed - m_fallDamageMinSpeed);
 				unsigned int fallDamage = static_cast<unsigned int>(m_fallDamageMax * t);
 				if (fallDamage > 0)
-					WorldManager::Get()->gameplaySystem()->damageEntity(descriptor.id, fallDamage);
+					WorldManager::Get()->gameplaySystem()->damageEntity(descriptor.id, fallDamage, DAMAGE_TYPE::FALL);
 			}
 		}
 

@@ -1114,7 +1114,7 @@ void Weapon_Launcher::detonateAt(const irr::core::vector3df& pos, entityid direc
 		registerHitFeedback(WorldManager::Get()->gameplaySystem()->damageEntity(
 			directHitID,
 			static_cast<unsigned int>(stati(WSTAT_DAMAGE, static_cast<int>(m_pointDamage)) * waterScale),
-			DAMAGE_TYPE::DEFAULT, DamageContext::fromBlast(pos, pos)));
+			DAMAGE_TYPE::EXPLOSIVE, DamageContext::fromBlast(pos, pos)));
 	}
 }
 
@@ -1162,7 +1162,7 @@ void Weapon_Launcher::applySplashDamage(const irr::core::vector3df& epicentre, e
 			// carried charge cook off. Without it a suicide bomber caught in
 			// this blast just dies instead of going up.
 			HIT_RESULT r = WorldManager::Get()->gameplaySystem()->damageEntity(
-				desc.id, static_cast<unsigned int>(damage), DAMAGE_TYPE::DEFAULT,
+				desc.id, static_cast<unsigned int>(damage), DAMAGE_TYPE::EXPLOSIVE,
 				DamageContext::fromBlast(epicentre, entityPos));
 
 			// Splash-damaging yourself is not a hit confirm
@@ -1778,7 +1778,7 @@ void Weapon_Launcher::updateShrapnel(float dt)
 							result = WorldManager::Get()->gameplaySystem()->damageEntity(
 								hitDesc.id,
 								static_cast<unsigned int>(shard.damage),
-								DAMAGE_TYPE::DEFAULT,
+								DAMAGE_TYPE::PIERCE,
 								DamageContext::fromImpact(hit.point, hit.normal, travelDir));
 						}
 					}

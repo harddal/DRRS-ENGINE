@@ -403,7 +403,7 @@ void Weapon_Melee::performStrike()
 			{
 				// Damage through the gameplay chokepoint; drives hitmarker/kill feedback
 				HIT_RESULT result = WorldManager::Get()->gameplaySystem()->damageEntity(
-					hitDescriptor.id, m_attackDamage);
+					hitDescriptor.id, m_attackDamage, DAMAGE_TYPE::SLASH);
 				registerHitFeedback(result);
 
 				// Create impact spark particles at hit position

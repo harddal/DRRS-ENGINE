@@ -556,7 +556,8 @@ void SkeletonBehavior::updateSwing(anax::Entity& entity, TransformComponent& tc,
         if (dist <= m_attackReach && inFront)
         {
             WorldManager::Get()->gameplaySystem()->damageEntity(
-                targetId, static_cast<unsigned int>(heavy ? m_heavyDamage : m_lightDamage));
+                targetId, static_cast<unsigned int>(heavy ? m_heavyDamage : m_lightDamage),
+                heavy ? DAMAGE_TYPE::BLUNT : DAMAGE_TYPE::SLASH, DamageContext::fromMelee(tc.getPosition()));
         }
     }
 
@@ -672,7 +673,8 @@ void SkeletonBehavior::updateCrawler(anax::Entity& entity, TransformComponent& t
         {
             m_crawlBiteTimer = 0.0f;
             WorldManager::Get()->gameplaySystem()->damageEntity(
-                targetId, static_cast<unsigned int>(m_crawlDamage));
+                targetId, static_cast<unsigned int>(m_crawlDamage),
+                DAMAGE_TYPE::PIERCE, DamageContext::fromMelee(tc.getPosition())); // a bite
             if (entity.hasComponent<SoundComponent>())
                 entity.getComponent<SoundComponent>().play("attack");
         }

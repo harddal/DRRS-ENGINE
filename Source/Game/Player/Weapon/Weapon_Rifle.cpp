@@ -633,7 +633,7 @@ void Weapon_Rifle::fire()
 			if (hitDescriptor.type == ET_STATIC || hitDescriptor.type == ET_DYNAMIC)
 			{
 				registerHitFeedback(
-					WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, shot.scaled(m_damage), DAMAGE_TYPE::DEFAULT,
+					WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, shot.scaled(m_damage), DAMAGE_TYPE::BULLET,
 						DamageContext::fromImpact(raycastResult.point, raycastResult.normal,
 							raycastResult.ray.getVector())));
 

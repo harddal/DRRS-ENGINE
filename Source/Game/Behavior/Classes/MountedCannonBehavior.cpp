@@ -541,7 +541,7 @@ void MountedCannonBehavior::detonate(Shell& shell, const vector3df& at, const ve
             if (desc.type == ET_STATIC || desc.type == ET_DYNAMIC)
             {
                 const HIT_RESULT result = WorldManager::Get()->gameplaySystem()->damageEntity(
-                    desc.id, static_cast<unsigned int>(std::max(0, m_damage)), DAMAGE_TYPE::DEFAULT,
+                    desc.id, static_cast<unsigned int>(std::max(0, m_damage)), DAMAGE_TYPE::BULLET,
                     DamageContext::fromImpact(at, normal, dir));
 
                 // Kills count for the gunner's skills, as the Lewis's do.

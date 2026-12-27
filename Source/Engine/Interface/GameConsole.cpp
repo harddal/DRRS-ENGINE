@@ -3500,13 +3500,33 @@ void GameConsole::registerBuiltins()
 		print(std::string("fx_editor_preview ") + (on ? "1" : "0"));
 	});
 
-	registerCommand("damage", "<entity-name> <amount> damage an entity",
+	registerCommand("damage", "<entity-name> <amount> [type] damage an entity; type is a DAMAGE_TYPE name (slash, bullet, ...)",
 		[this](const std::vector<std::string>& args, const std::string&)
 	{
 		if (args.size() < 2)
 		{
-			printLine(kColError, "usage: damage <entity-name> <amount>");
+			printLine(kColError, "usage: damage <entity-name> <amount> [type]");
 			return;
+		}
+
+		DAMAGE_TYPE type = DAMAGE_TYPE::DEFAULT;
+		if (args.size() > 2)
+		{
+			std::string wanted = args[2];
+			for (char& c : wanted)
+				c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+
+			// damageTypeName() answers "?" past the last type
+			int t = 0;
+			while (*damageTypeName(static_cast<DAMAGE_TYPE>(t)) != '?' && wanted != damageTypeName(static_cast<DAMAGE_TYPE>(t)))
+				++t;
+
+			if (*damageTypeName(static_cast<DAMAGE_TYPE>(t)) == '?')
+			{
+				printLine(kColError, "no damage type '" + args[2] + "'");
+				return;
+			}
+			type = static_cast<DAMAGE_TYPE>(t);
 		}
 		anax::Entity& entity = WorldManager::Get()->managerSystem()->getEntityByName(args[0]);
 		if (!entity.isValid() || !entity.hasComponent<DescriptorComponent>())
@@ -3516,7 +3536,7 @@ void GameConsole::registerBuiltins()
 		}
 		WorldManager::Get()->gameplaySystem()->damageEntity(
 			entity.getComponent<DescriptorComponent>().id,
-			static_cast<unsigned int>(atoi(args[1].c_str())));
+			static_cast<unsigned int>(atoi(args[1].c_str())), type);
 		print("damaged '" + args[0] + "' for " + args[1]);
 	});
 

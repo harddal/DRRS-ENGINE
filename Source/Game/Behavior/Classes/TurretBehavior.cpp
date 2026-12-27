@@ -293,7 +293,11 @@ void TurretBehavior::fire(const vector3df& muzzlePos, const vector3df& dir)
             if (hitDesc.type == ET_STATIC || hitDesc.type == ET_DYNAMIC || hitDesc.type == ET_PLAYER)
             {
                 if (hitEntity.hasComponent<DamageReceiverComponent>())
-                    hitEntity.getComponent<DamageReceiverComponent>().damageReceived += m_damage;
+                {
+                    auto& receiver = hitEntity.getComponent<DamageReceiverComponent>();
+                    receiver.damageReceived  += m_damage;
+                    receiver.lastReceivedType = DAMAGE_TYPE::BULLET;
+                }
 
                 if (hitDesc.type != ET_PLAYER)
                 {

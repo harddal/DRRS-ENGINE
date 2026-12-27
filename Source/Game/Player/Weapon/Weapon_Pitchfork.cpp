@@ -419,7 +419,8 @@ void Weapon_Pitchfork::performStrike()
 
 			// Damage through the gameplay chokepoint; drives hitmarker/kill feedback
 			const HIT_RESULT result = WorldManager::Get()->gameplaySystem()->damageEntity(
-				hitDescriptor.id, m_attack.damage);
+				hitDescriptor.id, m_attack.damage,
+				m_attack.rays > 1 ? DAMAGE_TYPE::BLUNT : DAMAGE_TYPE::PIERCE); // the sweep, or a thrust
 
 			ParticleManager::Get()->spawn("spark", SPK::IRR::irr2spk(raycastResult.point));
 

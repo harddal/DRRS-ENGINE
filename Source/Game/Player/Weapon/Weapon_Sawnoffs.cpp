@@ -819,7 +819,7 @@ void Weapon_Sawnoffs::fireBarrel(int gun, int barrel)
 			{
 				registerHitFeedback(
 					WorldManager::Get()->gameplaySystem()->damageEntity(
-						hitDescriptor.id, shot.scaled(m_damagePerPellet), DAMAGE_TYPE::DEFAULT,
+						hitDescriptor.id, shot.scaled(m_damagePerPellet), DAMAGE_TYPE::BULLET,
 						DamageContext::fromImpact(raycastResult.point, raycastResult.normal,
 							raycastResult.ray.getVector())));
 

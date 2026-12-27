@@ -26,6 +26,7 @@
 #include "Game/IPlayerController.h"
 #include "Game/Player/HUDController.h"   // hudController()->hide()
 #include "Game/Player/PlayerBreath.h"    // breath()->setInAirlessVolume()
+#include "Game/Player/WeaponController.h" // weaponController()->blockHit()
 
 #include "Utility/Utility.h"
 
@@ -531,7 +532,7 @@ void GameplaySystem::updateBrushVolumes()
         {
             const unsigned int points = static_cast<unsigned int>(m_radiationDamageAccum);
             m_radiationDamageAccum -= static_cast<float>(points);
-            damageEntity(playerDesc.id, points);
+            damageEntity(playerDesc.id, points, DAMAGE_TYPE::RADIATION);
         }
     }
     else
@@ -1733,6 +1734,18 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 				auto& desc  = entities[i].getComponent<DescriptorComponent>();
 				auto& dcomp = entities[i].getComponent<DamageReceiverComponent>();
 
+				// The player's guard. 'damage' becomes what gets through; what does
+				// is a jolt and not a wound, so it neither bleeds nor grunts.
+				bool blocked = false;
+				if (ctx.melee && desc.type == ET_PLAYER && desc.isAlive && g_PlayerController)
+				{
+					if (auto* weapons = g_PlayerController->weaponController())
+						blocked = weapons->blockHit(ctx, damage);
+
+					if (blocked && damage == 0)
+						return HIT_RESULT::NONE;
+				}
+
 				// Too weak to hurt this thing at all. Refused before anything is
 				// recorded, so the hit can never accumulate towards death, gore
 				// or fracture — but still show the surface impact, otherwise a
@@ -1750,6 +1763,24 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 					return HIT_RESULT::NONE;
 				}
 
+				// Resistances and weaknesses. After the gate above, which compares the
+				// raw hit; a resisted hit still does at least 1.
+				if (damage > 0 && entities[i].hasComponent<BehaviorComponent>())
+				{
+					const auto& bc = entities[i].getComponent<BehaviorComponent>();
+					const float scale = bc.behavior ? bc.behavior->damageScale(type) : 1.0f;
+
+					if (scale != 1.0f)
+					{
+						const unsigned int raw = damage;
+						damage = scale <= 0.0f ? 0u
+							: (std::max)(1u, static_cast<unsigned int>(static_cast<float>(damage) * scale + 0.5f));
+
+						if (GoreManager::Get() && GoreManager::Get()->debugLog)
+							spdlog::info("damage: '{}' {} {} x{:.2f} -> {}", desc.name, damageTypeName(type), raw, scale, damage);
+					}
+				}
+
 				// Was it lethally damaged before this hit? (update() may not have
 				// flipped isAlive yet — mirror its health rule so same-frame
 				// follow-up hits on a dying entity don't double-report the kill)
@@ -1758,7 +1789,8 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 
 				dcomp.damageReceived += damage;
 				dcomp.lastReceivedType = type;
-				dcomp.receivedDamage = true;
+				if (!blocked)
+					dcomp.receivedDamage = true;
 
 				// The burst - what gibbing is judged on. A new hit (or the first
 				// pellet of a new volley) starts it over; later pellets of the same
@@ -1806,7 +1838,7 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 				// gore/fracture/debris theatre below may run: the player is
 				// flesh, and every tick would spray blood from their bounding box
 				// underwater. deathResolved stays false so the death is ordinary.
-				if (type == DAMAGE_TYPE::DROWN)
+				if (type == DAMAGE_TYPE::DROWN || blocked)
 				{
 					if (!desc.isAlive || pendingDead)
 						return HIT_RESULT::NONE;
@@ -1938,8 +1970,8 @@ HIT_RESULT GameplaySystem::damageEntity(entityid id, unsigned int damage, DAMAGE
 						if (gore->debugLog)
 						{
 							static const char* const k_tierNames[] = { "HIT", "DEATH", "MESSY", "GIB" };
-							spdlog::info("gore: kill '{}' burst {:.0f}{} / gib {:.0f} -> {}",
-								desc.name, dcomp.burstDamage, dcomp.burstExplosive ? " (blast)" : "",
+							spdlog::info("gore: kill '{}' {} burst {:.0f}{} / gib {:.0f} -> {}",
+								desc.name, damageTypeName(type), dcomp.burstDamage, dcomp.burstExplosive ? " (blast)" : "",
 								gore->gibDamageFor(dcomp), k_tierNames[tier]);
 						}
 

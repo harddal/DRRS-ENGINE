@@ -70,6 +70,18 @@ public:
     // scatters the actual bones (GoreManager::shatter).
     bool shattersIntoParts() const override { return true; }
 
+    // Points and bullets pass between the ribs; a blast takes it all apart.
+    float damageScale(DAMAGE_TYPE type) const override
+    {
+        switch (type)
+        {
+        case DAMAGE_TYPE::PIERCE:    return m_pierceScale;
+        case DAMAGE_TYPE::BULLET:    return m_bulletScale;
+        case DAMAGE_TYPE::EXPLOSIVE: return m_explosiveScale;
+        default:                     return 1.0f;
+        }
+    }
+
     void init(anax::Entity& entity) override;
     void update(anax::Entity& entity, float dt) override;
     void persist(anax::Entity& entity, float dt) override;
@@ -97,6 +109,10 @@ public:
         props.push_back({ "Light End Frac",      BehaviorPropType::FLOAT,  &m_lightEndFrac      });
         props.push_back({ "Heavy End Frac",      BehaviorPropType::FLOAT,  &m_heavyEndFrac      });
         props.push_back({ "Heavy Track Frac",    BehaviorPropType::FLOAT,  &m_heavyTrackFrac    });
+
+        props.push_back({ "Pierce Taken",        BehaviorPropType::FLOAT,  &m_pierceScale       });
+        props.push_back({ "Bullet Taken",        BehaviorPropType::FLOAT,  &m_bulletScale       });
+        props.push_back({ "Explosive Taken",     BehaviorPropType::FLOAT,  &m_explosiveScale    });
 
         props.push_back({ "Detection Range",     BehaviorPropType::FLOAT,  &m_detectionRange    });
         props.push_back({ "Give Up Range",       BehaviorPropType::FLOAT,  &m_giveUpRange       });
@@ -173,6 +189,11 @@ private:
     // The heavy swing stops turning to follow the target after this fraction of
     // its wind-up. That is what makes it dodgeable: commit, then sidestep.
     float m_heavyTrackFrac = 0.6f;
+
+    // ---- Damage taken, by type (1 = normal) ----
+    float m_pierceScale    = 0.4f;
+    float m_bulletScale    = 0.5f;
+    float m_explosiveScale = 2.5f;
 
     // ---- Perception / locomotion ----
     float m_detectionRange = 12.0f;

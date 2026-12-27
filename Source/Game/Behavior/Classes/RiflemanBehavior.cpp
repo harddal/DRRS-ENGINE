@@ -797,7 +797,7 @@ bool RiflemanBehavior::fireShot(anax::Entity& self, const vector3df& aimPoint)
                 return false;
 
             WorldManager::Get()->gameplaySystem()->damageEntity(
-                desc.id, static_cast<unsigned int>(std::max(0, m_damage)), DAMAGE_TYPE::DEFAULT,
+                desc.id, static_cast<unsigned int>(std::max(0, m_damage)), DAMAGE_TYPE::BULLET,
                 DamageContext::fromImpact(hit.point, hit.normal, dir));
 
             // Flesh is GoreManager's; sparks and a hole are for hard things.
