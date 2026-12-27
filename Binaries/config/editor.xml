@@ -2,11 +2,11 @@
 <cereal>
 	<value0>
 		<drawPointLightBounds>false</drawPointLightBounds>
-		<useSnap>false</useSnap>
+		<useSnap>true</useSnap>
 		<snapX>0.10000000149011612</snapX>
 		<snapY>0.10000000149011612</snapY>
 		<snapZ>0.10000000149011612</snapZ>
-		<snapAngle>15</snapAngle>
+		<snapAngle>90</snapAngle>
 		<startupScenePath>D:\Projects\Game Engine\Binaries\content\scene\SmallTestMap.pak</startupScenePath>
 		<animateParticles>true</animateParticles>
 	</value0>

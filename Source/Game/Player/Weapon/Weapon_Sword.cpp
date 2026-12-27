@@ -46,11 +46,11 @@ namespace
 
 	// Two clicks closer together than this are a stab. Shorter than a slash's
 	// wind-up (11 frames, 367 ms), so the slash can always still be called off.
-	constexpr float k_doubleClickMs = 150.0f;
+	constexpr float k_doubleClickMs = 220.0f;
 
 	// ...but only when the first of them came after a pause this long. Spamming the
 	// button can be as fast as a double click, and spam has to keep slashing.
-	constexpr float k_clickPauseMs = 400.0f;
+	constexpr float k_clickPauseMs = 300.0f;
 
 	constexpr float k_fadeMs = 100.0f;
 
