@@ -3,6 +3,11 @@
 #include "Engine/Engine.h"
 #include "Engine/Renderer/DecalManager.h"
 #include "Engine/Resource/FilePaths.h"
+#include "Game/Components.h"
+
+#include <boost/filesystem.hpp>
+
+#include <fstream>
 
 namespace
 {
@@ -148,6 +153,161 @@ namespace
 
 		Engine::Get()->openScene();
 	}
+
+	// Writes down every signal it hears, then does what its vars say.
+	const char* kSignalScript = R"(
+void onLogicEvent(int self)
+{
+    vars::setString(self, "heard", vars::getString(self, "heard") + logic::message() + ":" + logic::value() + ":" + logic::sender() + " ");
+
+    if (vars::getBool(self, "pass"))
+        game::activateLogicEvent(self, true);
+    if (vars::getBool(self, "send"))
+    {
+        logic::send(self, "one");
+        logic::send(self, "two", 2.5);
+    }
+    if (vars::has(self, "to"))
+        logic::sendTo(self, vars::getInt(self, "to"), "direct", 7);
+}
+)";
+
+	// Logic signals. Leaves an empty level.
+	void testSignals()
+	{
+		auto* wm = WorldManager::Get();
+		auto* ms = wm->managerSystem();
+		auto* gp = wm->gameplaySystem();
+
+		boost::system::error_code ec;
+		const auto file = boost::filesystem::temp_directory_path(ec) / boost::filesystem::unique_path("scene_test_%%%%%%%%.asc", ec);
+		{
+			std::ofstream out(file.string());
+			out << kSignalScript;
+		}
+
+		auto listener = [&](const std::string& receiver)
+		{
+			auto entity = makeEntity();
+			entity.addComponent<LogicComponent>().receiver = receiver;
+			entity.addComponent<ScriptComponent>().scripts.emplace_back(file.string());
+			entity.activate();
+			wm->world()->refresh();
+			entity.getComponent<ScriptComponent>().scripts[0].initialized = true; // init() has run
+			return entity;
+		};
+		auto nameOf = [](const anax::Entity& entity) { return entity.getComponent<DescriptorComponent>().name; };
+		auto varsOf = [](const anax::Entity& entity) -> std::unordered_map<std::string, std::string>& { return entity.getComponent<ScriptComponent>().vars; };
+		auto outbox = [](const anax::Entity& entity) -> std::vector<LogicSignal>& { return entity.getComponent<LogicComponent>().outbox; };
+		auto signal = [](const anax::Entity& from, const std::string& message, float value)
+		{
+			LogicSignal s;
+			s.message = message;
+			s.value   = value;
+			s.sender  = static_cast<int>(idOf(from));
+			return s;
+		};
+		auto heard = [&](const anax::Entity& entity, const std::string& expected)
+		{
+			const std::string got = varsOf(entity)["heard"];
+			varsOf(entity)["heard"].clear();
+			if (got != expected)
+				spdlog::warn("[scene_test] heard '{}', expected '{}'", got, expected);
+			return got == expected;
+		};
+
+		Engine::Get()->openScene();
+		auto b = listener("");
+		auto a = listener(nameOf(b));
+		const std::string fromA = ":" + std::to_string(idOf(a)) + " ";
+		const std::string fromB = ":" + std::to_string(idOf(b)) + " ";
+		const bool compiled = b.getComponent<ScriptComponent>().has(ScriptHook::LogicEvent);
+		check(compiled, "the signal test script compiles");
+		if (compiled)
+		{
+			gp->fireReceivers(idOf(a), nameOf(b));
+			check(heard(b, ":1" + fromA), "a plain signal has no message, value 1 and its sender");
+
+			outbox(a) = { signal(a, "first", 2.0f), signal(a, "second", 0.5f) };
+			gp->flushLogicComponent(a);
+			check(heard(b, "first:2" + fromA + "second:0.5" + fromA), "two sends in one tick arrive separately and in order");
+			gp->flushLogicComponent(a);
+			check(heard(b, ""), "and only once");
+
+			auto c = listener("");
+			outbox(a) = { signal(a, "you", 1.0f) };
+			outbox(a)[0].target = static_cast<int>(idOf(c));
+			gp->flushLogicComponent(a);
+			check(heard(c, "you:1" + fromA) && heard(b, ""), "sendTo reaches its target only, without a link");
+
+			// a -> b -> c, with b passing it on and sending three of its own.
+			b.getComponent<LogicComponent>().receiver = nameOf(c);
+			varsOf(b)["pass"] = "1";
+			varsOf(b)["send"] = "1";
+			varsOf(b)["to"]   = std::to_string(idOf(c));
+			outbox(a) = { signal(a, "go", 3.0f) };
+			gp->flushLogicComponent(a);
+			check(heard(b, "go:3" + fromA)
+				&& heard(c, "go:3" + fromA + "one:1" + fromB + "two:2.5" + fromB + "direct:7" + fromB),
+				"a hook can pass a signal on and send several of its own");
+
+			// Sent from b's update() just before a's signal reached it.
+			varsOf(b).clear();
+			outbox(b) = { signal(b, "mine", 1.0f) };
+			outbox(a) = { signal(a, "go", 1.0f) };
+			gp->flushLogicComponent(a);
+			const bool waited = heard(c, "");
+			gp->flushLogicComponent(b);
+			check(waited && heard(c, "mine:1" + fromB), "an incoming signal leaves waiting sends alone");
+
+			// a -> b -> c -> a, everyone both passing on and sending.
+			c.getComponent<LogicComponent>().receiver = nameOf(a);
+			for (auto* entity : { &a, &b, &c })
+			{
+				varsOf(*entity).clear();
+				varsOf(*entity)["pass"] = "1";
+			}
+			outbox(a) = { signal(a, "round", 1.0f) };
+			gp->flushLogicComponent(a);
+			check(heard(b, "round:1" + fromA) && heard(c, "round:1" + fromA) && heard(a, ""), "a loop of receivers ends");
+			varsOf(c)["to"] = std::to_string(idOf(b));
+			varsOf(b)["to"] = std::to_string(idOf(c));
+			outbox(a) = { signal(a, "round", 1.0f) };
+			gp->flushLogicComponent(a);
+			check(heard(b, "round:1" + fromA), "so does a loop of sends");
+
+			Engine::Get()->openScene();
+			auto last  = listener("");
+			auto first = listener("");
+			const entityid lampId = wm->spawnEntity(_asset_ent("light/pointlight"));
+			wm->updateEntityQueues();
+			auto& lamp = ms->getEntityByID(lampId);
+			lamp.getComponent<LogicComponent>().receiver = nameOf(last);
+			const bool lit = lamp.getComponent<RenderComponent>().isVisible;
+			gp->fireReceivers(idOf(first), nameOf(lamp));
+			LogicSignal alarm = signal(first, "alarm", 4.0f);
+			const std::string fromFirst = ":" + std::to_string(idOf(first)) + " ";
+			gp->sendSignal(lamp, alarm);
+			gp->sendSignal(lamp, alarm);
+			check(lamp.getComponent<RenderComponent>().isVisible != lit
+				&& heard(last, ":1" + fromFirst + "alarm:4" + fromFirst + "alarm:4" + fromFirst),
+				"a light toggles and passes the message on");
+		}
+
+		LogicSignal outer, inner;
+		{
+			LogicSignals::Scope scope(outer);
+			{
+				LogicSignals::Scope nested(inner);
+				check(LogicSignals::current() == &inner, "a nested signal is the current one");
+			}
+			check(LogicSignals::current() == &outer, "and the outer one comes back after it");
+		}
+		check(!LogicSignals::current(), "no signal is current outside a hook");
+
+		Engine::Get()->openScene();
+		boost::filesystem::remove(file, ec);
+	}
 }
 
 int SceneTests::run()
@@ -186,7 +346,8 @@ int SceneTests::run()
 
 	testEntityQueues();
 	testQueuedSpawns();
-	check(engine->hasScene() && levelIsEmpty(), "queue tests leave an empty level");
+	testSignals();
+	check(engine->hasScene() && levelIsEmpty(), "these tests leave an empty level");
 
 	spdlog::info("[scene_test] SUMMARY pass={} fail={}", s_pass, s_fail);
 	spdlog::default_logger()->flush();

@@ -35,6 +35,7 @@ struct EntityLinkSource
 
 #include "Game/Components/DamageReceiverComponent.h"
 #include "Engine/World/Components/DescriptorComponent.h"
+#include "Game/LogicSignal.h"
 
 class GameplaySystem : public anax::System<anax::Requires<DescriptorComponent>>
 {
@@ -81,9 +82,17 @@ public:
 	void interact(entityid receiver);
 
 	// Fire a CSV entity-name list (LogicComponent::receiver convention) as if
-	// 'source' had been activated: every match gets a logic signal, and
+	// 'source' had been activated: every match gets a plain logic signal, and
 	// 'source' itself is never re-entered. Used for a constraint's OnBreak.
 	void fireReceivers(entityid source, const std::string& csv);
+
+	// Hand one entity a signal, now. For the console and the self-tests; scripts
+	// go through LogicComponent::outbox.
+	void sendSignal(anax::Entity& target, const LogicSignal& signal);
+
+	// Deliver everything an entity has sent since the last tick. update() does
+	// this for every LogicComponent; public for the self-tests.
+	void flushLogicComponent(const anax::Entity& entity);
 
 	void setShowEntityLinks(bool show) { m_showEntityLinks = show; }
 	bool isShowEntityLinks() const { return m_showEntityLinks; }
@@ -126,7 +135,23 @@ private:
 	// reference on the edges.
 	void applyRadiationExposure(float intensity);
 
-	void propagateLogicSignal(anax::Entity& entity, std::unordered_set<entityid>& visited);
+	// Entities a signal has already reached. Reaching one again ends that
+	// branch, which is what stops a loop of receivers.
+	using VisitedSet = std::unordered_set<entityid>;
+
+	// Make one entity react to a signal, then pass it on to its receivers.
+	void propagateLogicSignal(anax::Entity& entity, VisitedSet& visited, const LogicSignal& signal);
+
+	// The scripted half of the above: run onLogicEvent, then send on whatever
+	// the hooks sent, and the signal itself if they left isActivated true.
+	// passWithoutHook decides that last part for a script with no onLogicEvent.
+	void signalScripts(anax::Entity& entity, VisitedSet& visited, const LogicSignal& signal, bool passWithoutHook);
+
+	// Deliver signals to their targets, or to a receiver list. Several at once
+	// are what ONE entity sent, so they do not count as visits to each other: a
+	// receiver hears all of them.
+	void deliverSignals(const std::vector<LogicSignal>& signals, const std::string& receivers, VisitedSet& visited);
+
 
 	// Register the effects this system owns with ParticleManager, re-registering
 	// them whenever they have gone away. Retried from update() rather than done

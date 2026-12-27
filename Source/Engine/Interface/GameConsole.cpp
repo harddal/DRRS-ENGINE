@@ -1184,6 +1184,39 @@ void GameConsole::registerBuiltins()
 		                    : "impact_test: " + std::to_string(failures) + " FAILED - see the log ([impact_test] FAIL lines)");
 	});
 
+	// Logic signals (Game/LogicSignal.h).
+	registerCommand("logic_send", "<entity> [message] [value] give every entity of that name a logic signal; no message = a plain one",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (args.empty())
+		{
+			print("usage: logic_send <entity> [message] [value]");
+			return;
+		}
+		if (!Engine::Get()->isGameMode())
+		{
+			print("logic_send: only while playing");
+			return;
+		}
+
+		LogicSignal signal;
+		if (args.size() > 1) signal.message = args[1];
+		if (args.size() > 2) signal.value   = static_cast<float>(atof(args[2].c_str()));
+
+		const auto targets = WorldManager::Get()->managerSystem()->getEntitiesByName(args[0]);
+		for (auto* target : targets)
+			WorldManager::Get()->gameplaySystem()->sendSignal(*target, signal);
+		print("logic_send: '" + signal.message + "' to " + std::to_string(targets.size()) + " entity(s) named " + args[0]);
+	});
+
+	registerCommand("logic_trace", "[0|1] log every logic signal as it is delivered; no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			LogicSignals::setTrace(atoi(args[0].c_str()) != 0);
+		print(std::string("logic_trace: ") + (LogicSignals::trace() ? "1" : "0"));
+	});
+
 	// Contact / impact events (Engine/Physics/ImpactEvents.h).
 	registerCommand("phys_impact_debug", "[0|1|2] 1 = mark each impact (green <5, yellow <10, red u/s; white = normal), 2 = also log it; no arg prints",
 		[this](const std::vector<std::string>& args, const std::string&)

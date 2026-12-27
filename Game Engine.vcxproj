@@ -347,6 +347,7 @@
     <ClCompile Include="Source\Game\Gore\FractureGeometry.cpp" />
     <ClCompile Include="Source\Game\EntityRefs.cpp" />
     <ClCompile Include="Source\Game\LogicLinks.cpp" />
+    <ClCompile Include="Source\Game\LogicSignal.cpp" />
     <ClCompile Include="Source\Game\GameState.cpp" />
     <ClCompile Include="Source\Game\Interface\GameUI.cpp" />
     <ClCompile Include="Source\Game\Interface\MainMenuGUI.cpp" />
@@ -756,6 +757,7 @@
     <ClInclude Include="Source\Game\Gore\FractureGeometry.h" />
     <ClInclude Include="Source\Game\EntityRefs.h" />
     <ClInclude Include="Source\Game\LogicLinks.h" />
+    <ClInclude Include="Source\Game\LogicSignal.h" />
     <ClInclude Include="Source\Game\GameState.h" />
     <ClInclude Include="Source\Game\Interface\GameUI.h" />
     <ClInclude Include="Source\Game\Interface\MainMenuGUI.h" />

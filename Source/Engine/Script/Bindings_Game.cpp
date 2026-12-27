@@ -439,6 +439,58 @@ static void AS_Logic_SetReceiver(entityid e, std::string v)
     catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Logic_SetReceiver", ex.what(), e); }
 }
 
+// Waits in the entity's outbox until GameplaySystem's next pass, or, from inside
+// onLogicEvent, until the hook returns.
+static void AS_Logic_Queue(entityid e, const std::string& message, float value, int target, const char* fn)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<LogicComponent>()) throw ex_ent_invalid_comp;
+
+        LogicSignal signal;
+        signal.message = message;
+        signal.value   = value;
+        signal.sender  = static_cast<int>(e);
+        signal.target  = target;
+        entity.getComponent<LogicComponent>().outbox.push_back(signal);
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: {}", ex.what(), e, fn); }
+}
+
+static void AS_Logic_Send(entityid e, std::string message, float value)
+{
+    AS_Logic_Queue(e, message, value, -1, "AS_Logic_Send");
+}
+
+static void AS_Logic_SendTo(entityid e, entityid target, std::string message, float value)
+{
+    // Checked here, or a bad target would turn into "send to all my receivers".
+    if (!WorldManager::Get()->managerSystem()->getEntityByID(target).isValid())
+    {
+        spdlog::error("logic::sendTo: entity {} sent '{}' to {}, which is not in the world (a new spawn arrives next tick)", e, message, target);
+        return;
+    }
+    AS_Logic_Queue(e, message, value, static_cast<int>(target), "AS_Logic_SendTo");
+}
+
+// The signal being delivered (LogicSignal.h): valid only during an onLogicEvent call.
+static std::string AS_Logic_Message()
+{
+    const LogicSignal* s = LogicSignals::current();
+    return s ? s->message : std::string();
+}
+static float AS_Logic_Value()
+{
+    const LogicSignal* s = LogicSignals::current();
+    return s ? s->value : 0.0f;
+}
+static int AS_Logic_Sender()
+{
+    const LogicSignal* s = LogicSignals::current();
+    return s ? s->sender : -1;
+}
+
 // ---- TriggerZoneComponent ----
 
 static bool AS_Trigger_GetTriggered(entityid e)
@@ -1298,6 +1350,14 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 		engine->RegisterGlobalFunction("void active(int entityId, bool active)", asFUNCTION(AS_Logic_SetActive),   asCALL_CDECL);
 		engine->RegisterGlobalFunction("string receiver(int entityId)",          asFUNCTION(AS_Logic_GetReceiver), asCALL_CDECL);
 		engine->RegisterGlobalFunction("void receiver(int entityId, string name)",asFUNCTION(AS_Logic_SetReceiver), asCALL_CDECL);
+
+		engine->RegisterGlobalFunction("void send(int entityId, string message, float value = 1)", asFUNCTION(AS_Logic_Send), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void sendTo(int entityId, int target, string message, float value = 1)", asFUNCTION(AS_Logic_SendTo), asCALL_CDECL);
+
+		// onLogicEvent(int) context getters; outside the call: "" / 0 / -1.
+		engine->RegisterGlobalFunction("string message()", asFUNCTION(AS_Logic_Message), asCALL_CDECL);
+		engine->RegisterGlobalFunction("float value()",    asFUNCTION(AS_Logic_Value),   asCALL_CDECL);
+		engine->RegisterGlobalFunction("int sender()",     asFUNCTION(AS_Logic_Sender),  asCALL_CDECL);
 	}
 
 	engine->SetDefaultNamespace("trigger");

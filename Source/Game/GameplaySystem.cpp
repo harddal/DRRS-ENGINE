@@ -271,52 +271,112 @@ void GameplaySystem::ensureEffects()
 	m_effectsUnavailable = !ok;
 }
 
-void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_set<entityid>& visited)
+// What everything that does not call logic::send() sends.
+static LogicSignal plainSignal(entityid source)
+{
+    LogicSignal signal;
+    if (source < _entity_null_value)
+        signal.sender = static_cast<int>(source);
+    return signal;
+}
+
+static void traceSignal(const LogicSignal& signal, const anax::Entity& to, const char* what)
+{
+    if (!LogicSignals::trace())
+        return;
+
+    std::string from = "nobody";
+    if (signal.sender >= 0)
+    {
+        from = std::to_string(signal.sender);
+        for (auto& entity : WorldManager::Get()->managerSystem()->getEntities())
+            if (entity.isValid() && entity.getComponent<DescriptorComponent>().id == static_cast<entityid>(signal.sender))
+                from = entity.getComponent<DescriptorComponent>().name;
+    }
+
+    spdlog::info("logic: {} -> {}: '{}' {} ({})", from, to.getComponent<DescriptorComponent>().name,
+                 signal.message, signal.value, what);
+}
+
+void GameplaySystem::deliverSignals(const std::vector<LogicSignal>& signals, const std::string& receivers, VisitedSet& visited)
+{
+    if (signals.empty()) return;
+
+    auto* ms = WorldManager::Get()->managerSystem();
+    const auto names = LogicLinks::splitNameList(receivers);
+    const VisitedSet before = visited;
+
+    for (const auto& queued : signals)
+    {
+        LogicSignal signal = queued;
+        signal.target = -1;
+
+        VisitedSet heard = before;
+
+        if (queued.target >= 0)
+            propagateLogicSignal(ms->getEntityByID(static_cast<entityid>(queued.target)), heard, signal);
+        else
+            for (auto& name : names)
+                for (auto* next : ms->getEntitiesByName(name))
+                    propagateLogicSignal(*next, heard, signal);
+
+        visited.insert(heard.begin(), heard.end());
+    }
+}
+
+void GameplaySystem::signalScripts(anax::Entity& entity, VisitedSet& visited, const LogicSignal& signal, bool passWithoutHook)
+{
+    auto& logic  = entity.getComponent<LogicComponent>();
+    auto& script = entity.getComponent<ScriptComponent>();
+
+    // Sent from this tick's update() and not delivered yet. Those are signals of
+    // their own, so they are put aside while the hooks run.
+    std::vector<LogicSignal> sent;
+    sent.swap(logic.outbox);
+
+    // Reset ONCE, then every script gets its say; any may set it true and
+    // the last write wins (see entity.asc).
+    logic.isActivated = passWithoutHook && !script.has(ScriptHook::LogicEvent);
+    {
+        LogicSignals::Scope scope(signal);
+        ScriptManager::Get()->dispatch(script, ScriptHook::LogicEvent, entity.getComponent<DescriptorComponent>().id);
+    }
+
+    sent.swap(logic.outbox);
+
+    const bool passOn = logic.isActivated;
+    if (passOn)
+        sent.insert(sent.begin(), signal);
+
+    deliverSignals(sent, logic.receiver, visited);
+
+    if (passOn)
+        logic.isActivated = false;
+}
+
+void GameplaySystem::propagateLogicSignal(anax::Entity& entity, VisitedSet& visited, const LogicSignal& signal)
 {
     if (!entity.isValid()) return;
 
-    auto id = entity.getComponent<DescriptorComponent>().id;
-    if (visited.count(id)) return;
-    visited.insert(id);
-
-    // Hands the signal to every name in a receiver list. It shares the caller's
-    // visited set, so a cycle (A -> B -> A) stops here instead of recursing
-    // until the stack runs out.
-    auto forward = [&](const std::string& csv)
+    // A cycle (A -> B -> A) stops here instead of recursing until the stack
+    // runs out.
+    if (!visited.insert(entity.getComponent<DescriptorComponent>().id).second)
     {
-        for (auto& token : LogicLinks::splitNameList(csv))
-        {
-            for (auto* next : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
-                propagateLogicSignal(*next, visited);
-        }
-    };
+        traceSignal(signal, entity, "not delivered: already reached by this signal");
+        return;
+    }
 
     const bool hasLogic = entity.hasComponent<LogicComponent>();
 
     if (hasLogic && entity.hasComponent<ScriptComponent>())
     {
-        auto& logic  = entity.getComponent<LogicComponent>();
-        auto& script = entity.getComponent<ScriptComponent>();
-
-        if (script.has(ScriptHook::LogicEvent))
-        {
-            // Reset ONCE, then every script gets its say; any may set it true and
-            // the last write wins (see entity.asc).
-            logic.isActivated = false;
-            ScriptManager::Get()->dispatch(script, ScriptHook::LogicEvent, id);
-        }
-        else
-        {
-            logic.isActivated = true;
-        }
-
-        if (logic.isActivated)
-        {
-            forward(logic.receiver);
-            logic.isActivated = false;
-        }
+        traceSignal(signal, entity, "script");
+        signalScripts(entity, visited, signal, true);
         return;
     }
+
+    traceSignal(signal, entity, "no script");
+    LogicSignals::Scope scope(signal);
 
     // --- No script on this entity ---------------------------------------
     // Whichever component answers does its own thing below, and then the signal
@@ -365,29 +425,59 @@ void GameplaySystem::propagateLogicSignal(anax::Entity& entity, std::unordered_s
     // a sound entity can sit mid-chain and not just at the end of one.
     // Empty receiver (the default in every .ent) = nothing to do.
     if (!receivers.empty())
-        forward(receivers);
+        deliverSignals({ signal }, receivers, visited);
 }
 
 void GameplaySystem::fireReceivers(entityid source, const std::string& csv)
 {
-    std::unordered_set<entityid> visited;
+    VisitedSet visited;
     if (source < _entity_null_value)
         visited.insert(source);
 
-    for (auto& token : LogicLinks::splitNameList(csv))
-    {
-        for (auto* target : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
-            propagateLogicSignal(*target, visited);
-    }
+    deliverSignals({ plainSignal(source) }, csv, visited);
 }
 
 void GameplaySystem::fireReceiverList(const std::string& csv)
 {
-    std::unordered_set<entityid> visited;
-    for (auto& token : LogicLinks::splitNameList(csv))
+    fireReceivers(_entity_null_value, csv);
+}
+
+void GameplaySystem::sendSignal(anax::Entity& target, const LogicSignal& signal)
+{
+    VisitedSet visited;
+    if (signal.sender >= 0)
+        visited.insert(static_cast<entityid>(signal.sender));
+
+    propagateLogicSignal(target, visited, signal);
+}
+
+void GameplaySystem::flushLogicComponent(const anax::Entity& entity)
+{
+    auto& logic = entity.getComponent<LogicComponent>();
+    const bool activated = logic.isActivated && entity.hasComponent<ScriptComponent>();
+
+    if (!activated && logic.outbox.empty())
+        return;
+
+    const entityid    id        = entity.getComponent<DescriptorComponent>().id;
+    const std::string receivers = logic.receiver;
+
+    // Taken out first: whatever is sent while these are delivered waits for the
+    // next tick, so two entities answering each other cannot spin here.
+    std::vector<LogicSignal> sent;
+    sent.swap(logic.outbox);
+
+    if (activated)
     {
-        for (auto* target : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
-            propagateLogicSignal(*target, visited);
+        fireReceivers(id, receivers);
+        logic.isActivated = false;
+    }
+
+    // Each one is a signal of its own, with its own visited set.
+    for (const auto& signal : sent)
+    {
+        VisitedSet visited{ id };
+        deliverSignals({ signal }, receivers, visited);
     }
 }
 
@@ -1086,24 +1176,7 @@ void GameplaySystem::update()
 // ---- LOGIC COMPONENT
 		if (entity.hasComponent<LogicComponent>())
 		{
-			if (entity.hasComponent<ScriptComponent>())
-			{
-				auto& logicComponent = entity.getComponent<LogicComponent>();
-
-				if (logicComponent.isActivated)
-				{
-					std::unordered_set<entityid> visited;
-					visited.insert(entity.getComponent<DescriptorComponent>().id);
-
-					for (auto& token : LogicLinks::splitNameList(logicComponent.receiver))
-					{
-						for (auto* r_ent : WorldManager::Get()->managerSystem()->getEntitiesByName(token))
-							propagateLogicSignal(*r_ent, visited);
-					}
-
-					logicComponent.isActivated = false;
-				}
-			}
+			flushLogicComponent(entity);
 		}
 		
 // ---- MARKER COMPONENT
@@ -1359,6 +1432,8 @@ void GameplaySystem::update()
 						continue;
 					}
 
+					const LogicSignal signal = plainSignal(entity.getComponent<DescriptorComponent>().id);
+
 					for (auto& token : LogicLinks::splitNameList(triggerzoneComponent.triggered_entity))
 					{
 						auto& entity = WorldManager::Get()->managerSystem()->getEntityByName(token);
@@ -1370,35 +1445,12 @@ void GameplaySystem::update()
 							const bool targetScripted = entity.hasComponent<LogicComponent>()
 							                         && entity.hasComponent<ScriptComponent>();
 
+							traceSignal(signal, entity, targetScripted ? "script, trigger zone" : "no script, trigger zone");
+
 							if (targetScripted)
 							{
-								auto& ent_logic = entity.getComponent<LogicComponent>();
-								auto& ent_script = entity.getComponent<ScriptComponent>();
-
-								if (ent_script.has(ScriptHook::LogicEvent))
-								{
-									// Same rule as propagateLogicSignal: reset once, last write wins.
-									ent_logic.isActivated = false;
-									ScriptManager::Get()->dispatch(
-										ent_script, ScriptHook::LogicEvent,
-										entity.getComponent<DescriptorComponent>().id);
-								}
-								else
-								{
-									ent_logic.isActivated = !triggerzoneComponent.invert;
-								}
-
-								if (ent_logic.isActivated && !ent_logic.receiver.empty())
-								{
-									std::unordered_set<entityid> visited;
-									visited.insert(entity.getComponent<DescriptorComponent>().id);
-									for (auto& t : LogicLinks::splitNameList(ent_logic.receiver))
-									{
-										for (auto* next : WorldManager::Get()->managerSystem()->getEntitiesByName(t))
-											propagateLogicSignal(*next, visited);
-									}
-									ent_logic.isActivated = false;
-								}
+								VisitedSet visited{ entity.getComponent<DescriptorComponent>().id };
+								signalScripts(entity, visited, signal, !triggerzoneComponent.invert);
 
 								triggerzoneComponent.reset = false;
 							}
@@ -1454,7 +1506,8 @@ void GameplaySystem::update()
 								const std::string recv = entity.getComponent<LogicComponent>().receiver;
 								if (!recv.empty())
 								{
-									fireReceivers(entity.getComponent<DescriptorComponent>().id, recv);
+									VisitedSet visited{ entity.getComponent<DescriptorComponent>().id };
+									deliverSignals({ signal }, recv, visited);
 
 									// One-shot, like every branch above: without this the
 									// zone would re-fire the chain on every frame the
