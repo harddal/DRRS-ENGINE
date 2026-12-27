@@ -881,6 +881,11 @@ void COpenGLDriver::clearBuffers(bool backBuffer, bool zBuffer, bool stencilBuff
 		glClearColor(color.getRed() * inv, color.getGreen() * inv,
 				color.getBlue() * inv, color.getAlpha() * inv);
 
+		// ENGINE FORK #11: glClear obeys the color mask, just as it obeys the
+		// depth mask handled below. Without this, a clear issued after a
+		// material with ColorMask ECP_NONE silently leaves the old image.
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		LastMaterial.ColorMask=ECP_ALL;
 		mask |= GL_COLOR_BUFFER_BIT;
 	}
 

@@ -405,3 +405,24 @@ Note what it does **not** cover: code that creates a texture by size and then `l
 and memcpy's its own pixel buffer in (splat maps, the cloth composite) still writes past the
 end when the cap shrinks the texture under it. Those sites create their textures inside a
 `RenderManager::ScopedUncappedTextures`, as the UI atlases do.
+
+---
+
+## 11. Color clears ignored after a color-masked material (2026-12)
+
+**File:** `source/Irrlicht/COpenGLDriver.cpp`, `clearBuffers()`. No interface change.
+
+`glClear` obeys the write masks. Upstream re-enables the depth mask before a depth clear but
+never the color mask before a color clear, so clearing a render target right after drawing a
+material with `ColorMask = ECP_NONE` cleared the depth and left the old colors in place.
+
+The engine hides moving parts that way (`TweenSystem`, `MountedGunBehavior`). When such a
+buffer was the last thing `drawAll()` drew, the pre-pass clear in `RenderManager::drawPrePass`
+did nothing. Geometry overwrote its own pixels, but sky pixels kept every earlier frame's
+normals and depth, and SSAO drew them as a ghost trail of buildings across the sky.
+
+It was sporadic because `drawAll()` sorts solid nodes by texture POINTER: which node comes
+last changes from one launch to the next.
+
+The fix sets the color mask to all-true and records it in `LastMaterial`, exactly as the
+depth branch already does, so the next material still restores its own mask.
