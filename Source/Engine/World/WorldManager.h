@@ -563,7 +563,12 @@ private:
 	
     anax::World m_gameWorld;
 
-    std::vector<entityid> m_killedEntityIDQueue;
+    // Handles, not ids: ids are reused as soon as they are freed and restart
+    // from 0 in every level, so a queued id can come to mean another entity. A
+    // handle to an entity that is gone just stops being valid.
+    std::vector<anax::Entity> m_killedEntityQueue;
+    bool queueKill(const anax::Entity& entity);
+
     std::vector<EntitySpawnDescriptor> m_entitySpawnQueue;
     std::string m_pendingSaveFile;
 

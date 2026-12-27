@@ -14,6 +14,7 @@
 #include "Engine/Physics/Constraints/ConstraintManager.h"
 #include "Engine/Physics/Cloth/ClothManager.h"
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <fstream>
@@ -312,21 +313,27 @@ void WorldManager::updateAnimation(irr::f32 dt)
 
 void WorldManager::updateEntityQueues()
 {
-    for (auto id : m_killedEntityIDQueue)
+    // Both queues are taken whole before they are walked. Every refresh() runs
+    // destroy() hooks and behaviour init()s, deserializeEntity() refreshes once
+    // per entity, and any of those may queue more: that waits for the next call.
+    std::vector<anax::Entity> killed;
+    killed.swap(m_killedEntityQueue);
+
+    for (auto& ent : killed)
     {
-        auto& ent = m_managerSystem.getEntityByID(id);
         if (ent.isValid()) { m_gameWorld.killEntity(ent); }
     }
-    m_killedEntityIDQueue.clear();
 
     m_gameWorld.refresh();
 
-    for (auto desc : m_entitySpawnQueue)
+    std::vector<EntitySpawnDescriptor> spawned;
+    spawned.swap(m_entitySpawnQueue);
+
+    for (const auto& desc : spawned)
     {
         this->deserializeEntity(desc.file, desc.id, desc.preserve_transform, desc.name, 
             desc.position, desc.rotation, desc.scale);
     }
-    m_entitySpawnQueue.clear();
 
     m_gameWorld.refresh();
 }
@@ -360,13 +367,25 @@ entityid WorldManager::getNewID()
 
 void WorldManager::freeEntityID(entityid id) { if (id < _entity_null_value) { m_entityIDArray[id] = false; } }
 
+// An entity stays valid until the refresh() after it is killed, so two kills in
+// one tick both get this far. anax does not guard against the second: it would
+// free the entity's slot twice, and two later entities would share it.
+bool WorldManager::queueKill(const anax::Entity& entity)
+{
+    if (!entity.isValid())
+        return false;
+
+    if (std::find(m_killedEntityQueue.begin(), m_killedEntityQueue.end(), entity) == m_killedEntityQueue.end())
+        m_killedEntityQueue.push_back(entity);
+
+    return true;
+}
+
 bool WorldManager::killEntityByName(const std::string& name)
 {
     auto &ent = m_managerSystem.getEntityByName(name);
 
-    if (ent.isValid()) {
-
-        m_killedEntityIDQueue.emplace_back(ent.getComponent<DescriptorComponent>().id);
+    if (queueKill(ent)) {
 
         //ent.kill();
         // DEBUG If the world refreshes the entity is removed in the frame so other functions that relie on its ID will fail
@@ -385,9 +404,7 @@ bool WorldManager::killEntityByID(int id)
     if (id >= 0) {
         auto &ent = m_managerSystem.getEntityByID(id);
 
-        if (ent.isValid()) {
-
-            m_killedEntityIDQueue.emplace_back(id);
+        if (queueKill(ent)) {
 
             //ent.kill();
             // DEBUG If the world refreshes the entity is removed in the frame so other functions that relie on its ID will fail
@@ -418,6 +435,11 @@ void WorldManager::killAllEntities()
     for (auto entity : m_gameWorld.getEntities()) { m_gameWorld.killEntity(entity); }
 
     m_gameWorld.refresh();
+
+    // What was still queued belongs to the level that just went. After the
+    // refresh, because the destroy() hooks it runs can queue more.
+    m_killedEntityQueue.clear();
+    m_entitySpawnQueue.clear();
 
     m_entityIDArray.fill(false);
 }
