@@ -20,11 +20,113 @@
 #include "IVideoDriver.h"
 #include "os.h"
 #include "COpenGLDriver.h"
+#include "IRenderFastPaths.h"
+#include <string.h>
 
 namespace irr
 {
 namespace video
 {
+
+// ---------------------------------------------------------------------------
+// ENGINE FORK #13 - uniform cache (IRenderFastPaths.h).
+// Upstream walked UniformInfo comparing strings and then asked the driver for the
+// location, for every constant of every draw: ~40 of each per lit mesh buffer.
+// ---------------------------------------------------------------------------
+static bool UniformCache = true;
+
+void setUniformCache(bool on) { UniformCache = on; }
+bool getUniformCache()        { return UniformCache; }
+
+static u32 hashUniformName(const c8* name)
+{
+	u32 h = 2166136261u;	// FNV-1a
+	for (; *name; ++name)
+		h = (h ^ (u8)*name) * 16777619u;
+	return h;
+}
+
+//! Call when UniformInfo has just been filled from a freshly linked program.
+void COpenGLSLMaterialRenderer::indexUniforms()
+{
+	u32 size = 16;
+	while (size < UniformInfo.size() * 2 + 1)
+		size *= 2;
+
+	UniformTable.set_used(size);
+	for (u32 i=0; i<size; ++i)
+		UniformTable[i] = -1;
+
+	for (u32 i=0; i<UniformInfo.size(); ++i)
+	{
+		SUniformInfo& ui = UniformInfo[i];
+		ui.hash = hashUniformName(ui.name.c_str());
+		ui.valueBytes = 0;
+		ui.location = -1;
+#if defined(GL_VERSION_2_0)||defined(GL_ARB_shader_objects)
+		// -1 for members of a uniform block, which glUniform ignores
+		if (Program2)
+			ui.location = Driver->extGlGetUniformLocation(Program2, ui.name.c_str());
+		else
+			ui.location = Driver->extGlGetUniformLocationARB(Program, ui.name.c_str());
+#endif
+
+		u32 slot = ui.hash & (size-1);
+		while (UniformTable[slot] >= 0)
+			slot = (slot+1) & (size-1);
+		UniformTable[slot] = (s32)i;
+	}
+}
+
+//! Index into UniformInfo, or -1 if the program has no such uniform.
+s32 COpenGLSLMaterialRenderer::findUniform(const c8* name) const
+{
+	if (!UniformCache)
+	{
+		for (u32 i=0; i<UniformInfo.size(); ++i)
+			if (UniformInfo[i].name == name)
+				return (s32)i;
+		return -1;
+	}
+
+	const u32 size = UniformTable.size();
+	if (!size)
+		return -1;
+
+	const u32 hash = hashUniformName(name);
+	for (u32 slot = hash & (size-1); UniformTable[slot] >= 0; slot = (slot+1) & (size-1))
+	{
+		const SUniformInfo& ui = UniformInfo[UniformTable[slot]];
+		if (ui.hash == hash && ui.name == name)
+			return UniformTable[slot];
+	}
+	return -1;
+}
+
+GLint COpenGLSLMaterialRenderer::uniformLocation(u32 index, const c8* name) const
+{
+	if (UniformCache)
+		return UniformInfo[index].location;
+	return Program2 ? Driver->extGlGetUniformLocation(Program2,name)
+	                : Driver->extGlGetUniformLocationARB(Program,name);
+}
+
+//! False when the program already holds exactly this value. A uniform keeps its
+//! value for the life of the program, and only this class sets them.
+bool COpenGLSLMaterialRenderer::valueChanged(u32 index, const void* data, u32 bytes)
+{
+	SUniformInfo& ui = UniformInfo[index];
+	if (!UniformCache || bytes > sizeof(ui.value))
+	{
+		ui.valueBytes = 0;
+		return true;
+	}
+	if (ui.valueBytes == bytes && memcmp(ui.value, data, bytes) == 0)
+		return false;
+	memcpy(ui.value, data, bytes);
+	ui.valueBytes = bytes;
+	return true;
+}
 
 
 //! Constructor
@@ -430,6 +532,7 @@ bool COpenGLSLMaterialRenderer::linkProgram()
 		}
 
 		delete [] buf;
+		indexUniforms();
 	}
 	else
 	{
@@ -506,6 +609,7 @@ bool COpenGLSLMaterialRenderer::linkProgram()
 		}
 
 		delete [] buf;
+		indexUniforms();
 	}
 
 	return true;
@@ -543,24 +647,15 @@ void COpenGLSLMaterialRenderer::setVertexShaderConstant(const f32* data, s32 sta
 
 bool COpenGLSLMaterialRenderer::setPixelShaderConstant(const c8* name, const f32* floats, int count)
 {
-	u32 i;
-	const u32 num = UniformInfo.size();
-
-	for (i=0; i < num; ++i)
-	{
-		if (UniformInfo[i].name == name)
-			break;
-	}
-
-	if (i == num)
+	// ENGINE FORK #13
+	const s32 i = findUniform(name);
+	if (i < 0)
 		return false;
 
 #if defined(GL_VERSION_2_0)||defined(GL_ARB_shader_objects)
-	GLint Location=0;
-	if (Program2)
-		Location=Driver->extGlGetUniformLocation(Program2,name);
-	else
-		Location=Driver->extGlGetUniformLocationARB(Program,name);
+	if (!valueChanged(i, floats, count * sizeof(f32)))
+		return true;
+	const GLint Location = uniformLocation(i, name);
 
 	bool status = true;
 
@@ -610,24 +705,14 @@ bool COpenGLSLMaterialRenderer::setPixelShaderConstant(const c8* name, const f32
 
 bool COpenGLSLMaterialRenderer::setPixelShaderConstant(const c8* name, const bool* bools, int count)
 {
-	u32 i;
-	const u32 num = UniformInfo.size();
-
-	for (i=0; i < num; ++i)
-	{
-		if (UniformInfo[i].name == name)
-			break;
-	}
-
-	if (i == num)
+	// ENGINE FORK #13
+	const s32 i = findUniform(name);
+	if (i < 0)
 		return false;
 
 #if defined(GL_VERSION_2_0)||defined(GL_ARB_shader_objects)
-	GLint Location=0;
-	if (Program2)
-		Location=Driver->extGlGetUniformLocation(Program2,name);
-	else
-		Location=Driver->extGlGetUniformLocationARB(Program,name);
+	UniformInfo[i].valueBytes = 0;	// always sent
+	const GLint Location = uniformLocation(i, name);
 
 	bool status = true;
 
@@ -657,24 +742,15 @@ bool COpenGLSLMaterialRenderer::setPixelShaderConstant(const c8* name, const boo
 
 bool COpenGLSLMaterialRenderer::setPixelShaderConstant(const c8* name, const s32* ints, int count)
 {
-	u32 i;
-	const u32 num = UniformInfo.size();
-
-	for (i=0; i < num; ++i)
-	{
-		if (UniformInfo[i].name == name)
-			break;
-	}
-
-	if (i == num)
+	// ENGINE FORK #13
+	const s32 i = findUniform(name);
+	if (i < 0)
 		return false;
 
 #if defined(GL_VERSION_2_0)||defined(GL_ARB_shader_objects)
-	GLint Location=0;
-	if (Program2)
-		Location=Driver->extGlGetUniformLocation(Program2,name);
-	else
-		Location=Driver->extGlGetUniformLocationARB(Program,name);
+	if (!valueChanged(i, ints, count * sizeof(s32)))
+		return true;
+	const GLint Location = uniformLocation(i, name);
 
 	bool status = true;
 

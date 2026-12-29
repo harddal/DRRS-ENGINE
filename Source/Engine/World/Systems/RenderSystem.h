@@ -28,6 +28,7 @@ protected:
 };
 
 class GameEngine;
+struct WaterComponent;
 
 class RenderSystem
     : public anax::System<anax::Requires<DescriptorComponent, TransformComponent, RenderComponent>>
@@ -72,6 +73,10 @@ public:
     // The override half on its own. applyMeshShaders() calls it; nothing else
     // should, or the node-wide reset it depends on will not have happened.
     static void applyBufferShaderOverrides(MeshComponent& meshComponent);
+
+    // Packs a water body's look into its node's materials. Called when the mesh
+    // is set up and by the editor after any edit.
+    static void applyWaterMaterial(irr::scene::ISceneNode* node, const WaterComponent& water);
 
     // Rebuilds (recalculate = true) or restores (false) the mesh's vertex normals
     // in place and flags the buffers dirty, so the editor checkbox takes effect on

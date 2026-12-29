@@ -426,3 +426,39 @@ last changes from one launch to the next.
 
 The fix sets the color mask to all-true and records it in `LastMaterial`, exactly as the
 depth branch already does, so the next material still restores its own mask.
+
+---
+
+## 12. Application node culling (2026-12)
+
+**Files:** `include/IRenderFastPaths.h` (new), `include/ECullingTypes.h`,
+`source/Irrlicht/CSceneManager.cpp` (`isCulled()`), `source/Irrlicht/CSceneManager.h`
+(`DefaultNodeEntry`). No interface vtable changes.
+
+- `scene::setNodeCullHook(fn, user)`: a last test on nodes that pass their own automatic
+  culling. `SceneOcclusion` installs it around the main `drawAll()` only, to drop nodes hidden
+  behind brush walls. It applies to every scene manager, so never leave it installed.
+- `EAC_APP_HIDDEN` (0x100), a bit OR'ed into `setAutomaticCulling()`: do not draw. `PropManager`
+  sets it for the global prop draw distance. `setVisible(false)` would do for drawing, but the
+  collision manager skips invisible nodes, so shots would pass through a distant prop.
+- Solid nodes with the same texture are now ordered by address. `core::array::sort()` is not
+  stable, so culling one node could swap two others, and where two brush faces overlap in the
+  same plane the one on top changed.
+
+---
+
+## 13. GLSL uniform cache (2026-12)
+
+**Files:** `include/IRenderFastPaths.h`, `source/Irrlicht/COpenGLSLMaterialRenderer.h/.cpp`.
+
+`setPixelShaderConstant(name, ...)` compared `name` with every active uniform, called
+`glGetUniformLocation`, then `glUniform`, every time. The main lit callback sets ~40 constants
+per draw, nearly all unchanged since the previous draw (sampler units, flags).
+
+Now each program hashes its uniform names and stores their locations at link time, and keeps
+the last value sent (up to 64 bytes). An identical value is not sent again: uniforms belong to
+the program and persist. `video::setUniformCache(false)` (`r_uniformcache 0`) restores the
+upstream behaviour for comparison.
+
+The one rule this adds: **nothing else may call `glUniform*` on a program Irrlicht created**,
+or the cache will not know the value moved. Nothing did when this was written.

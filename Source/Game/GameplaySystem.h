@@ -21,6 +21,7 @@ namespace EntityLinkColors
 	const irr::video::SColor behavior(255, 170, 130, 255); // behaviour ENTITY / ENTITY_LIST props (patrol routes)
 	const irr::video::SColor brush(255, 255, 150, 0);      // trigger Brush::receiver
 	const irr::video::SColor broken(255, 255, 40, 40);     // unresolved target name
+	const irr::video::SColor current(255, 60, 130, 255);   // WaterComponent current (not a link)
 }
 
 // One F8 arrow origin: everything one link field points at.
@@ -36,6 +37,7 @@ struct EntityLinkSource
 #include "Game/Components/DamageReceiverComponent.h"
 #include "Engine/World/Components/DescriptorComponent.h"
 #include "Game/LogicSignal.h"
+#include "Engine/Physics/WaterZone.h"
 
 class GameplaySystem : public anax::System<anax::Requires<DescriptorComponent>>
 {
@@ -65,11 +67,11 @@ public:
 	void setInvulnerable(entityid id, bool set = true);
 	void setBuddha(entityid id, bool set = true);
 
-	std::vector<std::pair<irr::core::vector3df, irr::core::vector3df>> getWaterZones() { return m_waterZones; }
+	std::vector<WaterZone> getWaterZones() { return m_waterZones; }
 
 	// Same list without the copy. WaterBallistics reads this per projectile per
 	// frame, which is not a place to be allocating a vector.
-	const std::vector<std::pair<irr::core::vector3df, irr::core::vector3df>>& waterZones() const { return m_waterZones; }
+	const std::vector<WaterZone>& waterZones() const { return m_waterZones; }
 
 	// Is this scene node the renderable of a water entity? Rebuilt every game
 	// tick alongside m_waterZones, so it is only populated in game mode.
@@ -97,7 +99,8 @@ public:
 	void setShowEntityLinks(bool show) { m_showEntityLinks = show; }
 	bool isShowEntityLinks() const { return m_showEntityLinks; }
 
-	// F8 debug view: arrows for every LogicComponent/TriggerZoneComponent link.
+	// F8 debug view: arrows for every LogicComponent/TriggerZoneComponent link,
+	// and for every water current (selected water shows its current without F8).
 	// Called by WorldManager every logic tick (unlike update(), which is
 	// game-mode only) so the view also works in the pure editor.
 	void drawEntityLinkDebug();
@@ -114,13 +117,16 @@ private:
 	// Outside the editor the isDebugSpriteVisible() gate still keeps them hidden.
 	bool m_showEntityLinks = true;
 
-	std::vector<std::pair<irr::core::vector3df, irr::core::vector3df>> m_waterZones;
+	std::vector<WaterZone> m_waterZones;
 	std::vector<const irr::scene::ISceneNode*> m_waterNodes;
 
 	// Reverb: CONTENT_REVERB brushes, resolved at the listener each game tick.
 	float m_reverbExitFade = 0.75f;    // fade of the reverb volume last stood in
 
 	void updateReverbZones(const irr::core::vector3df& listener, bool haveListener);
+
+	// Tells the player controller which current it is standing or swimming in.
+	void updatePlayerCurrent();
 
 	// Radiation: CONTENT_RADIATION brushes, resolved in updateBrushVolumes().
 	// The Geiger voice is refcounted and shared with radiation_source.asc, so

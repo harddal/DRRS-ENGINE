@@ -518,44 +518,7 @@ void RenderSystem::setMeshComponentData(Entity& entity)
 		meshComponent.node->setMaterialTexture(0, waveNormal);
 		meshComponent.node->setMaterialTexture(1, nullptr);
 
-		// There is one global WaterShaderCallback shared by every water body, so
-		// the per-entity look has to travel inside the SMaterial — that is the
-		// only thing OnSetConstants receives per draw. Keep this packing in sync
-		// with the unpacking in WaterShaderCallback::OnSetConstants.
-		//
-		//   AmbientColor            → $refracttint
-		//   DiffuseColor            → $fogcolor, alpha = fallback opacity
-		//   SpecularColor           → $reflecttint
-		//   MaterialTypeParams[0-7] → the scalar knobs
-		//
-		// The generic MaterialTypeParams copy further up is deliberately
-		// overwritten here: water owns all eight slots. Slot 0 is only safe to
-		// use because the water material's base is EMT_TRANSPARENT_VERTEX_ALPHA,
-		// which runs no alpha test — see the registration in RenderManager.cpp.
-		const auto& sc = waterComp.shallowColor;
-		const auto& dc = waterComp.deepColor;
-		const auto& rc = waterComp.reflectColor;
-		auto to255 = [](float v) {
-			return static_cast<u32>(irr::core::clamp(v, 0.0f, 1.0f) * 255.0f);
-		};
-
-		for (u32 i = 0; i < meshComponent.node->getMaterialCount(); ++i)
-		{
-			auto& mat = meshComponent.node->getMaterial(i);
-			mat.AmbientColor.set (255, to255(sc[0]), to255(sc[1]), to255(sc[2]));
-			mat.DiffuseColor.set (to255(waterComp.alpha),
-			                      to255(dc[0]), to255(dc[1]), to255(dc[2]));
-			mat.SpecularColor.set(255, to255(rc[0]), to255(rc[1]), to255(rc[2]));
-
-			mat.MaterialTypeParams[0] = waterComp.fogStart;
-			mat.MaterialTypeParams[1] = waterComp.fogEnd;
-			mat.MaterialTypeParams[2] = waterComp.refractAmount;
-			mat.MaterialTypeParams[3] = waterComp.reflectAmount;
-			mat.MaterialTypeParams[4] = waterComp.normalTiling;
-			mat.MaterialTypeParams[5] = waterComp.flowSpeed;
-			mat.MaterialTypeParams[6] = waterComp.fresnelPower;
-			mat.MaterialTypeParams[7] = waterComp.waveStrength;
-		}
+		applyWaterMaterial(meshComponent.node, waterComp);
 	}
 	else if (meshComponent.transparent)
 	{
@@ -1008,6 +971,9 @@ void RenderSystem::onEntityAdded(Entity& entity)
 }
 
 void RenderSystem::onEntityRemoved(Entity& entity) {
+	if (entity.hasComponent<WaterComponent>() && entity.hasComponent<DescriptorComponent>())
+		RenderManager::Get()->removeWaterCurrent(entity.getComponent<DescriptorComponent>().id);
+
 	if (entity.hasComponent<MeshComponent>()) {
 		//RenderManager::Get()->driver()->removeOcclusionQuery(entity.getComponent<MeshComponent>().node);
 
@@ -1070,6 +1036,50 @@ void RenderSystem::onEntityRemoved(Entity& entity) {
     }
 }
 
+void RenderSystem::applyWaterMaterial(irr::scene::ISceneNode* node, const WaterComponent& water)
+{
+	// There is one global WaterShaderCallback shared by every water body, so
+	// the per-entity look has to travel inside the SMaterial — that is the
+	// only thing OnSetConstants receives per draw. Keep this packing in sync
+	// with the unpacking in WaterShaderCallback::OnSetConstants.
+	//
+	//   AmbientColor            → $refracttint
+	//   DiffuseColor            → $fogcolor, alpha = fallback opacity
+	//   SpecularColor           → $reflecttint
+	//   MaterialTypeParams[0-7] → the scalar knobs
+	//   EmissiveColor           → entity id, for the current. Not a look field:
+	//                             update() stamps it, since ids can change.
+	//
+	// The generic MaterialTypeParams copy in setMeshComponentData is deliberately
+	// overwritten here: water owns all eight slots. Slot 0 is only safe to
+	// use because the water material's base is EMT_TRANSPARENT_VERTEX_ALPHA,
+	// which runs no alpha test — see the registration in RenderManager.cpp.
+	const auto& sc = water.shallowColor;
+	const auto& dc = water.deepColor;
+	const auto& rc = water.reflectColor;
+	auto to255 = [](float v) {
+		return static_cast<u32>(irr::core::clamp(v, 0.0f, 1.0f) * 255.0f);
+	};
+
+	for (u32 i = 0; i < node->getMaterialCount(); ++i)
+	{
+		auto& mat = node->getMaterial(i);
+		mat.AmbientColor.set (255, to255(sc[0]), to255(sc[1]), to255(sc[2]));
+		mat.DiffuseColor.set (to255(water.alpha),
+		                      to255(dc[0]), to255(dc[1]), to255(dc[2]));
+		mat.SpecularColor.set(255, to255(rc[0]), to255(rc[1]), to255(rc[2]));
+
+		mat.MaterialTypeParams[0] = water.fogStart;
+		mat.MaterialTypeParams[1] = water.fogEnd;
+		mat.MaterialTypeParams[2] = water.refractAmount;
+		mat.MaterialTypeParams[3] = water.reflectAmount;
+		mat.MaterialTypeParams[4] = water.normalTiling;
+		mat.MaterialTypeParams[5] = water.flowSpeed;
+		mat.MaterialTypeParams[6] = water.fresnelPower;
+		mat.MaterialTypeParams[7] = water.waveStrength;
+	}
+}
+
 void RenderSystem::update()
 {
     auto& entities = getEntities();
@@ -1094,6 +1104,16 @@ void RenderSystem::update()
 			}
 
 			node->updateAbsolutePosition();
+
+			// Water current. Runs in the editor too, so the preview flows. The id
+			// in the material is how WaterShaderCallback finds its offset.
+			if (entity.hasComponent<WaterComponent>())
+			{
+				const u32 id = entity.getComponent<DescriptorComponent>().id;
+				RenderManager::Get()->setWaterCurrent(id, entity.getComponent<WaterComponent>().currentVelocity());
+				for (u32 i = 0; i < node->getMaterialCount(); ++i)
+					node->getMaterial(i).EmissiveColor.color = id;
+			}
 
 			// Keep 3D-skybox registration in sync with the SkyboxComponent tag,
 			// so toggling the tag in the editor takes effect live.

@@ -33,6 +33,14 @@ namespace
 	};
 	constexpr int k_swingCount = sizeof(k_swings) / sizeof(k_swings[0]);
 
+	// Played instead of the above when the blade is going to meet nothing
+	const char* const k_misses[] =
+	{
+		"content/sound/weapon/sword/whoosh_low.wav",
+		"content/sound/weapon/sword/whoosh_swift.wav",
+	};
+	constexpr int k_missCount = sizeof(k_misses) / sizeof(k_misses[0]);
+
 	const char* const k_draw     = "content/sound/weapon/sword/draw.wav";
 	const char* const k_cutFlesh = "content/sound/weapon/sword/cut_flesh.wav";
 
@@ -40,19 +48,21 @@ namespace
 	const char* const k_clang = "content/sound/weapon/sword/clang_";
 
 	// The swing sound starts this many frames before contact, so that it peaks as
-	// the blade crosses the view. Later than a double click, so a slash called off
-	// for a stab never sounds.
+	// the blade crosses the view. Later than a double click even in a chained
+	// cleave, so one called off for a stab never sounds.
 	constexpr int k_swingLead = 4;
 
-	// Two clicks closer together than this are a stab. Shorter than a slash's
-	// wind-up (11 frames, 367 ms), so the slash can always still be called off.
-	constexpr float k_doubleClickMs = 220.0f;
+	// Two right clicks closer together than this are a stab. Shorter than a cleave's
+	// wind-up (17 frames, 567 ms; 12 frames, 400 ms when chained), so the cleave can
+	// always still be called off.
+	constexpr float k_doubleClickMs = 250.0f;
 
-	// ...but only when the first of them came after a pause this long. Spamming the
-	// button can be as fast as a double click, and spam has to keep slashing.
-	constexpr float k_clickPauseMs = 300.0f;
+	constexpr float k_fadeMs     = 100.0f;
+	constexpr float k_stabFadeMs = 150.0f; // the blade may have to come down from overhead
 
-	constexpr float k_fadeMs = 100.0f;
+	// A cleave chained onto this many landed slashes is a finisher
+	constexpr int   k_finisherSlashes = 2;
+	constexpr float k_finisherDamage  = 1.5f;
 
 	// The guard: how much of a hit still gets through, and how far to either side
 	// of the view it covers (cosine of the half angle: 60 degrees)
@@ -61,11 +71,95 @@ namespace
 
 	// Frames from Tools/sword_viewmodel.py: clip start + the key the script gives
 	// the contact and the held follow-through.
-	//                                     clip      hit  chain dmg reach rays arc   roll   pitch  type
-	constexpr Weapon_Sword::Attack kThrust { "thrust", 104, 0,   50, 3.0f, 1,  0.0f,   0.0f, 1.10f, DAMAGE_TYPE::PIERCE };
-	constexpr Weapon_Sword::Attack kSlash2 { "slash2",  65, 70,  38, 2.6f, 5, 70.0f,  -8.0f, 0.98f, DAMAGE_TYPE::SLASH };
-	constexpr Weapon_Sword::Attack kSlash1 { "slash1",  29, 33,  35, 2.6f, 5, 70.0f,  30.0f, 0.90f, DAMAGE_TYPE::SLASH };
-	constexpr Weapon_Sword::Attack kHeavy  { "heavy",  142, 0,   80, 2.7f, 5, 50.0f,  80.0f, 0.80f, DAMAGE_TYPE::SLASH };
+	//                                     clip      hit  chain skip dmg reach rays arc   roll   pitch  type
+	constexpr Weapon_Sword::Attack kThrust { "thrust", 104, 0,  4,   20, 3.0f, 1,  0.0f,   0.0f, 1.10f, DAMAGE_TYPE::PIERCE };
+	constexpr Weapon_Sword::Attack kSlash2 { "slash2",  65, 70, 4,   10, 2.6f, 5, 70.0f,  -8.0f, 0.98f, DAMAGE_TYPE::SLASH };
+	constexpr Weapon_Sword::Attack kSlash1 { "slash1",  29, 33, 4,   10, 2.6f, 5, 70.0f,  30.0f, 0.90f, DAMAGE_TYPE::SLASH };
+	constexpr Weapon_Sword::Attack kHeavy  { "heavy",  142, 0,  5,   30, 2.7f, 5, 50.0f,  80.0f, 0.80f, DAMAGE_TYPE::SLASH };
+
+	// The fan of rays an attack sweeps from the camera as it points now
+	struct Fan
+	{
+		irr::core::vector3df origin;
+		irr::core::vector3df forward;
+		irr::core::vector3df side; // the line the blade draws across the view
+		float half = 0.0f;         // radians
+		int   rays = 1;
+
+		irr::core::vector3df at(float angle) const
+		{
+			return forward * std::cos(angle) + side * std::sin(angle);
+		}
+
+		irr::core::vector3df ray(int i) const
+		{
+			const float t = rays > 1 ? static_cast<float>(i) / static_cast<float>(rays - 1) * 2.0f - 1.0f : 0.0f;
+			return at(t * half);
+		}
+	};
+
+	bool aimFan(const Weapon_Sword::Attack& attack, Fan& fan)
+	{
+		anax::Entity& player = WorldManager::Get()->managerSystem()->getEntityByName("player");
+		if (!player.isValid() || !player.hasComponent<CameraComponent>())
+			return false;
+
+		auto& camera = player.getComponent<CameraComponent>();
+
+		fan.origin  = camera.camera->getAbsolutePosition();
+		fan.forward = (camera.camera->getTarget() - fan.origin).normalize();
+
+		// The camera's own up, so the fan still has a sideways when looking straight down
+		irr::core::vector3df camUp(0.0f, 1.0f, 0.0f);
+		camera.camera->getAbsoluteTransformation().rotateVect(camUp);
+
+		irr::core::vector3df right = camUp.crossProduct(fan.forward);
+		right.normalize();
+		irr::core::vector3df up = fan.forward.crossProduct(right);
+		up.normalize();
+
+		// Level, tilted, or straight down
+		const float roll = attack.rollDegrees * irr::core::DEGTORAD;
+
+		fan.side = right * std::cos(roll) + up * std::sin(roll);
+		fan.half = attack.arcDegrees * 0.5f * irr::core::DEGTORAD;
+		fan.rays = attack.rays;
+
+		return true;
+	}
+
+	// Would this attack meet anything if it landed now? Only picks the swing sound,
+	// which starts before contact; performStrike() casts again for the real hit.
+	// Has to accept the same nodes as performStrike().
+	bool wouldHit(const Weapon_Sword::Attack& attack)
+	{
+		Fan fan;
+		if (!aimFan(attack, fan))
+			return false;
+
+		for (int i = 0; i < fan.rays; ++i)
+		{
+			RaycastResultData ray = RenderManager::Get()->raycastWorldPosition(
+				fan.origin, fan.origin + fan.ray(i) * attack.reach, true);
+
+			if (!ray.hit || !ray.node)
+				continue;
+
+			auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(ray.node->getID());
+
+			if (entity.isValid() && entity.hasComponent<DescriptorComponent>())
+			{
+				const auto type = entity.getComponent<DescriptorComponent>().type;
+
+				if (type == ET_STATIC || type == ET_DYNAMIC)
+					return true;
+			}
+			else if (RenderManager::isWorldGeometryNode(ray.node))
+				return true;
+		}
+
+		return false;
+	}
 }
 
 void Weapon_Sword::precache()
@@ -76,6 +170,9 @@ void Weapon_Sword::precache()
 
 	for (const char* swing : k_swings)
 		sound->addSoundSourceFromFile(swing, true);
+
+	for (const char* miss : k_misses)
+		sound->addSoundSourceFromFile(miss, true);
 
 	for (int i = 1; i <= 3; ++i)
 		sound->addSoundSourceFromFile((k_clang + std::to_string(i) + ".wav").c_str(), true);
@@ -93,8 +190,8 @@ void Weapon_Sword::init()
 
 	// The knife's offset, because it is the knife's rig. EYE in the script is this
 	// same point, so changing it here shifts every authored pose.
-	m_viewPositionOffset = irr::core::vector3df(0.1200f, -0.0650f, 0.3100f);
-	m_viewRotationOffset = irr::core::vector3df(0.0f, 180.0f, 0.0f);
+	m_viewPositionOffset = irr::core::vector3df(0.1200f, -0.1800f, 0.3100f);
+	m_viewRotationOffset = irr::core::vector3df(0.0f, 170.0f, 0.0f);
 	m_viewScaleOffset    = irr::core::vector3df(0.01f, 0.01f, 0.01f);
 
 	m_mesh.mesh = _asset_glb("player/weapon/sword_animated");
@@ -212,7 +309,7 @@ void Weapon_Sword::update()
 	const bool light = InputManager::Get()->getMousePressOnce(MOUSE_BUTTON::MB_LEFT, &ml);
 	const bool heavy = InputManager::Get()->getMousePressOnce(MOUSE_BUTTON::MB_RIGHT, &mr);
 
-	m_sinceClick += Engine::Get()->getDeltaTime();
+	m_sinceHeavyClick += Engine::Get()->getDeltaTime();
 	updateFade();
 
 	// isUnequipping() going false is what lets WeaponController draw the next weapon
@@ -246,14 +343,16 @@ void Weapon_Sword::update()
 		const irr::f32 frame = m_mesh.node->getFrameNr();
 
 		if (light)
+			m_next = &pickSlash();
+		else if (heavy)
 		{
-			const Attack& wanted = pickLightAttack();
+			const Attack& wanted = pickHeavyAttack();
 
-			if (&wanted == &kThrust && !m_next && !m_damageDone && m_attack != &kThrust && m_attack != &kHeavy)
+			if (&wanted == &kThrust && !m_next && !m_damageDone && m_attack == &kHeavy)
 			{
-				// Second click of a pair: the slash the first one began turns into a
-				// stab. Part of its draw-back is skipped, the wind-up stood in for it.
-				startSwing(kThrust, k_fadeMs, 4);
+				// Second click of a pair: the cleave the first one began turns into a
+				// stab. Its wind-up stands in for part of the stab's draw-back.
+				startSwing(kThrust, true);
 				return;
 			}
 
@@ -264,7 +363,11 @@ void Weapon_Sword::update()
 		{
 			m_swingHeard = true;
 
-			SoundManager::Get()->sound()->play2D(k_swings[Engine::Get()->rng()->getInt(0, k_swingCount - 1)],
+			const char* whoosh = wouldHit(*m_attack)
+				? k_swings[Engine::Get()->rng()->getInt(0, k_swingCount - 1)]
+				: k_misses[Engine::Get()->rng()->getInt(0, k_missCount - 1)];
+
+			SoundManager::Get()->sound()->play2D(whoosh,
 				false, 0, -1.0f, nullptr, false,
 				m_attack->whooshPitch + Engine::Get()->rng()->getFloat(-0.04f, 0.04f));
 		}
@@ -280,8 +383,9 @@ void Weapon_Sword::update()
 		{
 			const Attack* next = m_next;
 
-			m_attack = nullptr;
-			m_next   = nullptr;
+			m_attack      = nullptr;
+			m_next        = nullptr;
+			m_comboLanded = 0;
 			idle();
 
 			if (next)
@@ -290,7 +394,7 @@ void Weapon_Sword::update()
 		else if (m_next && m_attack->chainFrom > 0
 			&& frame >= static_cast<irr::f32>(m_attack->chainFrom))
 		{
-			startSwing(*m_next, k_fadeMs);
+			startSwing(*m_next, true);
 		}
 
 		return;
@@ -300,9 +404,9 @@ void Weapon_Sword::update()
 		idle();
 
 	if (light)
-		startSwing(pickLightAttack());
+		startSwing(pickSlash());
 	else if (heavy)
-		startSwing(kHeavy);
+		startSwing(pickHeavyAttack());
 	else if (InputManager::Get()->isMouseButtonPressed(MOUSE_BUTTON::MB_MIDDLE))
 		startBlock();
 }
@@ -392,7 +496,7 @@ void Weapon_Sword::updateBlock(bool animEnded, bool light)
 
 	// A slash pressed while the guard comes down waits for the idle it starts from
 	if (light)
-		m_next = &pickLightAttack();
+		m_next = &pickSlash();
 
 	if (!animEnded)
 		return;
@@ -416,6 +520,7 @@ void Weapon_Sword::equip()
 	m_attack        = nullptr;
 	setBlock(Block::NONE);
 	m_next          = nullptr;
+	m_comboLanded   = 0; // a holster can interrupt a combo
 	m_isUnequipping = false;
 	m_isEquipping   = true;
 
@@ -481,17 +586,19 @@ void Weapon_Sword::reload()
 
 }
 
-const Weapon_Sword::Attack& Weapon_Sword::pickLightAttack()
+const Weapon_Sword::Attack& Weapon_Sword::pickSlash() const
 {
-	const bool paired = m_canPair && m_sinceClick <= k_doubleClickMs;
+	return m_lastSlash == &kSlash1 ? kSlash2 : kSlash1;
+}
 
-	m_canPair    = m_sinceClick >= k_clickPauseMs;
-	m_sinceClick = 0.0f;
+const Weapon_Sword::Attack& Weapon_Sword::pickHeavyAttack()
+{
+	const bool paired = m_sinceHeavyClick <= k_doubleClickMs;
 
-	if (paired)
-		return kThrust;
+	// A click that completed a pair does not start another
+	m_sinceHeavyClick = paired ? 1000.0f : 0.0f;
 
-	return Engine::Get()->rng()->getInt(0, 1) == 0 ? kSlash1 : kSlash2;
+	return paired ? kThrust : kHeavy;
 }
 
 bool Weapon_Sword::play(const char* clip)
@@ -553,7 +660,7 @@ void Weapon_Sword::endFade()
 	m_mesh.node->clearExternalPose(); // back to plain clip playback
 }
 
-void Weapon_Sword::startSwing(const Attack& attack, float fadeMs, int skipFrames)
+void Weapon_Sword::startSwing(const Attack& attack, bool chained)
 {
 	// A contact frame outside its clip fails silently — no damage, or damage on
 	// frame one — and this table is copied by hand from the script's output.
@@ -566,18 +673,18 @@ void Weapon_Sword::startSwing(const Attack& attack, float fadeMs, int skipFrames
 
 	m_mesh.animation_call_back->hasAnimationEnded(); // consume stale flag
 
-	if (fadeMs > 0.0f)
+	if (chained)
 		captureFadePose();
 
 	if (!play(attack.anim))
 		return;
 
-	if (skipFrames > 0)
-		m_mesh.node->setCurrentFrame(static_cast<irr::f32>(m_mesh.lastPlayedAnimation.frames.X + skipFrames));
+	if (chained)
+		m_mesh.node->setCurrentFrame(static_cast<irr::f32>(m_mesh.lastPlayedAnimation.frames.X + attack.chainSkip));
 
-	if (fadeMs > 0.0f && !m_fadeFrom.empty())
+	if (chained && !m_fadeFrom.empty())
 	{
-		m_fadeMs   = fadeMs;
+		m_fadeMs   = &attack == &kThrust ? k_stabFadeMs : k_fadeMs;
 		m_fadeTime = 0.0f;
 		m_fadePose = m_fadeFrom;
 		m_mesh.node->setExternalPose(m_fadePose.joints);
@@ -589,6 +696,9 @@ void Weapon_Sword::startSwing(const Attack& attack, float fadeMs, int skipFrames
 	m_damageDone = false;
 	m_swingHeard = false;
 	m_next       = nullptr;
+
+	if (&attack == &kSlash1 || &attack == &kSlash2)
+		m_lastSlash = &attack;
 
 	m_hitThisSwing.clear();
 
@@ -604,57 +714,38 @@ void Weapon_Sword::startSwing(const Attack& attack, float fadeMs, int skipFrames
 
 void Weapon_Sword::performStrike()
 {
-	anax::Entity& player = WorldManager::Get()->managerSystem()->getEntityByName("player");
-	if (!player.isValid() || !player.hasComponent<CameraComponent>())
-		return;
-
 	const Attack& attack = *m_attack;
 
-	auto& camera = player.getComponent<CameraComponent>();
-
-	const irr::core::vector3df cameraPos = camera.camera->getAbsolutePosition();
-	const irr::core::vector3df forward   = (camera.camera->getTarget() - cameraPos).normalize();
-
-	// The camera's own up, so the fan still has a sideways when looking straight down
-	irr::core::vector3df camUp(0.0f, 1.0f, 0.0f);
-	camera.camera->getAbsoluteTransformation().rotateVect(camUp);
-
-	irr::core::vector3df right = camUp.crossProduct(forward);
-	right.normalize();
-	irr::core::vector3df up = forward.crossProduct(right);
-	up.normalize();
-
-	// The line the blade draws across the view: level, tilted, or straight down
-	const float roll = attack.rollDegrees * irr::core::DEGTORAD;
-	const irr::core::vector3df side = right * std::cos(roll) + up * std::sin(roll);
-	const float half = attack.arcDegrees * 0.5f * irr::core::DEGTORAD;
+	Fan fan;
+	if (!aimFan(attack, fan))
+		return;
 
 	// Cloth is not in the world raycast: a cut slices it, a thrust punches through
 	if (attack.rays > 1)
 	{
-		ClothManager::get().slashArc(cameraPos,
-			forward * std::cos(half) - side * std::sin(half),
-			forward * std::cos(half) + side * std::sin(half), attack.reach);
+		ClothManager::get().slashArc(fan.origin, fan.at(-fan.half), fan.at(fan.half), attack.reach);
 	}
 	else
 	{
-		ClothManager::get().shoot(cameraPos, cameraPos + forward * attack.reach, 0.05f);
+		ClothManager::get().shoot(fan.origin, fan.origin + fan.forward * attack.reach, 0.05f);
 	}
+
+	const bool big      = &attack == &kHeavy;
+	const bool finisher = big && m_comboLanded >= k_finisherSlashes;
+
+	const unsigned int strikeDamage = finisher
+		? static_cast<unsigned int>(static_cast<float>(attack.damage) * k_finisherDamage)
+		: attack.damage;
 
 	bool connected = false;
 	bool sparked   = false;
 	bool cutFlesh  = false;
 	HIT_RESULT best = HIT_RESULT::NONE;
 
-	for (int i = 0; i < attack.rays; ++i)
+	for (int i = 0; i < fan.rays; ++i)
 	{
-		const float t     = attack.rays > 1 ? static_cast<float>(i) / static_cast<float>(attack.rays - 1) * 2.0f - 1.0f : 0.0f;
-		const float angle = t * half;
-
-		const irr::core::vector3df direction = forward * std::cos(angle) + side * std::sin(angle);
-
 		RaycastResultData ray = RenderManager::Get()->raycastWorldPosition(
-			cameraPos, cameraPos + direction * attack.reach, true);
+			fan.origin, fan.origin + fan.ray(i) * attack.reach, true);
 
 		if (!ray.hit || !ray.node)
 			continue;
@@ -683,7 +774,7 @@ void Weapon_Sword::performStrike()
 			}
 
 			// Damage through the gameplay chokepoint; drives hitmarker/kill feedback
-			const HIT_RESULT result = WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, attack.damage, attack.type);
+			const HIT_RESULT result = WorldManager::Get()->gameplaySystem()->damageEntity(hitDescriptor.id, strikeDamage, attack.type);
 
 			ParticleManager::Get()->spawn("spark", SPK::IRR::irr2spk(ray.point));
 
@@ -714,11 +805,15 @@ void Weapon_Sword::performStrike()
 
 	if (connected)
 	{
-		const bool big = &attack == &kHeavy;
+		if (&attack == &kSlash1 || &attack == &kSlash2)
+			++m_comboLanded;
 
-		g_CameraFX.addShake(big ? 1.4f : 0.9f, big ? 150.0f : 110.0f);
+		if (finisher)
+			spdlog::debug("Weapon_Sword: finisher after {} landed slashes, {} damage", m_comboLanded, strikeDamage);
+
+		g_CameraFX.addShake(finisher ? 1.9f : (big ? 1.4f : 0.9f), finisher ? 190.0f : (big ? 150.0f : 110.0f));
 		g_CameraFX.addRecoil(0.6f, 0.0f);
 
-		Engine::Get()->requestHitStop(best == HIT_RESULT::KILL ? 80.0f : (big ? 60.0f : 40.0f));
+		Engine::Get()->requestHitStop(best == HIT_RESULT::KILL || finisher ? 80.0f : (big ? 60.0f : 40.0f));
 	}
 }

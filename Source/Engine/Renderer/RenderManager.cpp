@@ -21,10 +21,12 @@
 #include "Engine/Renderer/DxgiPresenter.h"
 #include "Engine/Renderer/ClusteredLightManager.h"
 #include "Engine/Renderer/DecalManager.h"
+#include "Engine/Renderer/SceneOcclusion.h"
 #include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Brush/BrushManager.h"
 #include "Engine/Prop/PropManager.h"
 #include "Engine/Interface/ImTransformControl.h"
+#include "Editor/Interface/EditorSkin.h"
 
 #include <SSkinMeshBuffer.h>
 #include <irrlicht/source/Irrlicht/COpenGLDriver.h>
@@ -281,6 +283,60 @@ void WaterShaderCallback::OnSetConstants(IMaterialRendererServices* services, s3
     services->setPixelShaderConstant("uFlowSpeed",     &flowSpeed,     1);
     services->setPixelShaderConstant("uFresnelPower",  &fresnelPower,  1);
     services->setPixelShaderConstant("uWaveStrength",  &waveStrength,  1);
+
+    // How far this body's current has carried the pattern. The entity id rides
+    // in EmissiveColor (stamped by RenderSystem::update); every other slot is
+    // taken. Only the normal-map layers may be wrapped, see waterCurrentOffset.
+    const auto offset = RenderManager::Get()->waterCurrentOffset(
+        m_currentMaterial.EmissiveColor.color, hasNormalMap > 0.5f ? normalTiling : 0.0f);
+    float currentOffset[2] = { offset.X, offset.Y };
+    services->setPixelShaderConstant("uCurrentOffset", currentOffset, 2);
+}
+
+void RenderManager::setWaterCurrent(irr::u32 id, const irr::core::vector3df& velocity)
+{
+    auto it = m_waterCurrents.find(id);
+    if (it != m_waterCurrents.end())
+        it->second.velocity = velocity;   // stopping keeps the offset, or the surface would jump
+    else if (velocity.X != 0.0f || velocity.Z != 0.0f)
+        m_waterCurrents[id].velocity = velocity;
+}
+
+void RenderManager::advanceWaterCurrents()
+{
+    // The clock behind uTime. It only moves with the simulation, so the surface
+    // pauses and slows down together with whatever is floating in it.
+    const irr::u32 now = Engine::Get()->getCurrentTime();
+    const double   dt  = now > m_waterCurrentTime ? (now - m_waterCurrentTime) / 1000.0 : 0.0;
+    m_waterCurrentTime = now;
+
+    for (auto& entry : m_waterCurrents)
+    {
+        entry.second.offsetX += entry.second.velocity.X * dt;
+        entry.second.offsetZ += entry.second.velocity.Z * dt;
+    }
+}
+
+irr::core::vector2df RenderManager::waterCurrentOffset(irr::u32 id, float normalTiling) const
+{
+    const auto it = m_waterCurrents.find(id);
+    if (it == m_waterCurrents.end())
+        return irr::core::vector2df(0.0f, 0.0f);
+
+    double x = it->second.offsetX;
+    double z = it->second.offsetZ;
+
+    // Keep the float the shader gets small, so a river does not start to crawl
+    // after hours of play. water.frag tiles its layers at 1.0, 0.43 and 2.13, so
+    // 100 tiles is a whole number of repeats of all three and the wrap cannot be
+    // seen. The procedural waves have no such common period: never wrap those.
+    if (normalTiling > 0.0f)
+    {
+        const double period = 100.0 / (std::max)(normalTiling, 1e-4f);
+        x = std::fmod(x, period);
+        z = std::fmod(z, period);
+    }
+    return irr::core::vector2df(static_cast<float>(x), static_cast<float>(z));
 }
 
 
@@ -1242,6 +1298,8 @@ static bool outsideActiveFrustum(irr::scene::ISceneManager* smgr, const irr::sce
 
     if (node->getAutomaticCulling() == irr::scene::EAC_OFF)
         return false;
+    if (node->getAutomaticCulling() & irr::scene::EAC_APP_HIDDEN)   // past the prop draw distance
+        return true;
 
     const irr::scene::ICameraSceneNode* cam = smgr->getActiveCamera();
     if (!cam)
@@ -1727,8 +1785,9 @@ void RenderManager::drawPrePass()
 
         // Everything the prepass feeds (decals, SSAO, soft particles) is
         // screen-space, so off-screen geometry contributes nothing - and a
-        // skinned node skipped here is a software skin not paid.
-        if (outsideActiveFrustum(m_sceneManager, node))
+        // skinned node skipped here is a software skin not paid. The same goes
+        // for geometry behind a wall.
+        if (outsideActiveFrustum(m_sceneManager, node) || m_occlusion->hides(node))
             continue;
 
         irr::scene::IMesh*         mesh     = nullptr;
@@ -1788,6 +1847,49 @@ void RenderManager::drawPrePass()
         }
     }
     FrameProfiler::add(FrameProfiler::PREPASS_DRAWS, draws);
+}
+
+// The pre-pass holds the view depth and normal of every opaque pixel, so drawing
+// it once with occlusion culling and once without shows exactly what the culling
+// would remove from the picture.
+void RenderManager::checkOcclusion()
+{
+    m_occlusionCheck = false;
+    if (m_prepassMat < 0 || !m_prepassRTT || !m_prePassEnabled || !m_occlusion->isEnabled())
+    {
+        spdlog::warn("[occlusion] check needs r_prepass 1 and r_occlusion 1");
+        return;
+    }
+
+    const irr::core::dimension2du size = m_prepassRTT->getSize();
+    const size_t pixels = static_cast<size_t>(size.Width) * size.Height;
+    std::vector<float> culled(pixels * 4), full(pixels * 4);
+
+    // drawPrePass() leaves its target bound.
+    glReadPixels(0, 0, size.Width, size.Height, GL_RGBA, GL_FLOAT, culled.data());
+    m_occlusion->setEnabled(false);
+    drawPrePass();
+    m_occlusion->setEnabled(true);
+    glReadPixels(0, 0, size.Width, size.Height, GL_RGBA, GL_FLOAT, full.data());
+
+    size_t wrong = 0, covered = 0;
+    int minX = size.Width, minY = size.Height, maxX = -1, maxY = -1;
+    for (size_t i = 0; i < pixels; ++i)
+    {
+        const float a = culled[i * 4 + 3], b = full[i * 4 + 3];     // view depth, 0 = sky
+        covered += b != 0.0f;
+        if (std::fabs(a - b) <= 0.001f * std::fabs(b))
+            continue;
+        ++wrong;
+        const int x = static_cast<int>(i % size.Width), y = static_cast<int>(i / size.Width);
+        minX = std::min(minX, x); maxX = std::max(maxX, x);
+        minY = std::min(minY, y); maxY = std::max(maxY, y);
+    }
+    if (wrong)
+        spdlog::warn("[occlusion] check: {} of {} pixels differ, within ({}, {})-({}, {}) from the bottom left",
+                     wrong, pixels, minX, minY, maxX, maxY);
+    else
+        spdlog::info("[occlusion] check: identical, {} pixels ({} covered)", pixels, covered);
 }
 
 void RenderManager::drawPrePassViewmodels()
@@ -2566,6 +2668,14 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
             m_configuration.textureQuality = RenderConfiguration().textureQuality;
             spdlog::info("render.xml predates textureQuality; defaulting to Full");
         }
+        try
+        {
+            render_config(cereal::make_nvp("propCullDistance", m_configuration.propCullDistance));
+        }
+        catch (cereal::Exception&)
+        {
+            m_configuration.propCullDistance = RenderConfiguration().propCullDistance;
+        }
     }
     catch (cereal::Exception& ex)
     {
@@ -2578,6 +2688,7 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
 
         render_config(m_configuration);
         render_config(cereal::make_nvp("textureQuality", m_configuration.textureQuality));
+        render_config(cereal::make_nvp("propCullDistance", m_configuration.propCullDistance));
     }
 
 	if (!Utility::GetCmdlOptionExists(args, "editor") || m_configuration.mode >= 0)
@@ -2641,6 +2752,8 @@ RenderManager::RenderManager(const std::string& name, const std::string& args) :
     m_softParticleShaderEnabled = !Utility::GetCmdlOptionExists(args, "nosoftparticles");
     if (!m_softParticleShaderEnabled)
         spdlog::info("RenderManager: soft particle shader disabled via -nosoftparticles");
+
+    m_occlusion = new SceneOcclusion();
 
     // Clustered forward lighting. GL textures are created lazily on first
     // update(); if the driver is below the GL 3.3 floor it self-disables and
@@ -2930,6 +3043,9 @@ RenderManager::~RenderManager()
 
     delete m_decalManager;
     m_decalManager = nullptr;
+
+    delete m_occlusion;         // holds references to chunk meshes
+    m_occlusion = nullptr;
 
     delete m_clusteredLights;
     m_clusteredLights = nullptr;
@@ -3353,6 +3469,10 @@ void RenderManager::beginImGui()
             io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
     }
 
+    // Same rule for the editor's skin: runtime mode, and only between frames.
+    EditorSkin::setActive(Engine::Get() && Engine::Get()->isEditorMode(),
+                          static_cast<float>(m_configuration.dpi_scale));
+
     // Feeds mouse/keyboard/focus, refreshes the monitor list, drives the OS cursor,
     // and sets io.DisplaySize + io.DeltaTime itself (the latter from QPC, which is
     // strictly better than the one-frame-stale value the engine used to supply).
@@ -3599,6 +3719,8 @@ void RenderManager::draw(f32 dt)
         m_clusteredLights->update(m_driver, m_sceneManager,
             m_sceneRTT ? m_sceneRTT->getSize() : m_driver->getScreenSize());
 
+    advanceWaterCurrents();
+
     // Fill the PerFrame UBO and bind the frame-constant textures (shadow map
     // on unit 11, env map on unit 12) for all passes this frame.
     const bool clustersOn = m_clusteredLights && m_clusteredLights->isEnabled();
@@ -3735,9 +3857,11 @@ void RenderManager::draw(f32 dt)
         drawSkyboxPass(clustersOn);
 
     GpuStageTimer::mark(GpuStageTimer::SCENE_BEGIN);
+    m_occlusion->beginFrame(m_sceneManager, m_driver);
     if (!PresentDiag::s_noDrawAll)
     {
         FrameProfiler::Scope prof(FrameProfiler::CPU_SCENE);
+        SceneOcclusion::ScopedNodeCull cull(m_occlusion);
         m_sceneManager->drawAll();
     }
     else if (PresentDiag::s_loadRects > 0)
@@ -3776,6 +3900,8 @@ void RenderManager::draw(f32 dt)
         FrameProfiler::Scope prof(FrameProfiler::CPU_PREPASS);
         drawPrePass();
     }
+    if (m_occlusionCheck)
+        checkOcclusion();
     GpuStageTimer::mark(GpuStageTimer::PREPASS_END);
 
     // Screen-space decals — composited into the HDR scene between opaques and
@@ -5895,6 +6021,7 @@ void RenderManager::saveConfiguration(RenderConfiguration& configuration)
 	m_configuration = configuration;
 	render_config(configuration);
 	render_config(cereal::make_nvp("textureQuality", configuration.textureQuality));
+	render_config(cereal::make_nvp("propCullDistance", configuration.propCullDistance));
 }
 
 void RenderManager::getResolutionFromMode(int aspect, int mode, int& width, int& height)
@@ -6341,6 +6468,9 @@ void RenderManager::drawTransparentPass()
         // Queue children for traversal
         for (auto* child : node->getChildren())
             nodeStack.push_back(child);
+
+        if (node->getAutomaticCulling() & irr::scene::EAC_APP_HIDDEN)   // past the prop draw distance
+            continue;
 
         // Only pull mesh buffers from mesh and animated mesh nodes
         irr::scene::IMesh* mesh = nullptr;

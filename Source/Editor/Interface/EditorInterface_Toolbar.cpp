@@ -1,5 +1,6 @@
 #include "EditorInterface.h"
 #include "EditorInterface_Internal.h"
+#include "EditorSkin.h"
 
 #include "Editor/EditorState.h"
 
@@ -53,7 +54,7 @@ void EditorInterface::draw_toolbar()
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s.ItemSpacing.x, s.ItemSpacing.y));
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.094f, 0.098f, 0.122f, 1.0f));
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorSkin::kBar);
 
 	ImGui::Begin("##editor_toolbar", nullptr,
 		ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
@@ -64,7 +65,6 @@ void EditorInterface::draw_toolbar()
 	ImGui::PopStyleVar(3);
 	ImGui::PopStyleColor();
 
-	const ImVec4 active_btn = ImVec4(0.102f, 0.314f, 0.565f, 1.0f);
 	const ImVec4 play_color = ImVec4(0.10f, 0.42f, 0.18f, 1.0f);
 	const float  gap        = s.ItemSpacing.x * 2.0f;
 	const float  sp         = s.ItemSpacing.x;
@@ -129,41 +129,41 @@ void EditorInterface::draw_toolbar()
 
 	// -- Operation buttons --
 	bool tActive = (mode == ImTransformControl::TRANSLATE);
-	if (tActive) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+	if (tActive) EditorSkin::pushLit();
 	if (ImGui::Button("Translate")) g_sceneInteractor.setTransformWidgetMode(TRANSFORM_WIDGET_MODE::TRANSLATE);
-	if (tActive) ImGui::PopStyleColor();
+	if (tActive) EditorSkin::popLit();
 	ImGui::SetItemTooltip("Gizmo moves the selection.");
 
 	ImGui::SameLine();
 	bool rActive = (mode == ImTransformControl::ROTATE);
-	if (rActive) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+	if (rActive) EditorSkin::pushLit();
 	if (ImGui::Button("Rotate")) g_sceneInteractor.setTransformWidgetMode(TRANSFORM_WIDGET_MODE::ROTATE);
-	if (rActive) ImGui::PopStyleColor();
+	if (rActive) EditorSkin::popLit();
 	ImGui::SetItemTooltip("Gizmo rotates the selection. The snap stepper switches to degrees.");
 
 	ImGui::SameLine();
 	bool scActive = (mode == ImTransformControl::SCALE);
-	if (scActive) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+	if (scActive) EditorSkin::pushLit();
 	if (ImGui::Button("Scale")) g_sceneInteractor.setTransformWidgetMode(TRANSFORM_WIDGET_MODE::SCALE);
-	if (scActive) ImGui::PopStyleColor();
+	if (scActive) EditorSkin::popLit();
 	ImGui::SetItemTooltip("Gizmo scales the selection.");
 
 	// -- Separator --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 
 	// -- Coordinate space buttons --
 	ImGui::SameLine(0.0f, gap);
 	bool lActive = (coord == ImTransformControl::LOCAL);
-	if (lActive) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+	if (lActive) EditorSkin::pushLit();
 	if (ImGui::Button("Local")) g_sceneInteractor.setTransformWidgetMode(TRANSFORM_WIDGET_MODE::LOCAL);
-	if (lActive) ImGui::PopStyleColor();
+	if (lActive) EditorSkin::popLit();
 	ImGui::SetItemTooltip("Gizmo axes follow the object's own rotation.");
 
 	ImGui::SameLine();
 	bool wActive = (coord == ImTransformControl::WORLD);
-	if (wActive) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+	if (wActive) EditorSkin::pushLit();
 	if (ImGui::Button("World")) g_sceneInteractor.setTransformWidgetMode(TRANSFORM_WIDGET_MODE::WORLD);
-	if (wActive) ImGui::PopStyleColor();
+	if (wActive) EditorSkin::popLit();
 	ImGui::SetItemTooltip("Gizmo axes stay aligned to the world grid.");
 
 	// It only changes how a multi-object ROTATE drag behaves, so it shows with
@@ -172,20 +172,20 @@ void EditorInterface::draw_toolbar()
 	{
 		ImGui::SameLine();
 		const bool onlyLoc = g_sceneInteractor.getAffectOnlyLocations();
-		if (onlyLoc) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (onlyLoc) EditorSkin::pushLit();
 		if (ImGui::Button(k_only_loc_label)) g_sceneInteractor.setAffectOnlyLocations(!onlyLoc);
-		if (onlyLoc) ImGui::PopStyleColor();
+		if (onlyLoc) EditorSkin::popLit();
 		ImGui::SetItemTooltip("Rotating several objects moves them around the centre\nbut keeps each one facing the way it was.\nOff: the group turns as one rigid piece.");
 	}
 
 	// -- Separator --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 
 	// -- Snap toggle --
 	ImGui::SameLine(0.0f, gap);
-	if (snap) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+	if (snap) EditorSkin::pushLit();
 	if (ImGui::Button(snap ? "Snap  ON" : "Snap OFF")) g_sceneInteractor.useSnap(!snap);
-	if (snap) ImGui::PopStyleColor();
+	if (snap) EditorSkin::popLit();
 	ImGui::SetItemTooltip("Snap gizmo movement to the grid step shown at right\n(degrees while Rotate is active, world units otherwise).");
 
 	// -- Snap value controls (context-sensitive: degrees in Rotate mode, units otherwise) --
@@ -220,7 +220,7 @@ void EditorInterface::draw_toolbar()
 	}
 
 	// -- Separator --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 
 	// -- Entity / Brush / Constraint toggles --
 	// Exactly one of the three is on; clicking the lit one does nothing (see showExclusivePanel).
@@ -229,10 +229,10 @@ void EditorInterface::draw_toolbar()
 	ImGui::SameLine(0.0f, gap);
 	{
 		const bool on = isExclusivePanelOpen(ExclusivePanel::ENTITY);
-		if (on) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (on) EditorSkin::pushLit();
 		if (ImGui::Button("Entity"))
 			showExclusivePanel(ExclusivePanel::ENTITY);
-		if (on) ImGui::PopStyleColor();
+		if (on) EditorSkin::popLit();
 		ImGui::SetItemTooltip("Show the Entity Properties window (Ctrl+P).");
 	}
 
@@ -241,10 +241,10 @@ void EditorInterface::draw_toolbar()
 	{
 		const bool brushOn = isExclusivePanelOpen(ExclusivePanel::BRUSH) ||
 		                     g_sceneInteractor.getBrushTool().isActive();
-		if (brushOn) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (brushOn) EditorSkin::pushLit();
 		if (ImGui::Button("Brush"))
 			showExclusivePanel(ExclusivePanel::BRUSH);
-		if (brushOn) ImGui::PopStyleColor();
+		if (brushOn) EditorSkin::popLit();
 		ImGui::SetItemTooltip("Open the CSG brush editor - block out level geometry\nwith boxes, wedges and cylinders.");
 	}
 
@@ -252,15 +252,15 @@ void EditorInterface::draw_toolbar()
 	ImGui::SameLine();
 	{
 		const bool on = isExclusivePanelOpen(ExclusivePanel::CONSTRAINT);
-		if (on) ImGui::PushStyleColor(ImGuiCol_Button, active_btn);
+		if (on) EditorSkin::pushLit();
 		if (ImGui::Button("Constraint"))
 			showExclusivePanel(ExclusivePanel::CONSTRAINT);
-		if (on) ImGui::PopStyleColor();
+		if (on) EditorSkin::popLit();
 		ImGui::SetItemTooltip("Constraint Tool (Shift+C): Shift+Click two surfaces to rope, weld or hinge them,\nlike the tool gun. The result is an editable constraint entity.");
 	}
 
 	// -- Separator --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 
 	// -- Lightmaps --
 	// Density, not Res, is what sets baked quality: the packer sizes each
@@ -483,7 +483,7 @@ void EditorInterface::draw_toolbar()
 	}
 
 	// -- Separator --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 
 	// -- NavMesh --
 	ImGui::SameLine(0.0f, gap);
@@ -552,7 +552,7 @@ void EditorInterface::draw_toolbar()
 	}
 
 	// -- Separator --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 
 	// -- Play button --
 	ImGui::SameLine(0.0f, gap);
@@ -582,7 +582,7 @@ void EditorInterface::draw_statusbar()
 	ImGui::SetNextWindowViewport(mainViewport->ID);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(s.ItemSpacing.x, s.ItemSpacing.y * 0.5f));
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.094f, 0.098f, 0.122f, 1.0f));
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorSkin::kBar);
 
 	ImGui::Begin("##editor_statusbar", nullptr,
 		ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
@@ -612,24 +612,24 @@ void EditorInterface::draw_statusbar()
 	ImGui::TextUnformatted(entity_label.c_str());
 
 	// -- Transform mode --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 	ImGui::SameLine(0.0f, gap);
 	ImGui::TextUnformatted(g_sceneInteractor.getWidgetToolModeStr().c_str());
 	ImGui::SameLine();
 	ImGui::TextUnformatted(g_sceneInteractor.getWidgetCoordModeStr().c_str());
 
 	// -- Snap --
-	ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+	ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 	ImGui::SameLine(0.0f, gap);
 	if (g_sceneInteractor.isSnap())
-		ImGui::TextColored(ImVec4(0.200f, 0.540f, 0.900f, 1.0f), "Snap ON");
+		ImGui::TextColored(EditorSkin::kAccent, "Snap ON");
 	else
 		ImGui::TextDisabled("Snap OFF");
 
 	// -- Constraint check after a save (never blocks the save) --
 	if (const char* notice = constraintCheckNotice())
 	{
-		ImGui::SameLine(0.0f, gap); ImGui::TextDisabled("|");
+		ImGui::SameLine(0.0f, gap); EditorSkin::divider();
 		ImGui::SameLine(0.0f, gap);
 		ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s", notice);
 		ImGui::SetItemTooltip("Tools > Check Constraints lists them.");

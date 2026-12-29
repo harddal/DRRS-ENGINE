@@ -3,6 +3,8 @@
 #include <memory>
 #include <vector>
 
+#include <vector3d.h>
+
 // The player-avatar controller interface.
 //
 // This exists for exactly one reason: `g_PlayerController` is dereferenced from
@@ -145,6 +147,12 @@ public:
 	// or saved state replaces the whole inventory when it is applied, so they can
 	// only go in after it. A controller with no inventory ignores them.
 	virtual void setStartItems(const std::vector<ItemStack>& items, bool onTransition) { (void)items; (void)onTransition; }
+
+	// --- Water current -----------------------------------------------------
+	// Pushed every game tick by GameplaySystem, zero when in no water. flow is
+	// world space, units/sec; depth runs from 0 (feet) to 1 (chest, where swimming
+	// starts). A controller that ignores it is simply not carried.
+	virtual void setWaterCurrent(const irr::core::vector3df& flow, float depth) { (void)flow; (void)depth; }
 };
 
 // The one live controller, or null between scenes. Constructed by the

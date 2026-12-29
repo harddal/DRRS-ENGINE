@@ -244,6 +244,25 @@ public:
 
     const AnimFootIK& footIK() const { return m_footIK; }
 
+    // --- Root motion ---------------------------------------------------------
+    // Some clips (a leap) carry the hips metres away from where they started.
+    // Played as they are, the mesh leaves its entity behind and snaps back when
+    // the clip ends. With extraction on, the horizontal travel is taken OUT of
+    // the pose, and the caller moves the entity by rootOffset() instead.
+    //
+    // Applies to the clip playing now, so call it straight after play(). It
+    // stays with that clip while it fades out and never touches another one.
+    // The vertical motion stays in the pose: a jump still leaves the ground.
+    // 'lift' scales how far the hips rise above their first frame (1 = as
+    // authored), which is how a leap is kept under a low ceiling.
+    void setRootMotion(bool extract, float lift = 1.0f);
+
+    // How far the hips have travelled, in mesh space, between the first frame of
+    // the clip playing now and 'meshFrame' (absolute, like frame()). Raw clip
+    // data: 'lift' is not applied. Zero on a rig with no "Hips" joint. Mesh
+    // space to world is the node's scale, then its rotation.
+    irr::core::vector3df rootOffset(float meshFrame) const;
+
     // Advance every cursor and every weight, sample, blend, and hand the result
     // to the node.
     //
@@ -331,6 +350,9 @@ private:
         bool  reverse     = false;
         bool  synced      = false;
 
+        bool  rootMotion  = false;   // see setRootMotion()
+        float rootLift    = 1.0f;
+
         bool touched = false;   // named in this frame's blend set
         bool active  = false;
     };
@@ -371,6 +393,9 @@ private:
     int  dominantSlot() const;
     void retireSlot(Slot& s);
 
+    irr::core::vector3df rootPosition(const Slot& s, float meshFrame) const;
+    void stripRootMotion(Slot& s) const;
+
     irr::scene::IAnimatedMeshSceneNode* m_node    = nullptr;
     irr::scene::ISkinnedMesh*           m_skinned = nullptr;
 
@@ -381,6 +406,12 @@ private:
     Slot     m_slots[k_maxPlayers];
     State    m_states[k_maxStates];
     Layer    m_layers[k_maxLayers];
+
+    // Root motion. The matrices are the rest transform of everything ABOVE the
+    // root joint: its keys are in that space (centimetres, on a Mixamo rig).
+    int                m_rootJoint = -1;
+    irr::core::matrix4 m_rootParent;
+    irr::core::matrix4 m_rootParentInv;
 
     AnimMaskSet m_masks;
     AnimFootIK  m_footIK;

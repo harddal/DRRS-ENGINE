@@ -2,8 +2,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <unordered_map>
 
 #include <IMGUI/imgui.h>
@@ -15,6 +13,7 @@
 
 #include "Editor/EditorState.h"          // g_sceneInteractor
 #include "Editor/EditorViewport.h"
+#include "Editor/EntityVisual.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Resource/FilePaths.h"       // _asset_ent
 #include "Engine/World/WorldManager.h"
@@ -156,83 +155,16 @@ namespace
         s_meshBounds[prop.mesh] = cb;
     }
 
-    // The mesh an .ent will render, pulled straight out of its XML.
-    //
-    // Cheaper and far less invasive than deserializing the entity: the file is a
-    // flat cereal dump, and all the preview needs is MeshComponent::mesh. Entities
-    // with no mesh (lights, markers, zones) cache an empty string and get the
-    // cursor marker alone.
-    std::unordered_map<std::string, std::string> s_entityMesh;
-
+    // The mesh file an .ent will render. Entities with no mesh (lights, markers,
+    // zones) and built-in primitives get the cursor marker alone.
     bool entityMeshPath(const std::string& entStem, std::string& out)
     {
-        auto it = s_entityMesh.find(entStem);
-        if (it != s_entityMesh.end())
-        {
-            out = it->second;
-            return !out.empty();
-        }
+        const EntityVisual::Info& info = EntityVisual::get(entStem);
+        if (info.kind != EntityVisual::Kind::MESH || info.primitive || info.meshMissing)
+            return false;
 
-        std::string found;
-
-        std::ifstream in(_asset_ent(entStem).c_str(), std::ios::binary);
-        if (in)
-        {
-            const std::string xml((std::istreambuf_iterator<char>(in)),
-                                   std::istreambuf_iterator<char>());
-
-            // "<mesh>" appears three ways in these files: the MeshComponent tag,
-            // the path field inside it, and the identical path field inside
-            // <debugmesh> (a light's is "_primitive_sphere"). Matching the first
-            // plain-text one would therefore read a light's debug sphere as its
-            // model, so find the COMPONENT first -- it is the only <mesh> whose
-            // body opens with cereal's <value0> wrapper -- and take the next
-            // <mesh> after that as the path.
-            size_t at = 0;
-            while ((at = xml.find("<mesh>", at)) != std::string::npos)
-            {
-                // Explicit test, not isspace(): something in the include chain pulls
-                // in std::isspace(charT, const locale&) alongside ::isspace(int) and
-                // the call is then ambiguous.
-                size_t cursor = at + 6;
-                while (cursor < xml.size())
-                {
-                    const char c = xml[cursor];
-                    if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
-                        break;
-                    ++cursor;
-                }
-
-                if (xml.compare(cursor, 8, "<value0>") != 0)
-                {
-                    at += 6;     // a path field, not the component: keep looking
-                    continue;
-                }
-
-                const size_t fieldAt = xml.find("<mesh>", cursor);
-                if (fieldAt == std::string::npos)
-                    break;
-
-                const size_t from = fieldAt + 6;
-                const size_t to   = xml.find("</mesh>", from);
-                if (to == std::string::npos)
-                    break;
-
-                const std::string body = xml.substr(from, to - from);
-                if (!body.empty() && body.find('<') == std::string::npos)
-                    found = body;
-                break;
-            }
-
-            // Built-in primitives ("_primitive_cube", ...) are generated, not files.
-            // There is nothing to load and nothing to warn about.
-            if (!found.empty() && found[0] == '_')
-                found.clear();
-        }
-
-        s_entityMesh[entStem] = found;
-        out = found;
-        return !found.empty();
+        out = info.meshPath;
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -545,9 +477,10 @@ static bool beginSource(DropResult kind, const char* payloadType,
     return fresh;
 }
 
-bool beginEntitySource(const std::string& entPath, const std::string& label)
+bool beginEntitySource(const std::string& entPath, const std::string& label,
+                       unsigned int iconGLTexture)
 {
-    return beginSource(DropResult::ENTITY, kPayloadEntity, entPath, label, 0);
+    return beginSource(DropResult::ENTITY, kPayloadEntity, entPath, label, iconGLTexture);
 }
 
 bool beginPropSource(const std::string& meshPath, const std::string& label,

@@ -188,7 +188,7 @@ void EditorInterface::draw_window_prop_ent(bool display_override)
 						ImGui::TableSetColumnIndex(1); ImGui::SetNextItemWidth(-1);
 						if (ImGui::InputFloat("##propCull", &prop->cullDistance, 0.0f, 0.0f, "%.1f"))
 							if (prop->cullDistance < 0.0f) prop->cullDistance = 0.0f;
-						ImGui::SetItemTooltip("Camera distance beyond which the prop is hidden - keeps dense\nvegetation/detail cheap in the distance.");
+						ImGui::SetItemTooltip("Camera distance beyond which the prop is hidden - keeps dense\nvegetation/detail cheap in the distance.\n0 = the game's own Prop Draw Distance setting.");
 
 						ImGui::TableNextRow();
 						ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted("Vegetation");
@@ -1415,27 +1415,4 @@ void EditorInterface::draw_window_prop_scene()
 
 	if (closeWindow)
 		m_windowData.draw_window_prop_scene = false;
-}
-
-void EditorInterface::draw_window_help_about()
-{
-	if (!m_windowData.draw_window_help_about) { return; }
-
-	if (ImGui::Begin("About", &m_windowData.draw_window_help_about, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking))
-	{
-		ImGui::Text("Engine v%s", "0.3a"/*ENGINE_BUILD_VERSION""*/);
-		ImGui::Text("Created by Dallas Hardwicke");
-		ImGui::Spacing();
-		// TODO: Get special message for IJG copyright
-		ImGui::Text(
-			"Special thanks to:\n\t- Irrlicht\n\t- NVIDIA\n\t- Anax\n\t- AngelScript\n\t- DearImGui\n\t- Boost\n\t- Cereal\n\t- AssImp\n\t- SoLoud\n\t- tinyXML\n\t- jpeglib\n\t- IJG\n\t- zlib\n\t- libPng");
-		ImGui::Spacing();
-		ImGui::Text(
-			"ALL CODE CONTAINED HEREIN (THIS PROGRAM AND SUBSEQUENT LIBRARIES)\n"
-			"IS PROPERTY OF ITS RIGHTFUL OWNER AND USED WITH PERMISSION WHERE NECCESARY\n"
-			"USE OF OPEN SOURCE LIBRARIES IN THIS PROGRAM REQUIRE THAT THIS PROGRAMS SOURCE CODE BE MADE PUBLICLY AVAILABLE\n"
-			"SOURCE CODE CAN BE ACCESSED AT: https://github.com/harddal/DRRS-ENGINE");
-		ImGui::Spacing();
-	}
-	ImGui::End();
 }

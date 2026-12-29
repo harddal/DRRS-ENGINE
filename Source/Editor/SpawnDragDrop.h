@@ -54,7 +54,9 @@ namespace SpawnDragDrop
 
     // Call immediately after the entry's widget, before any BeginPopupContextItem:
     // both read the last-item id. Returns true on the frame a drag begins.
-    bool beginEntitySource(const std::string& entPath, const std::string& label);
+    // iconGLTexture (0 for none) is shown on the drag tooltip.
+    bool beginEntitySource(const std::string& entPath, const std::string& label,
+                           unsigned int iconGLTexture);
     bool beginPropSource(const std::string& meshPath, const std::string& label,
                          unsigned int iconGLTexture);
 

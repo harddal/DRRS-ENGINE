@@ -2,6 +2,7 @@
 
 #include "Engine/Animation/AnimPose.h"
 #include "Engine/Physics/Ragdoll/RagdollRig.h"
+#include "Engine/Physics/WaterZone.h"
 
 #include <PxPhysicsAPI.h>
 #include <irrlicht.h>
@@ -87,7 +88,7 @@ public:
     // density over water density - below 1 floats, riding that fraction
     // under), so the ragdoll's mass units never have to agree with
     // PhysicsComponent::density. 'gravityScale' matches a scaled gravity.
-    void applyBuoyancy(const std::vector<std::pair<irr::core::vector3df, irr::core::vector3df>>& zones,
+    void applyBuoyancy(const std::vector<WaterZone>& zones,
                        float floatRatio, float gravityScale);
 
     // Root body's joint origin at activation, world.

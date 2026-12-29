@@ -27,58 +27,144 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="Include\anax\src\anax\detail\BaseSystem.cpp" />
-    <ClCompile Include="Include\anax\src\anax\detail\EntityComponentStorage.cpp" />
-    <ClCompile Include="Include\anax\src\anax\detail\EntityIdPool.cpp" />
-    <ClCompile Include="Include\anax\src\anax\detail\Filter.cpp" />
-    <ClCompile Include="Include\anax\src\anax\Entity.cpp" />
-    <ClCompile Include="Include\anax\src\anax\World.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\contextmgr\contextmgr.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptarray\scriptarray.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptbuilder\scriptbuilder.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptfile\scriptfile.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptfile\scriptfilesystem.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptmath\scriptmath.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptmath\scriptmathcomplex.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scripthelper\scripthelper.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptstdstring\scriptstdstring.cpp" />
-    <ClCompile Include="Include\angelscript\sdk\add_on\scriptstdstring\scriptstdstring_utils.cpp" />
-    <ClCompile Include="Include\freetype\freetype_compile.c" />
-    <ClCompile Include="Include\imgui\backends\imgui_impl_opengl3.cpp" />
-    <ClCompile Include="Include\imgui\backends\imgui_impl_win32.cpp" />
-    <ClCompile Include="Include\imgui\imgui.cpp" />
-    <ClCompile Include="Include\imgui\misc\freetype\imgui_freetype.cpp" />
-    <ClCompile Include="Include\imgui\imgui_demo.cpp" />
-    <ClCompile Include="Include\imgui\imgui_draw.cpp" />
-    <ClCompile Include="Include\imgui\imgui_tables.cpp" />
-    <ClCompile Include="Include\imgui\imgui_widgets.cpp" />
-    <ClCompile Include="Include\tinyxml2\tinyxml2.cpp" />
+    <ClCompile Include="Include\anax\src\anax\detail\BaseSystem.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\anax\src\anax\detail\EntityComponentStorage.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\anax\src\anax\detail\EntityIdPool.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\anax\src\anax\detail\Filter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\anax\src\anax\Entity.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\anax\src\anax\World.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\contextmgr\contextmgr.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptarray\scriptarray.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptbuilder\scriptbuilder.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptfile\scriptfile.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptfile\scriptfilesystem.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptmath\scriptmath.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptmath\scriptmathcomplex.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scripthelper\scripthelper.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptstdstring\scriptstdstring.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\angelscript\sdk\add_on\scriptstdstring\scriptstdstring_utils.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\freetype\freetype_compile.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\backends\imgui_impl_opengl3.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\backends\imgui_impl_win32.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\imgui.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\misc\freetype\imgui_freetype.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\imgui_demo.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\imgui_draw.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\imgui_tables.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\imgui\imgui_widgets.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Include\tinyxml2\tinyxml2.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Include\fastgltf\src\base64.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <ForcedIncludeFiles>cctype</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Include\fastgltf\src\fastgltf.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;SIMDJSON_TARGET_VERSION="3.12.3";%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <ForcedIncludeFiles>cctype</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Include\fastgltf\src\io.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <ForcedIncludeFiles>cctype</ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Include\simdjson\simdjson.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\simdjson;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <ForcedIncludeFiles>cctype;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <ForcedIncludeFiles>cctype</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\pch.cpp">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="Source\Application.cpp" />
     <ClCompile Include="Source\Editor\EditorCamera.cpp" />
@@ -87,16 +173,20 @@
     <ClCompile Include="Source\Editor\EditorGameState.cpp" />
     <ClCompile Include="Source\Editor\EditorState.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface.cpp" />
+    <ClCompile Include="Source\Editor\Interface\EditorInterface_About.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Assets.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Components.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Brush.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Viewport.cpp" />
+    <ClCompile Include="Source\Editor\Interface\EditorSkin.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_EntityBuilder.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Hierarchy.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_MenuBar.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Painting.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Properties.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_ScriptEditor.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">stdcpp17</LanguageStandard>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='Release|x64'">stdcpp17</LanguageStandard>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">stdcpp17</LanguageStandard>
@@ -107,17 +197,22 @@
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Toolbar.cpp" />
     <ClCompile Include="Source\Editor\Interface\EditorInterface_Utilities.cpp" />
     <ClCompile Include="Source\Editor\Interface\TextEditor\TextDiff.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">stdcpp17</LanguageStandard>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='Release|x64'">stdcpp17</LanguageStandard>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">stdcpp17</LanguageStandard>
     </ClCompile>
     <ClCompile Include="Source\Editor\Interface\TextEditor\TextEditor.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">stdcpp17</LanguageStandard>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='Release|x64'">stdcpp17</LanguageStandard>
       <LanguageStandard Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">stdcpp17</LanguageStandard>
     </ClCompile>
     <ClCompile Include="Source\Editor\BrushTool.cpp" />
     <ClCompile Include="Source\Editor\PropIconCache.cpp" />
+    <ClCompile Include="Source\Editor\EntityVisual.cpp" />
     <ClCompile Include="Source\Editor\SceneInteractionManager.cpp" />
     <ClCompile Include="Source\Editor\TexturePainter.cpp" />
     <ClCompile Include="Source\Editor\VegetationPainter.cpp" />
@@ -129,35 +224,116 @@
     <ClCompile Include="Source\Engine\Interface\DebugConsole.cpp" />
     <ClCompile Include="Source\Engine\Interface\GameConsole.cpp" />
     <ClCompile Include="Source\Engine\Interface\ImGuiExtensions.cpp" />
-    <ClCompile Include="Source\Engine\Interface\ImTransformControl.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourCrowd.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourLocalBoundary.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourObstacleAvoidance.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourPathCorridor.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourPathQueue.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourProximityGrid.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourTileCache\Source\DetourTileCache.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\DetourTileCache\Source\DetourTileCacheBuilder.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourAlloc.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourAssert.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourCommon.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNavMesh.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNavMeshBuilder.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNavMeshQuery.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNode.cpp" />
+    <ClCompile Include="Source\Engine\Interface\ImTransformControl.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourCrowd.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourLocalBoundary.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourObstacleAvoidance.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourPathCorridor.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourPathQueue.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourCrowd\Source\DetourProximityGrid.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourTileCache\Source\DetourTileCache.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\DetourTileCache\Source\DetourTileCacheBuilder.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourAlloc.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourAssert.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourCommon.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNavMesh.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNavMeshBuilder.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNavMeshQuery.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Detour\Source\DetourNode.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Navigation\CrowdManager.cpp" />
     <ClCompile Include="Source\Engine\Navigation\NavigationManager.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\Recast.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastAlloc.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastArea.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastAssert.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastContour.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastFilter.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastLayers.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastMesh.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastMeshDetail.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastRasterization.cpp" />
-    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastRegion.cpp" />
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\Recast.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastAlloc.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastArea.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastAssert.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastContour.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastFilter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastLayers.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastMesh.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastMeshDetail.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastRasterization.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Navigation\Recast\Source\RecastRegion.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Brush\BrushCompiler.cpp" />
     <ClCompile Include="Source\Engine\Brush\BrushGeometry.cpp" />
     <ClCompile Include="Source\Engine\Brush\BrushManager.cpp" />
@@ -169,7 +345,10 @@
     <ClCompile Include="Source\Engine\Physics\Cloth\ClothPhysX.cpp" />
     <ClCompile Include="Source\Engine\Physics\Cloth\ClothSolver.cpp" />
     <ClCompile Include="Source\Engine\Physics\Cloth\ClothDamageMask.cpp" />
-    <ClCompile Include="Source\Engine\Physics\Cloth\ClothInstance.cpp" />
+    <ClCompile Include="Source\Engine\Physics\Cloth\ClothInstance.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Physics\Cloth\ClothManager.cpp" />
     <ClCompile Include="Source\Engine\Physics\Cloth\ClothJobs.cpp" />
     <ClCompile Include="Source\Engine\Physics\Cloth\ClothEngineTests.cpp" />
@@ -198,81 +377,256 @@
     <ClCompile Include="Source\Engine\World\Systems\RagdollPanel.cpp" />
     <ClCompile Include="Source\Engine\Physics\PhysicsManager.cpp" />
     <ClCompile Include="Source\Engine\Prop\PropManager.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\BoltSceneNode.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\CBeamSceneNode.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\CBeamSceneNode2.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\CBloodEffect.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\CBloodShader.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\CShieldManager.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\CUnrealMeshFileLoader.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\DecalSceneNode.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Extensions\IQuadSceneNode.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\Extensions\BoltSceneNode.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\CBeamSceneNode.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\CBeamSceneNode2.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\CBloodEffect.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\CBloodShader.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\CShieldManager.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\CUnrealMeshFileLoader.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\DecalSceneNode.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Extensions\IQuadSceneNode.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Renderer\Lightmapper\LightmapBaker.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Lightmapper\ReflectionProbes.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Lightmapper\xatlas.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\Lightmapper\xatlas.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Renderer\GltfImport\GltfImport.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <SDLCheck>false</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir)Include\fastgltf\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>FASTGLTF_ENABLE_DEPRECATED_EXT=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
-    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimp.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpExport.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpImport.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpUtils.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimp.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpExport.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpImport.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\IrrAssimp\IrrAssimpUtils.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Renderer\Particle\ParticleManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\Particle\ParticleSystemLoader.cpp" />
     <ClCompile Include="Source\Engine\Renderer\BitmapFont.cpp" />
     <ClCompile Include="Source\Engine\Renderer\DecalManager.cpp" />
     <ClCompile Include="Source\Engine\Renderer\SignTextMesh.cpp" />
     <ClCompile Include="Source\Engine\Renderer\ClusteredLightManager.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\SceneOcclusion.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\OcclusionCuller.cpp" />
     <ClCompile Include="Source\Engine\Renderer\GLExt.cpp" />
     <ClCompile Include="Source\Engine\Renderer\DxgiPresenter.cpp" />
     <ClCompile Include="Source\Engine\Renderer\FoliagePrep.cpp" />
     <ClCompile Include="Source\Engine\Renderer\RenderManager.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_BufferHandler.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_DEF.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Emitter.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Factory.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Group.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Interpolator.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Model.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Modifier.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Particle.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Registerable.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Renderer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_System.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Transformable.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Vector3D.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Zone.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_NormalEmitter.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_RandomEmitter.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_SphericEmitter.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_StraightEmitter.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Collision.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Destroyer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_LinearForce.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_ModifierGroup.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Obstacle.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_PointMass.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Vortex.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Renderers\SPK_Oriented3DRendererInterface.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Renderers\SPK_QuadRendererInterface.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_AABox.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Cylinder.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Line.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Plane.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Point.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Ring.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Sphere.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_ZoneIntersection.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_ZoneUnion.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRBuffer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRLineRenderer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRPointRenderer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRQuadRenderer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRRenderer.cpp" />
-    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRSystem.cpp" />
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_BufferHandler.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_DEF.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Emitter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Factory.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Group.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Interpolator.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Model.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Modifier.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Particle.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Registerable.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Renderer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_System.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Transformable.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Vector3D.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Core\SPK_Zone.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_NormalEmitter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_RandomEmitter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_SphericEmitter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Emitters\SPK_StraightEmitter.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Collision.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Destroyer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_LinearForce.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_ModifierGroup.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Obstacle.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_PointMass.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Modifiers\SPK_Vortex.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Renderers\SPK_Oriented3DRendererInterface.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Renderers\SPK_QuadRendererInterface.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_AABox.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Cylinder.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Line.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Plane.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Point.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Ring.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_Sphere.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_ZoneIntersection.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\Extensions\Zones\SPK_ZoneUnion.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRBuffer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRLineRenderer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRPointRenderer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRQuadRenderer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRRenderer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="Source\Engine\Renderer\Spark\src\RenderingAPIs\Irrlicht\SPK_IRRSystem.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <ClCompile Include="Source\Engine\Resource\AnimatedSpriteLoader.cpp" />
     <ClCompile Include="Source\Engine\Resource\MaterialBuilder.cpp" />
     <ClCompile Include="Source\Engine\Resource\MaterialLibrary.cpp" />
@@ -322,6 +676,7 @@
     <ClCompile Include="Source\Game\Behavior\BehaviorSystem.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\MeleeZombieBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\SkeletonBehavior.cpp" />
+    <ClCompile Include="Source\Game\Behavior\Classes\SewerGoblinBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\RiflemanBehavior.cpp" />
     <ClCompile Include="Source\Game\Behavior\Classes\TurretBehavior.cpp" />
@@ -363,6 +718,7 @@
     <ClCompile Include="Source\Game\Player\LockpickView.cpp" />
     <ClCompile Include="Source\Game\Player\PlayerBreath.cpp" />
     <ClCompile Include="Source\Game\Player\HangingRope.cpp" />
+    <ClCompile Include="Source\Game\Player\Mantle.cpp" />
     <ClCompile Include="Source\Game\Player\PlayerController.cpp" />
     <ClCompile Include="Source\Game\Player\WeaponController.cpp" />
     <ClCompile Include="Source\Game\Player\WeaponData.cpp" />
@@ -397,11 +753,20 @@
     <ClCompile Include="Source\Game\Player\Weapon\WaterBallistics.cpp" />
     <ClCompile Include="Source\Game\Player\Weapon\WeaponEffects.cpp" />
     <ClCompile Include="Source\Game\ProcessGameComponents.cpp" />
+    <ClCompile Include="Source\Utility\EngineVersion.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+      <AdditionalIncludeDirectories>$(ProjectDir)$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="Source\Utility\INIFile.cpp" />
     <ClCompile Include="Source\Utility\ProcessRunner.cpp" />
-    <ClCompile Include="Source\Utility\Utility.cpp" />
+    <ClCompile Include="Source\Utility\Utility.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Source\pch.h" />
     <ClInclude Include="Include\anax\include\anax\anax.hpp" />
     <ClInclude Include="Include\anax\include\anax\Component.hpp" />
     <ClInclude Include="Include\anax\include\anax\Config.hpp" />
@@ -431,10 +796,12 @@
     <ClInclude Include="Include\imgui\imconfig.h" />
     <ClInclude Include="Include\imgui\imgui.h" />
     <ClInclude Include="Include\imgui\imgui_internal.h" />
+    <ClInclude Include="Include\imgui\imgui_skin.h" />
     <ClInclude Include="Include\imgui\imstb_rectpack.h" />
     <ClInclude Include="Include\imgui\imstb_textedit.h" />
     <ClInclude Include="Include\imgui\imstb_truetype.h" />
     <ClInclude Include="Source\Editor\ImGuiLogSink.h" />
+    <ClInclude Include="Source\Editor\Interface\EditorSkin.h" />
     <ClInclude Include="Source\Editor\Interface\EditorInterface_Internal.h" />
     <ClInclude Include="Source\Editor\Interface\TextEditor\dtl.h" />
     <ClInclude Include="Source\Editor\Interface\TextEditor\TextDiff.h" />
@@ -578,6 +945,7 @@
     <ClInclude Include="Source\Game\Behavior\BehaviorSystem.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\MeleeZombieBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\SkeletonBehavior.h" />
+    <ClInclude Include="Source\Game\Behavior\Classes\SewerGoblinBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\SuicideBomberBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\RiflemanBehavior.h" />
     <ClInclude Include="Source\Game\Behavior\Classes\TurretBehavior.h" />
@@ -642,6 +1010,7 @@
     <ClInclude Include="Source\Editor\EditorState.h" />
     <ClInclude Include="Source\Editor\Interface\EditorInterface.h" />
     <ClInclude Include="Source\Editor\PropIconCache.h" />
+    <ClInclude Include="Source\Editor\EntityVisual.h" />
     <ClInclude Include="Source\Editor\SceneInteractionManager.h" />
     <ClInclude Include="Source\Engine\Debug\DebugState.h" />
     <ClInclude Include="Source\Engine\Debug\FrameProfiler.h" />
@@ -654,6 +1023,7 @@
     <ClInclude Include="Source\Engine\Interface\ImGuiExtensions.h" />
     <ClInclude Include="Source\Engine\Interface\ImTransformControl.h" />
     <ClInclude Include="Source\Engine\Physics\Buoyancy.h" />
+    <ClInclude Include="Source\Engine\Physics\WaterZone.h" />
     <ClInclude Include="Source\Engine\Physics\ImpactEvents.h" />
     <ClInclude Include="Source\Engine\Physics\Cloth\ClothMesh.h" />
     <ClInclude Include="Source\Engine\Physics\Cloth\ClothDef.h" />
@@ -696,6 +1066,8 @@
     <ClInclude Include="Source\Engine\Renderer\DecalManager.h" />
     <ClInclude Include="Source\Engine\Renderer\SignTextMesh.h" />
     <ClInclude Include="Source\Engine\Renderer\ClusteredLightManager.h" />
+    <ClInclude Include="Source\Engine\Renderer\SceneOcclusion.h" />
+    <ClInclude Include="Source\Engine\Renderer\OcclusionCuller.h" />
     <ClInclude Include="Source\Engine\Renderer\GLExt.h" />
     <ClInclude Include="Source\Engine\Renderer\DxgiPresenter.h" />
     <ClInclude Include="Source\Engine\Renderer\FoliagePrep.h" />
@@ -772,22 +1144,28 @@
     <ClInclude Include="Source\Game\Player\LockpickView.h" />
     <ClInclude Include="Source\Game\Player\PlayerBreath.h" />
     <ClInclude Include="Source\Game\Player\HangingRope.h" />
+    <ClInclude Include="Source\Game\Player\Mantle.h" />
     <ClInclude Include="Source\Game\Player\PlayerController.h" />
     <ClInclude Include="Source\Game\Player\PlayerData.h" />
     <ClInclude Include="Source\Game\Player\PlayerSaveState.h" />
     <ClInclude Include="Source\Game\Player\PlayerInventory.h" />
+    <ClInclude Include="Source\Utility\EngineVersion.h" />
     <ClInclude Include="Source\Utility\INIFile.h" />
     <ClInclude Include="Source\Utility\ProcessRunner.h" />
     <ClInclude Include="Source\Utility\Utility.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Include\anax\include\anax\Config.hpp.inl" />
+    <None Include="Source\Utility\stamp_version.ps1" />
+    <None Include="VERSION" />
   </ItemGroup>
   <ItemGroup>
     <Image Include="Binaries\gear_icon.ico" />
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="Resource.rc" />
+    <ResourceCompile Include="Resource.rc">
+      <AdditionalIncludeDirectories>$(ProjectDir)$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>15.0</VCProjectVersion>
@@ -983,6 +1361,9 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <ForcedIncludeFiles>pch.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
@@ -1009,6 +1390,9 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
     <ClCompile>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <ForcedIncludeFiles>pch.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
@@ -1067,6 +1451,11 @@
   <Target Name="VerifyIrrlichtLibIsCurrent" BeforeTargets="ClCompile" Condition="'$(Platform)' == 'x64' And '$(IrrConfig)' != ''" Inputs="@(IrrlichtSource)" Outputs="$(IrrlichtLib)">
     <Error Condition="!Exists('$(IrrlichtLib)')" Text="Irrlicht.lib is missing: $(IrrlichtLib). Build Irrlicht9.0.sln ($(IrrConfig), x64) first - see Include\irrlicht\PATCHES.md." />
     <Error Text="Vendored Irrlicht source is NEWER than $(IrrlichtLib), so this build would NOT contain your change. Rebuild it first:   MSBuild &quot;Include\irrlicht\source\Irrlicht\Irrlicht9.0.sln&quot; -t:Build -p:Configuration=$(IrrConfig) -p:Platform=x64   (x64 only: Win32 and x64 share one object directory). See Include\irrlicht\PATCHES.md." />
+  </Target>
+  <!-- Stamps the version (VERSION file + git) into a generated header before every compile. -->
+  <!-- Rewritten only when it changes. See Source\Utility\EngineVersion.h.                  -->
+  <Target Name="StampEngineVersion" BeforeTargets="ClCompile;ResourceCompile">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Source\Utility\stamp_version.ps1&quot; -Root &quot;$(ProjectDir).&quot; -Out &quot;$(ProjectDir)$(IntDir)GitVersion.h&quot; -Configuration $(Configuration) -Platform $(Platform)" IgnoreStandardErrorWarningFormat="true" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

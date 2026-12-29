@@ -123,7 +123,7 @@ private:
 	// crosshair instead of being lobbed onto it.
 	float m_projectileSpeed = 42.0f;
 	float m_gravity         = 9.0f;
-	float m_damage          = 75.0f;
+	float m_damage          = 25.0f;
 	float m_maxAimRange     = 80.0f;   // how far out the arc is solved to land
 
 	float m_stuckLifetime = 120000.0f; // ms
@@ -145,8 +145,8 @@ private:
 	float m_tetherRange    = 25.0f;    // furthest apart the two ends may be
 	float m_tetherRing     = 0.16f;    // tip to ring: RING_BACK in the script
 	float m_blastFuse      = 1300.0f;  // ms
-	float m_blastRadius    = 4.0f;
-	int   m_blastDamage    = 110;
+	float m_blastRadius    = 3.0f;
+	int   m_blastDamage    = 50;
 	float m_blastForce     = 2.0f;     // the thrown dynamite's
 
 	std::vector<Arrow> m_projectiles;

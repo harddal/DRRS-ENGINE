@@ -3715,47 +3715,34 @@ bool EditorInterface::draw_component_properties(ENTITY_COMPONENT component, anax
 				changed = true;
 			ImGui::SetItemTooltip("Choppiness - gain on the wave normal. 0 is a dead-flat mirror.");
 
-			if (ImGui::DragFloat("Flow Speed", &water.flowSpeed, 0.02f, 0.0f, 8.0f, "%.2f"))
+			if (ImGui::DragFloat("Ripple Speed", &water.flowSpeed, 0.02f, 0.0f, 8.0f, "%.2f"))
 				changed = true;
-			ImGui::SetItemTooltip("Scroll rate multiplier. 1.0 is a gentle pool; raise it for a river.");
+			ImGui::SetItemTooltip("How fast the ripples shimmer. 1.0 is a gentle pool.\nThis has no direction; use Current Speed to make the water flow.");
 
 			if (ImGui::DragFloat("Fallback Alpha", &water.alpha, 0.01f, 0.0f, 1.0f, "%.2f"))
 				changed = true;
 			ImGui::SetItemTooltip("Surface opacity used ONLY when the refraction copy is unavailable\n(preview panels, or console r_water_refract 0). With refraction on,\nthe surface is opaque and the refraction provides the see-through.");
 
+			ImGui::Separator();
+
+			// --- Current. Not part of the material, so neither sets `changed`. ---
+			ImGui::DragFloat("Current Speed", &water.currentSpeed, 0.05f, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("How fast the water moves, in units per second. 0 = still water.\n"
+				"The player swims at 5.5, or 8 sprinting:\n"
+				"  1 - gentle river\n"
+				"  3 - strong, upstream is hard work\n"
+				"  5 - must sprint to get anywhere upstream\n"
+				"  8+ - cannot be beaten");
+
+			ImGui::DragFloat("Current Direction", &water.currentYaw, 1.0f, 0.0f, 360.0f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Which way the water moves, in world space: 0 = +Z, 90 = +X.\nThe blue arrow in the viewport shows it while this water is selected,\nor always with entity links on (F8).");
+
+			// Push straight into the live material so edits show up without a
+			// scene reload.
 			if (changed && entity.hasComponent<MeshComponent>())
 			{
-				// Push straight into the live material so edits show up without a
-				// scene reload. Mirrors the packing in RenderSystem.cpp - keep the
-				// two in sync (and with WaterShaderCallback, which unpacks them).
-				auto& mesh = entity.getComponent<MeshComponent>();
-				if (mesh.node)
-				{
-					const auto& sc = water.shallowColor;
-					const auto& dc = water.deepColor;
-					const auto& rc = water.reflectColor;
-					auto to255 = [](float v) {
-						return static_cast<irr::u32>(irr::core::clamp(v, 0.0f, 1.0f) * 255.0f);
-					};
-
-					for (irr::u32 i = 0; i < mesh.node->getMaterialCount(); ++i)
-					{
-						auto& mat = mesh.node->getMaterial(i);
-						mat.AmbientColor.set (255, to255(sc[0]), to255(sc[1]), to255(sc[2]));
-						mat.DiffuseColor.set (to255(water.alpha),
-						                      to255(dc[0]), to255(dc[1]), to255(dc[2]));
-						mat.SpecularColor.set(255, to255(rc[0]), to255(rc[1]), to255(rc[2]));
-
-						mat.MaterialTypeParams[0] = water.fogStart;
-						mat.MaterialTypeParams[1] = water.fogEnd;
-						mat.MaterialTypeParams[2] = water.refractAmount;
-						mat.MaterialTypeParams[3] = water.reflectAmount;
-						mat.MaterialTypeParams[4] = water.normalTiling;
-						mat.MaterialTypeParams[5] = water.flowSpeed;
-						mat.MaterialTypeParams[6] = water.fresnelPower;
-						mat.MaterialTypeParams[7] = water.waveStrength;
-					}
-				}
+				if (auto* node = entity.getComponent<MeshComponent>().node)
+					RenderSystem::applyWaterMaterial(node, water);
 			}
 
 			break;

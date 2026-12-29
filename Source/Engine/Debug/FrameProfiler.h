@@ -40,6 +40,7 @@ namespace FrameProfiler
 		GPU_PREPASS,
 		GPU_FRAME,     // shadow pass start -> just before endScene/present
 		PREPASS_DRAWS, // a COUNT, not ms: draw calls drawPrePass() issued
+		CPU_OCCLUSION, // SceneOcclusion drawing the walls; part of CPU_SCENE
 		STAGE_COUNT
 	};
 

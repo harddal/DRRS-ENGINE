@@ -18,6 +18,8 @@
 #include "Engine/Renderer/Particle/ParticleManager.h"
 #include "Engine/World/Components/MeshComponent.h"
 #include "Game/Components.h"
+#include "Editor/EditorState.h"
+#include "Editor/SceneInteractionManager.h"
 #include "Game/EntityRefs.h"
 #include "Game/LogicLinks.h"
 // PlayerController.h is no longer needed for the spawn: the profile table
@@ -681,8 +683,9 @@ void GameplaySystem::applyRadiationExposure(float intensity)
         ScriptBindings::ContributeGeigerStrength(intensity);
 }
 
+// headAt: where along the line the head sits, 0..1.
 static void s_drawLinkArrow(const irr::core::vector3df& from, const irr::core::vector3df& to,
-	const irr::video::SColor& color)
+	const irr::video::SColor& color, float headAt = 0.5f)
 {
 	auto* rm = RenderManager::Get();
 
@@ -708,12 +711,12 @@ static void s_drawLinkArrow(const irr::core::vector3df& from, const irr::core::v
 	const float headLen = 0.4f;
 	const float headWidth = 0.18f;
 
-	// Head sits at the line midpoint (target ends are usually inside mesh
-	// geometry). One global head color for every link kind: white — contrasts
+	// Head sits at the line midpoint by default (target ends are usually inside
+	// mesh geometry). One global head color for every link kind: white — contrasts
 	// with all line hues and can't be mistaken for the red error markers.
 	const irr::video::SColor headColor(color.getAlpha(), 255, 255, 255);
 
-	irr::core::vector3df tip = from + dir * 0.5f;
+	irr::core::vector3df tip = from + dir * headAt;
 	irr::core::vector3df base = tip - ndir * headLen;
 
 	rm->renderLine3D(Line3D(irr::core::line3df(tip, base + side * headWidth), headColor));
@@ -735,6 +738,10 @@ static void s_drawBrokenLinkMarker(const irr::core::vector3df& at, const irr::vi
 	rm->renderLine3D(Line3D(irr::core::line3df(top + irr::core::vector3df(-s, 2.0f * s, 0), top + irr::core::vector3df(s, 0.0f, 0)), color));
 }
 
+// An arrow on the surface of one water entity, pointing the way its current
+// runs. Nothing for still water. Defined below zoneWorldBounds, which it needs.
+static void s_drawWaterCurrent(const anax::Entity& entity);
+
 void GameplaySystem::drawEntityLinkDebug()
 {
 	static bool f8 = false;
@@ -743,12 +750,32 @@ void GameplaySystem::drawEntityLinkDebug()
 		m_showEntityLinks = !m_showEntityLinks;
 	}
 
+	const bool editor = Engine::Get()->isEditorMode();
+
 	if (!m_showEntityLinks)
+	{
+		// Water being edited shows its current either way, or there would be
+		// nothing to aim Current Direction by.
+		const auto& selected = g_sceneInteractor.getSelectedEntities();
+		if (editor && !selected.empty())
+		{
+			// Not getEntityByID: that logs a warning on a stale id, every tick
+			for (const auto& entity : WorldManager::Get()->world()->getEntities())
+			{
+				if (entity.hasComponent<WaterComponent>() && entity.hasComponent<DescriptorComponent>()
+					&& std::find(selected.begin(), selected.end(), entity.getComponent<DescriptorComponent>().id) != selected.end())
+					s_drawWaterCurrent(entity);
+			}
+		}
 		return;
+	}
 
 	// Same designer-debug gate as the waypoint lines below
-	if (!Engine::Get()->isEditorMode() && !WorldManager::Get()->renderSystem()->isDebugSpriteVisible())
+	if (!editor && !WorldManager::Get()->renderSystem()->isDebugSpriteVisible())
 		return;
+
+	for (const auto& entity : WorldManager::Get()->world()->getEntities())
+		s_drawWaterCurrent(entity);
 
 	std::unordered_map<std::string, std::vector<irr::core::vector3df>> nameToPositions;
 	std::vector<EntityLinkSource> sources;
@@ -912,6 +939,33 @@ namespace
 
 		return irr::core::aabbox3df(pos - extent, pos + extent);
 	}
+}
+
+static void s_drawWaterCurrent(const anax::Entity& entity)
+{
+	if (!entity.isValid() || !entity.hasComponent<WaterComponent>() || !entity.hasComponent<TransformComponent>())
+		return;
+
+	const auto& water = entity.getComponent<WaterComponent>();
+	if (water.currentSpeed <= 0.0f)
+		return;
+
+	irr::core::aabbox3df bounds;
+	if (!zoneWorldBounds(entity, bounds))
+		bounds = zoneScaleBounds(entity.getComponent<TransformComponent>());
+
+	// Just above the surface: the water depth-writes, so a line on it or under
+	// it would be hidden from above.
+	irr::core::vector3df from = bounds.getCenter();
+	from.Y = bounds.MaxEdge.Y + 0.1f;
+
+	// One second of travel, but long enough that a slow current still reads as
+	// an arrow (the head alone is 0.4).
+	irr::core::vector3df travel = water.currentVelocity();
+	if (water.currentSpeed < 1.0f)
+		travel.setLength(1.0f);
+
+	s_drawLinkArrow(from, from + travel, EntityLinkColors::current, 1.0f);
 }
 
 void GameplaySystem::update()
@@ -1549,7 +1603,7 @@ void GameplaySystem::update()
 				// that once the player was swimming in one pool every other pool
 				// fell out of the list -- and with it the buoyancy PhysicsSystem
 				// reads from these zones.
-				m_waterZones.emplace_back(xyz_min, xyz_max);
+				m_waterZones.push_back({ xyz_min, xyz_max, entity.getComponent<WaterComponent>().currentVelocity() });
 
 				// The same box, with its look, for the renderer's underwater pass.
 				// The renderer decides submersion from its own camera each drawn
@@ -1625,6 +1679,7 @@ void GameplaySystem::update()
 	player_in_water_zone = false;
 
 	updateReverbZones(listenerPos, haveListener);
+	updatePlayerCurrent();
 
 	// Gore ticks here rather than in WorldManager so it only simulates in game
 	// mode — gibs must not tumble around the editor viewport. AFTER the loop:
@@ -1658,6 +1713,57 @@ bool GameplaySystem::isWaterNode(const irr::scene::ISceneNode* node) const
 	}
 
 	return false;
+}
+
+// Runs once per tick after m_waterZones is complete, and always pushes an answer
+// -- zero when the player is in no water. The swim flags are only written by water
+// entities, so a flag can outlive its water; a current must not.
+void GameplaySystem::updatePlayerCurrent()
+{
+	if (!g_PlayerController)
+		return;
+
+	irr::core::vector3df flow(0.0f, 0.0f, 0.0f);
+	float depth = 0.0f;
+
+	auto* entities = WorldManager::Get()->managerSystem();
+	if (!m_waterZones.empty() && !g_PlayerController->isNoclip() && entities->doesEntityExist("player"))
+	{
+		auto& player = entities->getEntityByName("player");
+		if (player.isValid() && player.hasComponent<CCTComponent>() && player.hasComponent<CameraComponent>()
+			&& player.getComponent<CCTComponent>().controller && player.getComponent<CameraComponent>().camera)
+		{
+			const physx::PxExtendedVec3 foot = player.getComponent<CCTComponent>().controller->getFootPosition();
+			const float x    = static_cast<float>(foot.x);
+			const float feet = static_cast<float>(foot.y);
+			const float z    = static_cast<float>(foot.z);
+
+			// The swim test's chest point, so depth reaches 1 where swimming starts.
+			const float chest = player.getComponent<CameraComponent>().camera->getAbsolutePosition().Y - 0.75f;
+			const float height = std::max(chest - feet, 0.1f);
+
+			// Feet resting on the pool floor sit right on the box's lower face.
+			const float slack = 0.25f;
+
+			for (const auto& zone : m_waterZones)
+			{
+				if (x < zone.first.X || x > zone.second.X || z < zone.first.Z || z > zone.second.Z)
+					continue;
+				if (feet > zone.second.Y || chest < zone.first.Y - slack)
+					continue;
+
+				// The deepest water wins where boxes overlap.
+				const float d = std::min((zone.second.Y - feet) / height, 1.0f);
+				if (d > depth)
+				{
+					depth = d;
+					flow  = zone.flow;
+				}
+			}
+		}
+	}
+
+	g_PlayerController->setWaterCurrent(flow, depth);
 }
 
 // Picks the reverb environment for this frame and hands it to the sound engine,

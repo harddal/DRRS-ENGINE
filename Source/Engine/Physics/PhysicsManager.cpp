@@ -454,6 +454,30 @@ static irr::core::vector3df getVertexPos(void* verts, irr::video::E_VERTEX_TYPE 
     }
 }
 
+// Where a mesh buffer sits relative to its mesh. The parts of an animated glTF
+// (and any buffer bound 1:1 to a joint) keep their node transform, scale
+// included, on SSkinMeshBuffer::Transformation and only the renderer applies it.
+// Cooking the raw vertices gave a steam engine with a 0.01 node scale a collider
+// 100 times its size: invisible walls across the whole map. Identity otherwise.
+static irr::core::matrix4 bufferTransform(irr::scene::IMesh* mesh, irr::u32 bufferIndex)
+{
+	auto* animated = dynamic_cast<irr::scene::IAnimatedMesh*>(mesh);
+	if (!animated || animated->getMeshType() != irr::scene::EAMT_SKINNED)
+		return irr::core::matrix4();
+	return static_cast<irr::scene::SSkinMeshBuffer*>(mesh->getMeshBuffer(bufferIndex))->Transformation;
+}
+
+// A mirrored transform turns triangles inside out; PhysX is one-sided, so swap
+// the winding back for the triangles from firstIndex on.
+static void fixMirroredWinding(const irr::core::matrix4& m, std::vector<PxU32>& indices, size_t firstIndex)
+{
+	const irr::core::vector3df x(m[0], m[1], m[2]), y(m[4], m[5], m[6]), z(m[8], m[9], m[10]);
+	if (x.crossProduct(y).dotProduct(z) >= 0.0f)
+		return;
+	for (size_t t = firstIndex; t + 2 < indices.size(); t += 3)
+		std::swap(indices[t + 1], indices[t + 2]);
+}
+
 // Impact surface of one mesh buffer: its first texture through MaterialBuilder
 // (the footstep classifier), as an E_MANAGED_MATERIAL value. 0 = default.
 static uint16_t bufferSurface(irr::scene::IMeshBuffer* buffer)
@@ -480,6 +504,7 @@ void PhysicsManager::cookTriangleMeshFromMemory(irr::scene::IMesh* trimesh, PxRi
 	for (auto bufferIdx = 0U; bufferIdx < trimesh->getMeshBufferCount(); bufferIdx++)
 	{
 		auto* mesh = trimesh->getMeshBuffer(bufferIdx);
+		const irr::core::matrix4 partTransform = bufferTransform(trimesh, bufferIdx);
 
 		irr::u16* ilist = mesh->getIndices();
 		void* verts = mesh->getVertices();
@@ -489,10 +514,12 @@ void PhysicsManager::cookTriangleMeshFromMemory(irr::scene::IMesh* trimesh, PxRi
 		PxU32 vertexOffset = static_cast<PxU32>(allVertices.size());
 
 		surfaceRuns.push_back({ static_cast<PxU32>(allIndices.size() / 3), bufferSurface(mesh) });
+		const size_t firstIndex = allIndices.size();
 
 		for (auto i = 0U; i < mesh->getVertexCount(); i++)
 		{
 			irr::core::vector3df p = getVertexPos(verts, vtype, i);
+			partTransform.transformVect(p);
 			allVertices.push_back(PxVec3(p.X * scale.x, p.Y * scale.y, p.Z * scale.z));
 		}
 
@@ -547,6 +574,8 @@ void PhysicsManager::cookTriangleMeshFromMemory(irr::scene::IMesh* trimesh, PxRi
 				allIndices.push_back(vertexOffset + ilist[i]);
 			}
 		}
+
+		fixMirroredWinding(partTransform, allIndices, firstIndex);
 	}
 
 	spdlog::debug("PhysicsManager: Created merged mesh with {} vertices, {} triangles", 
@@ -608,6 +637,7 @@ void PhysicsManager::cookStaticTriangleMeshFromMemory(irr::scene::IMesh* trimesh
 	for (auto bufferIdx = 0U; bufferIdx < trimesh->getMeshBufferCount(); bufferIdx++)
 	{
 		auto* mesh = trimesh->getMeshBuffer(bufferIdx);
+		const irr::core::matrix4 partTransform = bufferTransform(trimesh, bufferIdx);
 
 		irr::u16* ilist = mesh->getIndices();
 		void* verts = mesh->getVertices();
@@ -616,10 +646,12 @@ void PhysicsManager::cookStaticTriangleMeshFromMemory(irr::scene::IMesh* trimesh
 		PxU32 vertexOffset = static_cast<PxU32>(allVertices.size());
 
 		surfaceRuns.push_back({ static_cast<PxU32>(allIndices.size() / 3), bufferSurface(mesh) });
+		const size_t firstIndex = allIndices.size();
 
 		for (auto i = 0U; i < mesh->getVertexCount(); i++)
 		{
 			irr::core::vector3df p = getVertexPos(verts, vtype, i);
+			partTransform.transformVect(p);
 			allVertices.push_back(PxVec3(p.X * scale.x, p.Y * scale.y, p.Z * scale.z));
 		}
 
@@ -643,6 +675,8 @@ void PhysicsManager::cookStaticTriangleMeshFromMemory(irr::scene::IMesh* trimesh
 			for (auto i = 0U; i < indexCount; i++)
 				allIndices.push_back(vertexOffset + ilist[i]);
 		}
+
+		fixMirroredWinding(partTransform, allIndices, firstIndex);
 	}
 
 	PxTriangleMeshDesc desc;
@@ -690,6 +724,7 @@ void PhysicsManager::cookConvexMeshFromMemory(irr::scene::IMesh* trimesh, PxRigi
 	for (auto bufferIdx = 0U; bufferIdx < trimesh->getMeshBufferCount(); bufferIdx++)
 	{
 		auto* mesh = trimesh->getMeshBuffer(bufferIdx);
+		const irr::core::matrix4 partTransform = bufferTransform(trimesh, bufferIdx);
 
 		void* verts = mesh->getVertices();
 		irr::video::E_VERTEX_TYPE vtype = mesh->getVertexType();
@@ -698,6 +733,7 @@ void PhysicsManager::cookConvexMeshFromMemory(irr::scene::IMesh* trimesh, PxRigi
 		for (auto i = 0U; i < mesh->getVertexCount(); i++)
 		{
 			irr::core::vector3df p = getVertexPos(verts, vtype, i);
+			partTransform.transformVect(p);
 			vertices.push_back(PxVec3(p.X * scale.x, p.Y * scale.y, p.Z * scale.z));
 		}
 

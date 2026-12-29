@@ -1,5 +1,6 @@
 #include "EditorInterface.h"
 #include "EditorInterface_Internal.h"
+#include "EditorSkin.h"
 
 #include "Editor/EditorState.h"
 #include "Engine/Resource/FilePaths.h"
@@ -44,10 +45,9 @@ void EditorInterface::draw_window_vegetation_painter()
     // Active toggle
     if (painter.m_active)
     {
-        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.2f, 0.7f, 0.2f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.3f, 0.85f, 0.3f, 1.0f));
+        EditorSkin::pushLit();
         if (ImGui::Button("Paint Mode: ON ", ImVec2(-1, 0))) painter.m_active = false;
-        ImGui::PopStyleColor(2);
+        EditorSkin::popLit();
     }
     else
     {
@@ -257,10 +257,9 @@ void EditorInterface::draw_window_texture_painter()
 
         if (tp.active)
         {
-            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.2f, 0.5f, 0.9f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.3f, 0.6f, 1.0f, 1.0f));
+            EditorSkin::pushLit();
             if (ImGui::Button("Paint Mode: ON ", ImVec2(-1, 0))) tp.active = false;
-            ImGui::PopStyleColor(2);
+            EditorSkin::popLit();
         }
         else
         {

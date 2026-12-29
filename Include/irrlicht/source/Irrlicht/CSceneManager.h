@@ -540,7 +540,12 @@ namespace scene
 
 			bool operator < (const DefaultNodeEntry& other) const
 			{
-				return (TextureValue < other.TextureValue);
+				// ENGINE FORK #12: the sort is not stable, so ties need an order of
+				// their own. Without one, culling any node could swap two others,
+				// and faces that overlap in the map would flip as the view moved.
+				if (TextureValue != other.TextureValue)
+					return (TextureValue < other.TextureValue);
+				return Node < other.Node;
 			}
 
 			ISceneNode* Node;

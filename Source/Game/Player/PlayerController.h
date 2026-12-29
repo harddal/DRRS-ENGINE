@@ -14,6 +14,7 @@
 #include "HUDController.h"
 #include "InteractionController.h"
 #include "InventoryController.h"
+#include "Mantle.h"
 #include "PlayerBreath.h"
 #include "WeaponController.h"
 
@@ -65,7 +66,9 @@ public:
 		if (on)
 		{
 			letGoOfRope();
+			m_mantle.cancel();
 			m_playerVelocity.set(0.0f, 0.0f, 0.0f);
+			m_waterCarry.set(0.0f, 0.0f, 0.0f);
 			m_isSwimming = false;
 			m_isHeadUnderWater = false;
 			m_isOnLadder = false;
@@ -102,6 +105,11 @@ public:
 	bool isHeadUnderWater() override { return m_isHeadUnderWater; }
 	void setIHeadUnderWater(bool under = true) override { m_isHeadUnderWater = under; }
 	void setWaterSurfaceY(float y) override { m_waterSurfaceY = y; }
+	void setWaterCurrent(const irr::core::vector3df& flow, float depth) override
+	{
+		m_waterFlow  = flow;
+		m_waterDepth = depth;
+	}
 	// Set per frame by GameplaySystem's ladder-brush volume test (swim pattern)
 	bool isOnLadder() { return m_isOnLadder; }
 	void setOnLadder(bool on = true) override { m_isOnLadder = on; }
@@ -185,12 +193,12 @@ private:
 	//
 	// These are SPEEDS, but what they are tuned against is a DROP HEIGHT, and
 	// the two are not proportional: falling accelerates at g_gravity *
-	// g_fallGravityMult = 28 u/s², so a drop of h lands at sqrt(56*h) and
+	// g_fallGravityMult = 34.5 u/s², so a drop of h lands at sqrt(69*h) and
 	// doubling the survivable drop means multiplying the speed by sqrt(2).
-	// That is where 15 -> 21.2 and 25 -> 35.4 come from; in height, damage now
-	// starts at an 8 u fall (was 4) and kills outright at 22.4 u (was 11.2).
-	const float m_fallDamageMinSpeed = 21.2f;    // below this: no damage, just the landing impact
-	const float m_fallDamageMaxSpeed = 35.4f;    // at/above this: instant kill
+	// Retune every speed below by sqrt(new/old) if that product changes. Damage
+	// starts at an 8 u fall and kills outright at 22.4 u.
+	const float m_fallDamageMinSpeed = 23.5f;    // below this: no damage, just the landing impact
+	const float m_fallDamageMaxSpeed = 39.3f;    // at/above this: instant kill
 	const float m_fallDamageMax      = 30.0f;    // falloff damage just under the instakill speed
 
 	// --- Hard landing (Unreal 1997) ------------------------------------------
@@ -199,9 +207,9 @@ private:
 	// thumps. It sits BELOW m_fallDamageMinSpeed on purpose — in Unreal you
 	// feel a bad landing well before one actually hurts you, which is what
 	// makes the drop that does hurt readable in advance.
-	const float m_landSoundMinSpeed = 7.0f;      // below this a landing is silent
-	const float m_hardLandSpeed     = 15.0f;     // the knees-buckle threshold
-	const float m_hardLandMaxSpeed  = 32.0f;     // at/above this the impact is maxed out
+	const float m_landSoundMinSpeed = 7.8f;      // below this a landing is silent
+	const float m_hardLandSpeed     = 16.6f;     // the knees-buckle threshold
+	const float m_hardLandMaxSpeed  = 35.5f;     // at/above this the impact is maxed out
 
 	// Dodge mechanic (Unreal-style double-tap)
 	int   m_lastForwardTapTime  = -1000;
@@ -390,6 +398,25 @@ private:
 	std::vector<ItemStack> m_startItems;
 	bool                   m_startItemsOnTransition = false;
 
+	// --- Water current ---------------------------------------------------------
+	// What GameplaySystem last pushed; see IPlayerController::setWaterCurrent.
+	irr::core::vector3df m_waterFlow  = irr::core::vector3df(0.0f, 0.0f, 0.0f);
+	float                m_waterDepth = 0.0f;
+
+	// How fast the water is carrying the player right now. WORLD space, and kept
+	// out of m_playerVelocity: that one is relative to the view, so turning round
+	// would turn the river too.
+	irr::core::vector3df m_waterCarry = irr::core::vector3df(0.0f, 0.0f, 0.0f);
+
+	// held: the hands are on something fixed (rope, ladder, mounted gun).
+	void updateWaterCarry(bool swimming, bool held, float seconds);
+
+	// --- Mantle ----------------------------------------------------------------
+	Mantle m_mantle;
+
+	// Crouched by a mantle into a low space, not by the key. Standing up again
+	// waits for full headroom there, which the usual crouch rays do not check.
+	bool m_mantleCrouch = false;
 };
 
 extern PlayerData g_PlayerData;

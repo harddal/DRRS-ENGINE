@@ -327,7 +327,7 @@ void RagdollInstance::addAcceleration(const PxVec3& accel)
         link->addForce(accel, PxForceMode::eACCELERATION, false);
 }
 
-void RagdollInstance::applyBuoyancy(const std::vector<std::pair<core::vector3df, core::vector3df>>& zones,
+void RagdollInstance::applyBuoyancy(const std::vector<WaterZone>& zones,
                                     float floatRatio, float gravityScale)
 {
     if (!m_articulation || zones.empty() || floatRatio <= 0.0f)

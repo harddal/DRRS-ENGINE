@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -28,6 +29,26 @@
 //
 namespace PropIconCache
 {
+    // An icon that is not simply "this mesh as authored": an entity preset that
+    // puts its own textures on a shared mesh. Registered under a key (the .ent
+    // path) which then works everywhere a mesh path does.
+    struct Look
+    {
+        std::string mesh;                                      // file to load
+        std::vector<std::pair<int, std::string>> textures;     // {material slot, path}, every buffer
+        std::string source;                                    // file that defines the look
+
+        bool operator==(const Look& o) const
+        {
+            return mesh == o.mesh && textures == o.textures && source == o.source;
+        }
+    };
+
+    // Register or update the look behind a key; cheap when nothing changed. The
+    // icon is re-baked when the look changes, or when 'source' is newer than the
+    // icon already on disk.
+    void setLook(const std::string& key, const Look& look);
+
     // Per-frame. Call BEFORE the panels that call iconFor(), from the editor's
     // UI dispatch. Reads back a finished bake and arms the next one.
     void update();

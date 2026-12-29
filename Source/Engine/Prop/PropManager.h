@@ -64,7 +64,7 @@ struct StaticProp
 
     // Vegetation
     bool  isVegetation  = false;   // disables backface culling on all material slots
-    float cullDistance  = 0.0f;    // world-unit radius beyond which node is hidden; 0 = disabled
+    float cullDistance  = 0.0f;    // world-unit radius beyond which node is hidden; 0 = the global prop draw distance
     bool  inBatch       = false;   // runtime only: merged into a VegetationBatch (play mode)
 
     // Animation
@@ -261,7 +261,8 @@ public:
     // Destroy all props and their scene nodes.  Called alongside killAllEntities.
     void clearAll();
 
-    // Per-frame: toggle visibility of vegetation props based on camera distance.
+    // Per-frame: distance culling, from each prop's own cullDistance or else the
+    // global prop draw distance.
     void update();
 
     // -----------------------------------------------------------------------

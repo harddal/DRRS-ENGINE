@@ -1,10 +1,11 @@
 #pragma once
 
-#include <utility>
 #include <vector>
 
 #include <irrlicht.h>
 #include <PxPhysicsAPI.h>
+
+#include "Engine/Physics/WaterZone.h"
 
 // Archimedes buoyancy for PhysX dynamic actors, applied at sample points.
 //
@@ -36,7 +37,7 @@
 // released, or a new actor reusing the address would inherit the old one's.
 namespace Buoyancy
 {
-	using WaterZone = std::pair<irr::core::vector3df, irr::core::vector3df>;
+	using WaterZone = ::WaterZone;
 
 	struct Result
 	{

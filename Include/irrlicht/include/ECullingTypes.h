@@ -19,7 +19,10 @@ namespace scene
 		EAC_BOX = 1,
 		EAC_FRUSTUM_BOX = 2,
 		EAC_FRUSTUM_SPHERE = 4,
-		EAC_OCC_QUERY = 8
+		EAC_OCC_QUERY = 8,
+		//! ENGINE FORK #12: the application wants the node not drawn, whatever the
+		//! other bits say. Unlike setVisible(false) it stays in ray queries.
+		EAC_APP_HIDDEN = 0x100
 	};
 
 	//! Names for culling type

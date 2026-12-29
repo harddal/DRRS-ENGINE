@@ -46,6 +46,7 @@
 #include "Game/Behavior/Classes/SuicideBomberBehavior.h"
 #include "Game/Behavior/Classes/RiflemanBehavior.h"
 #include "Game/Behavior/Classes/SkeletonBehavior.h"
+#include "Game/Behavior/Classes/SewerGoblinBehavior.h"
 
 using namespace anax;
 using namespace cereal;
@@ -102,6 +103,8 @@ WorldManager::WorldManager()
         [] { return std::make_unique<RiflemanBehavior>(); });
     BehaviorFactory::Get().registerBehavior("Skeleton",
         [] { return std::make_unique<SkeletonBehavior>(); });
+    BehaviorFactory::Get().registerBehavior("SewerGoblin",
+        [] { return std::make_unique<SewerGoblinBehavior>(); });
 
     m_physicsSystem.init();
     m_cctSystem.init(PhysicsManager::Get()->scene());

@@ -247,9 +247,9 @@ static void player_giveitemcount(std::string item, int count)
 // on the entity's own blackboard: vars "lock_set", "lock_wear", "lock_picked",
 // "lock_broken" and "lock_jammed".
 static bool AS_Lockpick_Begin(entityid e, int pins, float difficulty, int seed, int setPins,
-	float wear, bool indestructible)
+	float wear, bool indestructible, bool impossible)
 {
-	return Lockpicking::begin(e, pins, difficulty, seed, setPins, wear, indestructible);
+	return Lockpicking::begin(e, pins, difficulty, seed, setPins, wear, indestructible, impossible);
 }
 
 bool as_isPlayerMoving()
@@ -1135,6 +1135,52 @@ static void AS_Water_SetDeepColor(entityid e, irr::core::vector3df v)
     catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Water_SetDeepColor", ex.what(), e); }
 }
 
+static float AS_Water_GetCurrentSpeed(entityid e)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<WaterComponent>()) throw ex_ent_invalid_comp;
+        return entity.getComponent<WaterComponent>().currentSpeed;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Water_GetCurrentSpeed", ex.what(), e); }
+    return 0.0f;
+}
+
+static void AS_Water_SetCurrentSpeed(entityid e, float speed)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<WaterComponent>()) throw ex_ent_invalid_comp;
+        entity.getComponent<WaterComponent>().currentSpeed = speed > 0.0f ? speed : 0.0f;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Water_SetCurrentSpeed", ex.what(), e); }
+}
+
+static float AS_Water_GetCurrentYaw(entityid e)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<WaterComponent>()) throw ex_ent_invalid_comp;
+        return entity.getComponent<WaterComponent>().currentYaw;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Water_GetCurrentYaw", ex.what(), e); }
+    return 0.0f;
+}
+
+static void AS_Water_SetCurrentYaw(entityid e, float degrees)
+{
+    try {
+        auto& entity = WorldManager::Get()->managerSystem()->getEntityByID(e);
+        if (!entity.isValid()) throw ex_ent_invalid_name;
+        if (!entity.hasComponent<WaterComponent>()) throw ex_ent_invalid_comp;
+        entity.getComponent<WaterComponent>().currentYaw = degrees;
+    }
+    catch (std::exception& ex) { spdlog::error("{} entity:{} Function: AS_Water_SetCurrentYaw", ex.what(), e); }
+}
+
 // ---- NPCComponent ----
 
 static bool AS_NPC_GetAlive(entityid e)
@@ -1310,7 +1356,7 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 
 	engine->SetDefaultNamespace("lockpick");
 	{
-		engine->RegisterGlobalFunction("bool begin(int entityId, int pins, float difficulty, int seed, int setPins, float wear, bool indestructible)", asFUNCTION(AS_Lockpick_Begin), asCALL_CDECL);
+		engine->RegisterGlobalFunction("bool begin(int entityId, int pins, float difficulty, int seed, int setPins, float wear, bool indestructible, bool impossible = false)", asFUNCTION(AS_Lockpick_Begin), asCALL_CDECL);
 		engine->RegisterGlobalFunction("bool active()", asFUNCTION(Lockpicking::active), asCALL_CDECL);
 	}
 
@@ -1450,6 +1496,10 @@ void ScriptBindings::RegisterGame(asIScriptEngine* engine)
 		engine->RegisterGlobalFunction("void shallowColor(int entityId, vector3d rgb)", asFUNCTION(AS_Water_SetShallowColor), asCALL_CDECL);
 		engine->RegisterGlobalFunction("vector3d deepColor(int entityId)",              asFUNCTION(AS_Water_GetDeepColor),    asCALL_CDECL);
 		engine->RegisterGlobalFunction("void deepColor(int entityId, vector3d rgb)",    asFUNCTION(AS_Water_SetDeepColor),    asCALL_CDECL);
+		engine->RegisterGlobalFunction("float currentSpeed(int entityId)",              asFUNCTION(AS_Water_GetCurrentSpeed), asCALL_CDECL);
+		engine->RegisterGlobalFunction("void currentSpeed(int entityId, float speed)",  asFUNCTION(AS_Water_SetCurrentSpeed), asCALL_CDECL);
+		engine->RegisterGlobalFunction("float currentYaw(int entityId)",                asFUNCTION(AS_Water_GetCurrentYaw),   asCALL_CDECL);
+		engine->RegisterGlobalFunction("void currentYaw(int entityId, float degrees)",  asFUNCTION(AS_Water_SetCurrentYaw),   asCALL_CDECL);
 	}
 
 	engine->SetDefaultNamespace("npc");

@@ -5,12 +5,15 @@
 #include "cereal/cereal.hpp"
 #include "cereal/types/string.hpp"
 #include "cereal/types/array.hpp"
+#include "irrlicht.h"
 
+#include <cmath>
 #include <string>
 
-// Per-water-body look, modelled on Source's Water shader parameters.
+// Per-water-body look, modelled on Source's Water shader parameters, plus the
+// current (currentSpeed / currentYaw).
 //
-// RenderSystem encodes every field below into the node's SMaterial (colours in
+// RenderSystem encodes every look field below into the node's SMaterial (colours in
 // the colour slots, scalars in MaterialTypeParams[0..7]) because there is a
 // single global WaterShaderCallback with no per-entity state of its own; the
 // material is the only thing that reaches OnSetConstants per draw.
@@ -50,7 +53,8 @@ struct WaterComponent : anax::Component
 	// shader samples three layers around that at 1.0x / 0.43x / 2.13x.
 	float normalTiling = 0.30f;
 
-	// Wave scroll rate multiplier. 1.0 is a gentle pool; raise for a river.
+	// Ripple shimmer rate multiplier ("Ripple Speed" in the editor). It has no
+	// direction and moves nothing; the current below is what flows.
 	float flowSpeed = 1.0f;
 
 	// $fresnelpower. Source's default is 6. Lower turns the surface reflective
@@ -68,6 +72,19 @@ struct WaterComponent : anax::Component
 	// $normalmap. Tangent-space, tiling. Empty falls back to the shader's
 	// procedural sine-wave normals.
 	std::string normalMap = "content/texture/normal/water_normal.png";
+
+	// The current: how fast this body of water is moving, in units per second
+	// (0 = still), and which way, in degrees. Yaw 0 is +Z and 90 is +X, the same
+	// as the camera. World space, so rotating the entity does not turn it.
+	float currentSpeed = 0.0f;
+	float currentYaw   = 0.0f;
+
+	// The current as a world-space velocity. Always horizontal.
+	irr::core::vector3df currentVelocity() const
+	{
+		const float yaw = currentYaw * irr::core::DEGTORAD;
+		return irr::core::vector3df(std::sin(yaw) * currentSpeed, 0.0f, std::cos(yaw) * currentSpeed);
+	}
 
 	template <class Archive>
 	void serialize(Archive& archive)
@@ -88,5 +105,7 @@ struct WaterComponent : anax::Component
 		try { archive(CEREAL_NVP(waveStrength)); }  catch (cereal::Exception&) {}
 		try { archive(CEREAL_NVP(alpha));        }  catch (cereal::Exception&) {}
 		try { archive(CEREAL_NVP(normalMap));    }  catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(currentSpeed)); }  catch (cereal::Exception&) {}
+		try { archive(CEREAL_NVP(currentYaw));   }  catch (cereal::Exception&) {}
 	}
 };

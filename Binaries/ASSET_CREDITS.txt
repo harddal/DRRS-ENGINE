@@ -4,33 +4,120 @@ ASSET CREDITS
 SPECIAL THANKS
 
   DJMaesen
-    Extra credit: the models are amazing.
     https://sketchfab.com/bumstrum
+    Extra credit: the models are amazing.
     Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
                and CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/)
 
 SKETCHFAB
 
-  99.Miles                CC BY 4.0 - https://sketchfab.com/99.Miles
-  AK                      CC BY 4.0 - https://sketchfab.com/skaf13
-  BLACK LODGE GAMES, LLC  CC BY 4.0
-  Bradley D.              Textures - CC BY 4.0 - https://strideh.itch.io
-  Dari                    CC BY 4.0
-  FinBass                 CC BY 4.0
-  Jonathan Morris         CC BY 4.0 - https://sketchfab.com/jonathanmorris6
-  Jungle Jim              COPYRIGHT TO Jungle Jim - https://sketchfab.com/jungle_jim
-  Kevin.Popescu           CC BY 4.0 - https://sketchfab.com/Kevin.Popescu
-  LowSeb                  CC BY 4.0 - https://sketchfab.com/lowseb
-  lynnthefigs             CC BY 4.0 - https://sketchfab.com/lynnthefigs
-  Marbles studio          CC BY 4.0
-  neutralize              CC BY 4.0 - https://sketchfab.com/neutralize
-  Nicholas-3D             CC BY 4.0
-  s4306270                CC BY 4.0 - https://sketchfab.com/s4306270
-  Slav92                  CC BY 4.0 - https://sketchfab.com/Slav92
-  TLaCroix                CC BY 4.0
-  Vergil190202            CC BY 4.0
-  Vladik                  CC BY 4.0
-  Zhuier                  CC BY 4.0 - https://sketchfab.com/Zhuier
+  -Arthur-                                                     CC BY 4.0 - https://sketchfab.com/.arthur
+  99.Miles                                                     CC BY 4.0 - https://sketchfab.com/99.Miles
+  adam127                                                      CC BY 4.0 - https://sketchfab.com/adam127
+  adventurer                                                   CC BY 4.0 - https://sketchfab.com/ahmagh2e
+  ahmagh2e                                                     CC BY 4.0 - https://sketchfab.com/ahmagh2e
+  AK                                                           CC BY 4.0 - https://sketchfab.com/skaf13
+  Alba Gonzalez                                                CC BY 4.0 - https://sketchfab.com/albgonval
+  Andy Woodhead                                                CC BY 4.0 - https://sketchfab.com/Andywoodhead
+  Aparicio Silva 3D                                            CC BY 4.0
+  Arkikon                                                      CC BY 4.0 - https://sketchfab.com/ragnar
+  artikora                                                     CC BY 4.0 - https://sketchfab.com/artikora978
+  Asylum Nox                                                   CC BY 4.0 - https://sketchfab.com/peter.pottiez
+  athanaso                                                     CC BY 4.0 - https://sketchfab.com/athanaso
+  BLACK LODGE GAMES, LLC                                       CC BY 4.0
+  Bradley D.                                                   Textures - CC BY 4.0 - https://strideh.itch.io
+  CATholic                                                     CC BY 4.0
+  chrisg4919                                                   CC BY 4.0
+  Cinnamine3D                                                  CC BY 4.0 - https://sketchfab.com/LordCinn
+  cmzw                                                         CC BY 4.0
+  Cécile Amstad                                                CC BY 4.0 - https://sketchfab.com/c.m.a
+  Dari                                                         CC BY 4.0
+  Dark Soup                                                    CC BY 4.0 - https://sketchfab.com/d4rk.s0up
+  Darren McNerney 3D                                           CC BY 4.0 - https://sketchfab.com/DarrenMcnerney3D
+  Diccbudd                                                     CC BY 4.0 - https://sketchfab.com/Diccbudd
+  DoniTodorov                                                  CC BY 4.0 - https://sketchfab.com/DoniTodorov
+  Eerik Arvidsson                                              CC BY 4.0 - https://sketchfab.com/kittyalpha
+  Faheem Yusuf                                                 CC BY 4.0 - https://sketchfab.com/FameProductions
+  Feivelyn                                                     CC BY-NC 4.0 - https://sketchfab.com/feivelyn
+  FinBass                                                      CC BY 4.0
+  FunWithBlender                                               CC BY-NC 4.0 / CC BY-NC-ND 4.0 - https://sketchfab.com/HolmH
+  Glowbox 3D                                                   CC BY 4.0 - https://sketchfab.com/glowbox3d
+  hamancha                                                     CC BY 4.0 - https://sketchfab.com/hamancha
+  Helindu                                                      CC BY 4.0 - https://sketchfab.com/Helindu
+  Hjorskrim                                                    CC BY 4.0 - https://sketchfab.com/Hjorskrim
+  HolmHansen                                                   CC BY 4.0 / CC BY-NC 4.0 - https://sketchfab.com/HolmH
+  Hvenix                                                       CC BY 4.0 - https://sketchfab.com/Hvenix
+  J0Y                                                          CC BY 4.0 - https://sketchfab.com/lloydrostek
+  jhb93                                                        CC BY 4.0 - https://sketchfab.com/jhb93
+  Jochon                                                       CC BY 4.0 - https://sketchfab.com/jochon
+  Johnathon Goswick                                            CC BY 4.0 - https://sketchfab.com/goswick3
+  Jonathan Morris                                              CC BY 4.0 - https://sketchfab.com/jonathanmorris6
+  Jungle Jim                                                   CC BY 4.0 / COPYRIGHT TO Jungle Jim - https://sketchfab.com/jungle_jim
+  juttah                                                       CC BY-NC 4.0 - https://sketchfab.com/juttah
+  Kaan Kırcalı                                                 CC BY 4.0 - https://sketchfab.com/kaankircali
+  KAI_DSGN                                                     CC BY 4.0
+  KapetS                                                       CC BY 4.0 - https://sketchfab.com/sleeepy_owl
+  Karosio                                                      CC BY-NC-SA 4.0 - https://sketchfab.com/Karosio
+  Kevin.Popescu                                                CC BY 4.0 - https://sketchfab.com/Kevin.Popescu
+  Kigha                                                        CC BY 4.0 - https://sketchfab.com/Kigha
+  kiksart                                                      CC BY 4.0
+  Korea Heritage Service [KHS]                                 CC BY 4.0
+  kumabeer                                                     CC BY-NC 4.0 - https://sketchfab.com/kumabeer
+  Lluc Guardiolaa                                              CC BY-NC 4.0 - https://sketchfab.com/LlucGuardiola
+  Lora                                                         CC BY 4.0 - https://sketchfab.com/Lora_o
+  LowSeb                                                       CC BY 4.0 - https://sketchfab.com/lowseb
+  LuddePudde                                                   CC BY 4.0 - https://sketchfab.com/luddepubde
+  luizgu3d                                                     CC BY 4.0 - https://sketchfab.com/luizgu3d
+  lulaa                                                        CC BY 4.0 - https://sketchfab.com/Lulaa
+  lynnthefigs                                                  CC BY 4.0 - https://sketchfab.com/lynnthefigs
+  Mad_Lobster_Workshop                                         COPYRIGHT TO Mad_Lobster_Workshop - https://sketchfab.com/Mad_Lobster_Workshop
+  Marbles studio                                               CC BY 4.0
+  Matthew Hartman                                              CC BY 4.0
+  maxpsr                                                       CC BY 4.0 - https://sketchfab.com/maxpsr
+  Mehdi Shahsavan                                              CC BY 4.0 - https://sketchfab.com/ahmagh2e
+  Miguel Ángel                                                 CC BY 4.0
+  Miguel Ángel Jiménez                                         CC BY 4.0 - https://sketchfab.com/mangel.jimenez
+  morepolys                                                    CC BY 4.0
+  Murdoch3D                                                    CC BY 4.0 - https://sketchfab.com/Murdoch3D
+  NameSsis                                                     CC BY 4.0 - https://sketchfab.com/NameSsis
+  Navizena_Liarva                                              CC BY 4.0
+  neutralize                                                   CC BY 4.0 - https://sketchfab.com/neutralize
+  Nicholas-3D                                                  CC BY 4.0
+  Orpind                                                       CC BY-NC-ND 4.0
+  padmadev_designs                                             CC BY 4.0 - https://sketchfab.com/padmadev_designs
+  Payam Tavakoli                                               CC BY 4.0 - https://sketchfab.com/payamtavakoli
+  Pedro B. Goulart                                             CC BY 4.0
+  Pedro Belthori                                               CC BY 4.0
+  Pedro Silva                                                  CC BY 4.0 - https://sketchfab.com/pxdrosilva
+  persnetto                                                    CC BY 4.0 - https://sketchfab.com/persnetto
+  Peter Nox                                                    CC BY 4.0
+  Pixel Life                                                   CC BY 4.0 - https://sketchfab.com/pixellife
+  pixelgrapher                                                 CC BY 4.0 - https://sketchfab.com/pixelgrapher
+  re1monsen                                                    CC BY 4.0 - https://sketchfab.com/re1monsen
+  Ruslan Malovsky                                              CC BY 4.0 - https://sketchfab.com/malovsky
+  s4306270                                                     CC BY 4.0 - https://sketchfab.com/s4306270
+  Saar Designer                                                CC BY 4.0 - https://sketchfab.com/saardesigner
+  Samuel Francis Johnson (Oneironauticus)                      CC BY 4.0 - https://sketchfab.com/oneironauticus
+  Sanzid                                                       CC BY 4.0 - https://sketchfab.com/sanzid
+  Showdoze                                                     CC BY 4.0 - https://sketchfab.com/Showdoze
+  Siamak Tavakoli                                              CC BY 4.0
+  soidev                                                       CC BY 4.0 - https://sketchfab.com/soidev
+  Teslov                                                       CC BY 4.0 - https://sketchfab.com/Teslov
+  TheFalkonett                                                 CC BY 4.0 - https://sketchfab.com/TheFalkonett
+  TLaCroix                                                     CC BY 4.0
+  TooManyDemons                                                CC BY 4.0 - https://sketchfab.com/toomanydemons
+  Tronin Dmitry                                                CC BY 4.0 - https://sketchfab.com/kosmotron
+  unfa                                                         CC BY 4.0 - https://sketchfab.com/unfa
+  Vergil190202                                                 CC BY 4.0
+  Viktor.Zhuravlev                                             CC BY 4.0 - https://sketchfab.com/Viktor.Zhuravlev
+  Viktor_                                                      CC BY 4.0 - https://sketchfab.com/Viktor.Zhuravlev
+  Vladik                                                       CC BY 4.0
+  Vladislav                                                    CC BY 4.0
+  Young_Wizard                                                 CC BY 4.0 - https://sketchfab.com/illya2878
+  Yury Misiyuk                                                 CC BY 4.0 - https://sketchfab.com/Tim0
+  Zhuier                                                       CC BY 4.0 - https://sketchfab.com/Zhuier
+  zvanstone                                                    CC BY 4.0 - https://sketchfab.com/zvanstone
+  Навіжена Лярва                                               CC BY 4.0 - https://sketchfab.com/khalibiorn
 
 ITCH.IO
 
@@ -43,7 +130,10 @@ SOUND
   FascinatedSound
   Gamemaster Audio
   GFX Sounds
+  Joshua Chivers
+  Joshua Chivers, SmartSound FX, GFX Sounds, Epic Stock Media  Uppbeat licence, downloaded under a paid subscription
   Mechanical Wave
+  SmartSound FX
   Soundroll
   Stuart Duffield
   Technological Lord
@@ -53,13 +143,101 @@ LICENCES
 
   CC BY 4.0       https://creativecommons.org/licenses/by/4.0/
   CC BY-NC 4.0    https://creativecommons.org/licenses/by-nc/4.0/
+  CC BY-NC-ND 4.0 https://creativecommons.org/licenses/by-nc-nd/4.0/
+  CC BY-NC-SA 4.0 https://creativecommons.org/licenses/by-nc-sa/4.0/
 
 ASSET ATTRIBUTIONS
 
+  Assets may have been converted, resized or otherwise modified for this game.
+
+  "Rusty Sanitary Manhole Cover - GameReady" by -Arthur-, CC BY 4.0
+      https://sketchfab.com/3d-models/rusty-sanitary-manhole-cover-gameready-3ecf6a1b8d3f4e518b19986dc8ac2642
+  "Seamless PBR Texture Tile 02" by -Arthur-, CC BY 4.0
+      https://skfb.ly/o7EQR
   "[UPDATE] Dirt Road Through Forest" by 99.Miles, CC BY 4.0
       https://sketchfab.com/3d-models/update-dirt-road-through-forest-c4676cdf7715484382400ff63faffd45
+  "Ferns lowpoly model" by adam127, CC BY 4.0
+      https://sketchfab.com/3d-models/ferns-lowpoly-model-34fffcb1f90d4bb2a3bd362f38abbe80
+  "Building Faucet pond" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/building-faucet-pond-f4d62d6d65bf4b91a8596a97d4d0974a
+  "Door _ Old _ Metal - 14MB" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/door---old---metal-14mb-8af49c3dbdc04143b2474d9f295e3b82
+  "door _Prison Door_metal_old -12MB" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/door--prison-door-metal-old-12mb-45306a46c95b44ca8369f89c6648648c
+  "Door Parking Garden villa - 16MB" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/door-parking-garden-villa-16mb-cf0c6aba3d954881af69df546c4a0df5
+  "Door Wooden" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/door-wooden-b3e45ef1549c452ba8316bea7e1aae68
+  "drinking water Faucet Wash low poly" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/drinking-water-faucet-wash-low-poly-309ca25a47644feaaeb82858e9df41e2
+  "Garden cement fence Wall Building" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/garden-cement-fence-wall-building-19d283b94d664ef4ae3eab99d17cc00a
+  "Wooden fence Building Farm" by adventurer, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-fence-building-farm-3a1e2a4bcbcf4a66a465e34e8ac5fb8f
+  "Power transformer Building  Electricity" by ahmagh2e, CC BY 4.0
+      https://sketchfab.com/3d-models/power-transformer-building-electricity-940739b4e4014f51b5c692c90aac6b6d
+  "Power transformer Building roof top Electricity" by ahmagh2e, CC BY 4.0
+      https://sketchfab.com/3d-models/power-transformer-building-roof-top-electricity-3d4e139c064143ee891caa01dc3c0213
+  "Power transformer Building roof top Electricity" by ahmagh2e, CC BY 4.0
+      https://sketchfab.com/3d-models/power-transformer-building-roof-top-electricity-2ac5068cf01649fa8d9d9e8879b32710
+  "Railway track train route Railway parts rail" by ahmagh2e, CC BY 4.0
+      https://sketchfab.com/3d-models/railway-track-train-route-railway-parts-rail-ff61d3a223af4ee3b1e67bbc9c52dbe9
   "Witches' Cauldron" by AK, CC BY 4.0
       https://sketchfab.com/3d-models/witches-cauldron-88559ba87aec444f8ed7636fbb58d6b2
+  "Old Key" by Alba Gonzalez, CC BY 4.0
+      https://sketchfab.com/3d-models/old-key-da784e7403cf49159d8a5f5e2b6c814f
+  "Medieval Tavern (2k vertices) - free game asset" by Andy Woodhead, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-tavern-2k-vertices-free-game-asset-a06dfdc919334bfc95de720ad98f4295
+  "Romano-British House in Medieval London - free" by Andy Woodhead, CC BY 4.0
+      https://sketchfab.com/3d-models/romano-british-house-in-medieval-london-free-a13b6ace269945a78918518d69378eef
+  "Viking settlement in derelict Roman Villa" by Andy Woodhead, CC BY 4.0
+      https://sketchfab.com/3d-models/viking-settlement-in-derelict-roman-villa-8e980ed70a43485cb24a4926351d43a5
+  "Lamp Post (game ready asset)" by Aparicio Silva 3D, CC BY 4.0
+      https://skfb.ly/oQIpz
+  "Bellows" by Arkikon, CC BY 4.0
+      https://sketchfab.com/3d-models/bellows-62936545493e40aabe53f73b0c25cf8d
+  "Old Stove" by Arkikon, CC BY 4.0
+      https://sketchfab.com/3d-models/old-stove-af6ed173a96445088a6c5a6f0fd7220b
+  "Projet Aaron - Rock Wall collection" by artikora, CC BY 4.0
+      https://sketchfab.com/3d-models/projet-aaron-rock-wall-collection-587dc66ec17e4c3da88bc2714b23452f
+  "Bow of the Pack Hunter" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/bow-of-the-pack-hunter-8e27516a119941218def8076850800ec
+  "Medieval Cart" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-cart-5dedd347d77943729475486f0d1d05e8
+  "Old wooden Wagon" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/old-wooden-wagon-8e92e18ae53d484ab334eede6421f0d5
+  "Small silver jewlery box" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/small-silver-jewlery-box-f5fcf66d2c184ea7af084698673ac601
+  "The wandering smith" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/the-wandering-smith-b64167041c9543f1bfb58a871da5ce1c
+  "Wheelbarrow" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/wheelbarrow-b6b571899d484eb1b0f8798d1ba30d80
+  "Wizard Table" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/wizard-table-f41572634ed049b68a9a1afebebdabd4
+  "Wooden Wheelbarrow" by Asylum Nox, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-wheelbarrow-48314bafaffc4593ba1d7a5af31810c6
+  "Occult books" by athanaso, CC BY 4.0
+      https://sketchfab.com/3d-models/occult-books-e2c8d4fc5ad04f258fe679861172ca85
+  "Broken Stone Floor | Tile Texture" by CATholic, CC BY 4.0
+      https://skfb.ly/p9pru
+  "Broken Tiles | Tile Texture" by CATholic, CC BY 4.0
+      https://skfb.ly/psU6Q
+  "Crushed Stone Ground | Tile Texture" by CATholic, CC BY 4.0
+      https://skfb.ly/pBIIn
+  "Rocky Dirt 02" by chrisg4919, CC BY 4.0
+      https://skfb.ly/onNZI
+  "old Suppressor" by Cinnamine3D, CC BY 4.0
+      https://sketchfab.com/3d-models/old-suppressor-bc186c0f44494475ab41da295af3697c
+  "Ancient Runestones" by cmzw, CC BY 4.0
+      https://skfb.ly/oysAq
+  "Gears" by Cécile Amstad, CC BY 4.0
+      https://sketchfab.com/3d-models/gears-2426c5d9478142789e08f0c0e170dc53
+  "Whaling harpoon" by Dark Soup, CC BY 4.0
+      https://sketchfab.com/3d-models/whaling-harpoon-882e75cb8c5540fa9e159723447c4778
+  "Steampunk Gear" by Darren McNerney 3D, CC BY 4.0
+      https://sketchfab.com/3d-models/steampunk-gear-816749e8e343492f9dab0cd94cd94507
+  "Lockpicking set" by Diccbudd, CC BY 4.0
+      https://sketchfab.com/3d-models/lockpicking-set-72de48b792774932894946cab2be6848
   "Ammo & healthbox" by DJMaesen, CC BY 4.0
       https://sketchfab.com/3d-models/ammo-healthbox-0195d3e483e94f68964bbfa1ebb5c6f5
   "Ammo box" by DJMaesen, CC BY 4.0
@@ -196,19 +374,279 @@ ASSET ATTRIBUTIONS
       https://sketchfab.com/3d-models/vents-166b894c533845bbb9d216526a512c2b
   "Wood walls" by DJMaesen, CC BY 4.0
       https://sketchfab.com/3d-models/wood-walls-597732332ee54076898345de1d82530d
+  "Medieval house" by DoniTodorov, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-house-a8ad9d2723444b1b8ac054c232e61f12
+  "Workshop laser pistol" by Eerik Arvidsson, CC BY 4.0
+      https://sketchfab.com/3d-models/workshop-laser-pistol-97ed2fadb0ec4885b575a9eb77c544e4
+  "Street lamp post" by Faheem Yusuf, CC BY 4.0
+      https://sketchfab.com/3d-models/street-lamp-post-82818c1deeb24b2fbe84ba6cc20f79ef
+  "Cargo Asset Set" by Feivelyn, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/cargo-asset-set-a55f3c989d644dfa8ed8113882bb8f47
+  "Industrial Set - Modular Pipes" by Feivelyn, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/industrial-set-modular-pipes-9b6e8e8c055846cd82c74655f0c2c540
+  "Simple bottle" by FunWithBlender, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/simple-bottle-0888108cfc1f4cb28d9e852e341edac4
+  "Victorian styled stone bridge" by FunWithBlender, CC BY-NC-ND 4.0
+      https://sketchfab.com/3d-models/victorian-styled-stone-bridge-d606dda134ec429da65222b0f9304927
+  "Medieval Lamp Post 💡" by Glowbox 3D, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-lamp-post-475f7f916c964948887a7f8b8f769da5
+  "Сutting board" by hamancha, CC BY 4.0
+      https://sketchfab.com/3d-models/utting-board-665aa05d24e54e3bb5d0f01ac52ce9ed
+  "Ultimate Rig Controller Shapes Collection" by Helindu, CC BY 4.0
+      https://sketchfab.com/3d-models/ultimate-rig-controller-shapes-collection-081fa905abf6429da37e2361efc726ab
+  "Siege Ballista" by Hjorskrim, CC BY 4.0
+      https://sketchfab.com/3d-models/siege-ballista-8ca1e906cb10447e81aca3b78472f5f8
+  "A simple medieval wooden bridge" by HolmHansen, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/a-simple-medieval-wooden-bridge-67e4f0d6d0dd41d6a4c2003fd0ed75cb
+  "Old house 3x2x1" by HolmHansen, CC BY 4.0
+      https://sketchfab.com/3d-models/old-house-3x2x1-e5f3638a3e7a4abbbde8ff035b136637
+  "Old house 3x4x2 with bay" by HolmHansen, CC BY 4.0
+      https://sketchfab.com/3d-models/old-house-3x4x2-with-bay-a19394073c9648c5ab72ec7ce6437af4
+  "Old paddle wheel" by HolmHansen, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/old-paddle-wheel-03e6b41e5aa84de1a2173b31e5be5530
+  "Old styled lamp" by HolmHansen, CC BY 4.0
+      https://sketchfab.com/3d-models/old-styled-lamp-83fdb40716bb4356bb13c73e05070c68
+  "Stone Arch" by Hvenix, CC BY 4.0
+      https://sketchfab.com/3d-models/stone-arch-a54dc19752cf4908aaa32ebf46cee13d
+  "Medieval Open Book 1" by J0Y, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-open-book-1-b30b6a9018f842e7b12622387979b0fa
+  "Medieval Open Book 2" by J0Y, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-open-book-2-3bbd0f6acc074ca29437cc14cee0990a
+  "Wooden Chair" by J0Y, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-chair-df4198bc5bc04371ac5e1361e7a02def
+  "Wooden Table" by J0Y, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-table-31ab9f9ad2fa425aa75e8bb76cad8fc1
+  "Fern Model" by jhb93, CC BY 4.0
+      https://sketchfab.com/3d-models/fern-model-9cb753e6285d4fb19b41f834aa7dd9ab
+  ""Keep Out" Signpost" by Jochon, CC BY 4.0
+      https://sketchfab.com/3d-models/keep-out-signpost-7598a84aebcf47a684dd83476550d5cd
+  "Sacrificial Altar" by Jochon, CC BY 4.0
+      https://sketchfab.com/3d-models/sacrificial-altar-2044bb250c864c76897949382062f865
+  "Puckle 1718" by Johnathon Goswick, CC BY 4.0
+      https://sketchfab.com/3d-models/puckle-1718-af6aa8bdecbb470a88b029118b915549
   "Steampunk Heat Lamp" by Jonathan Morris, CC BY 4.0
       https://sketchfab.com/3d-models/steampunk-heat-lamp-daa1df446d3a432daeb9412c807f3787
+  "3 Evil Rock Mountains with Cave (Stylized)" by Jungle Jim, CC BY 4.0
+      https://sketchfab.com/3d-models/3-evil-rock-mountains-with-cave-stylized-c41cba36d5dd48b1a07241c353689709
+  "Medieval house A" by Jungle Jim, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-house-a-d49ce0f5dfe540dc97793dd595a1de19
+  "Sci-fi Mega Castle by Jungle Jim" by Jungle Jim, CC BY 4.0
+      https://sketchfab.com/3d-models/sci-fi-mega-castle-by-jungle-jim-b1cd2b9ae975477b87ab180faf46e2b2
+  "Rusty Gears" by juttah, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/rusty-gears-9f30eec841734816b04ee808d96947a9
+  "Steam Engine Lowpoly" by Kaan Kırcalı, CC BY 4.0
+      https://sketchfab.com/3d-models/steam-engine-lowpoly-81474fc89f5e4e8a8dcdc43a2931d369
+  "Stone Arch" by KAI_DSGN, CC BY 4.0
+      https://skfb.ly/ouTp8
+  "Free lowpoly steampunk gears pack" by KapetS, CC BY 4.0
+      https://sketchfab.com/3d-models/free-lowpoly-steampunk-gears-pack-249b36110c7f42158d6420c17e5e6f76
+  "Forge" by Karosio, CC BY-NC-SA 4.0
+      https://sketchfab.com/3d-models/forge-c0461257aba249098bf154d58ce8a1b2
   "Medieval Chandelier" by Kevin.Popescu, CC BY 4.0
       https://sketchfab.com/3d-models/medieval-chandelier-dd8b8bd637b5420badb323d5ec82a948
+  "Grave Stone Collection" by Kigha, CC BY 4.0
+      https://sketchfab.com/3d-models/grave-stone-collection-216711532d5a4078b9c0d5020af01eb1
+  "Metal Ingot" by Kigha, CC BY 4.0
+      https://sketchfab.com/3d-models/metal-ingot-499a74a828dc42af9c2ceaa23069f6e0
+  "Old / Ancient Scroll" by Kigha, CC BY 4.0
+      https://sketchfab.com/3d-models/old-ancient-scroll-73e9333251c7490786f99e67beb41d6e
+  "Stylized old bricks (PBR material)" by kiksart, CC BY 4.0
+      https://skfb.ly/oxZzS
+  "Fantasy Chests Pack" by kumabeer, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/fantasy-chests-pack-9229d24e175643eb8926611abf7bbc06
+  "Stylized Crane" by Lluc Guardiolaa, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/stylized-crane-2e39806811f04680b3d2e72d163a6f61
+  "Water Tank" by Lluc Guardiolaa, CC BY-NC 4.0
+      https://sketchfab.com/3d-models/water-tank-17861134cf7049a9a3143169bf338ed4
+  "water tower" by Lora, CC BY 4.0
+      https://sketchfab.com/3d-models/water-tower-1c2f86dc8f794c85a91706d401d104db
   "medieval sword" by LowSeb, CC BY 4.0
       https://sketchfab.com/3d-models/medieval-sword-da574cba504e4b83a3293f3d3bd067fb
+  "Värntorn m/41" by LuddePudde, CC BY 4.0
+      https://sketchfab.com/3d-models/varntorn-m41-730792470b0d4395bd539aad6e538cef
+  "Old key" by luizgu3d, CC BY 4.0
+      https://sketchfab.com/3d-models/old-key-088dd8b9507243759fc2dee4812d91f7
+  "old boiler" by lulaa, CC BY 4.0
+      https://sketchfab.com/3d-models/old-boiler-376cab2e7b9c4434b047e5d2b7a77116
   "MOAI | Low Poly | Game-Ready" by lynnthefigs, CC BY 4.0
       https://sketchfab.com/3d-models/moai-low-poly-game-ready-e8821b6b54504268bd0ba2927fef9377
+  "Blue metal for car 2K" by Matthew Hartman, CC BY 4.0
+      https://skfb.ly/orHNv
+  "Rusted liquid storages" by maxpsr, CC BY 4.0
+      https://sketchfab.com/3d-models/rusted-liquid-storages-1d79acb10553424eb1dfda079af880cd
+  "Chest_11MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/chest-11mb-c02f78ad216f47859d3438d158de80d8
+  "Door -Wooden -Old - 8MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/door-wooden-old-8mb-4f1bfbd0ee154eac873cf9aa55e80ce8
+  "Door Wooden Old-18MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/door-wooden-old-18mb-d2709483c3e644ed8d3aaa4998b5a47c
+  "Door_ Metal_ Old" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/door--metal--old-92e4da30e63642aaa3ef252f615c4a9d
+  "Door_Wooden_Old -9MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/door-wooden-old-9mb-77815b3a55504037aa4641eb9650e9de
+  "Furniture Decor Sculpture_8MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/furniture-decor-sculpture-8mb-62e612dfc6064dc8847fe67d85a27079
+  "Ladder Wooden- 9 MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/ladder-wooden-9-mb-ac0f3a019aa94649bc9a24904e8be4b8
+  "Metal And Concrete Guardrail_8_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/metal-and-concrete-guardrail-8-mb-a50e5b5cddc74d618b29391168eaab8f
+  "Window_ Wooden_4_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/window--wooden-4-mb-60505a220aee482bb4e52359b4bfbfba
+  "Window_ Wooden_4_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/window--wooden-4-mb-75f04bd61c984a55bf4e7a12da6f3541
+  "Wooden Pier_22_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-pier-22-mb-5ef5b1a858f34583858c0b711d569573
+  "Wooden Stairs_16_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-16-mb-66807d89295d46fd80487706981842ba
+  "Wooden Stairs_21_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-21-mb-3c8dbec255b9447ca9a909ab9eefe244
+  "Wooden Stairs_4_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-4-mb-f1b0bd2f64b14aee8743677cff5fff98
+  "Wooden Stairs_4_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-4-mb-23977e60937d46878b77dfa2a14df235
+  "Wooden Stairs_4_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-4-mb-35dbc6cfde024d4cb8cecedcf33d8ff8
+  "Wooden Stairs_5_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-5-mb-56271a83e8ff487b84289e39a159d3c5
+  "Wooden Stairs_5_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-5-mb-569fda6e27a0477c96c12f51a1540f02
+  "Wooden Stairs_5_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-5-mb-8e17cf015c964190a8d3a173785af556
+  "Wooden Stairs_8_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-8-mb-db4b209e9e664048981cdcd315e61c4e
+  "Wooden Stairs_9_MB" by Mehdi Shahsavan, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-stairs-9-mb-21babf41821940649669e911ea3b2cb0
+  "Industrial Valve" by Miguel Ángel, CC BY 4.0
+      https://skfb.ly/6o9JZ
+  "Industrial Valve" by Miguel Ángel Jiménez, CC BY 4.0
+      https://sketchfab.com/3d-models/industrial-valve-cea67369ae50485c9f06ea44cb608b92
+  "Cobblestone Floor Texture" by morepolys, CC BY 4.0
+      https://skfb.ly/69Go8
+  "AVGB Cannon" by Murdoch3D, CC BY 4.0
+      https://sketchfab.com/3d-models/avgb-cannon-82f688ffd3ec4a0789536ff8e3f5806d
+  "Keys" by NameSsis, CC BY 4.0
+      https://sketchfab.com/3d-models/keys-a6212d48145a462f974571f5a6f6045f
+  "Old key made from copper and gold" by Navizena_Liarva, CC BY 4.0
+      https://skfb.ly/6ZWpJ
   "Crystal" by neutralize, CC BY 4.0
       https://sketchfab.com/3d-models/crystal-160ffb9d7baf4f7fab4c0e828e8e8585
+  "Great medieval defense cannon (1)" by Orpind, CC BY-NC-ND 4.0
+      https://skfb.ly/oQ9Nn
+  "Royal key (1)" by Orpind, CC BY-NC-ND 4.0
+      https://skfb.ly/ovXGp
+  "Wooden Bridge Pack" by padmadev_designs, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-bridge-pack-bbcda64fe4fa4af29edf096c6e039ae2
+  "Skull Gate" by Payam Tavakoli, CC BY 4.0
+      https://sketchfab.com/3d-models/skull-gate-f7cdefd622924116b82202e701e225f9
+  "10 2K Space PBR Textures - FREE" by Pedro B. Goulart, CC BY 4.0
+      https://skfb.ly/6REFu
+  "12 Old Books" by Pedro Belthori, CC BY 4.0
+      https://skfb.ly/orHnt
+  "12 Old Books" by Pedro Silva, CC BY 4.0
+      https://sketchfab.com/3d-models/12-old-books-d845597f22d8454cb9775dc8018bc5a8
+  "bloody sarcophagus" by persnetto, CC BY 4.0
+      https://sketchfab.com/3d-models/bloody-sarcophagus-92713a72968c4bc481074cb982488639
+  "Brazier" by persnetto, CC BY 4.0
+      https://sketchfab.com/3d-models/brazier-0ca02f79407448a5b37bf7983927390e
+  "Column" by persnetto, CC BY 4.0
+      https://sketchfab.com/3d-models/column-1cecd2f702d94837bf4b19bcb49fdf03
+  "sarcophagus" by persnetto, CC BY 4.0
+      https://sketchfab.com/3d-models/sarcophagus-72e6ec7290f24ceaa034f4bb79a0bf90
+  "Wall Mounted Torch" by persnetto, CC BY 4.0
+      https://sketchfab.com/3d-models/wall-mounted-torch-9727602bdd334c8ba3e3ea8f2102336f
+  "Medieval Cart" by Peter Nox, CC BY 4.0
+      https://skfb.ly/otJGo
+  "The wandering smith" by Peter Nox, CC BY 4.0
+      https://skfb.ly/oCstR
+  "Blacksmith Anvil (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/blacksmith-anvil-game-ready-asset-e63f1154ee0b41f8a797db683526142a
+  "Blacksmith Ingots (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/blacksmith-ingots-game-ready-asset-6ea0ab1141de40d68db5bcdccdb91d68
+  "Firewood Pile (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/firewood-pile-game-ready-asset-393e8b83dfdc455fa4f03dbd4f116e0c
+  "Gold Chalice (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/gold-chalice-game-ready-asset-f6eb9d3174064b88a28b660b991cb0c1
+  "Lamp Post (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/lamp-post-game-ready-asset-9223bd0910944d639e347549a7b327e3
+  "Log pile (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/log-pile-game-ready-asset-0bad9fd158ab4cc187857609f710a440
+  "Log Wall (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/log-wall-game-ready-asset-788e9d67d80a4f66bb007605163abf60
+  "Pirate Coin (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/pirate-coin-game-ready-asset-7f5bd42a45164a64a20a39a8c37befb5
+  "Potion Health Elixir (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/potion-health-elixir-game-ready-asset-84229f5d566e4ccdbd73d54f43c07bd8
+  "Potion Mana Elixir (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/potion-mana-elixir-game-ready-asset-7a1f76f038534873a6a7fe631df2ca08
+  "Potion Poison Elixir (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/potion-poison-elixir-game-ready-asset-d6922ab35d474c7e9c3e12c9e684bcf1
+  "Potion Stamina Elixir (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/potion-stamina-elixir-game-ready-asset-e0553a7a9af54ff6a4abcc00307ae7f8
+  "Wood Planks Pile (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/wood-planks-pile-game-ready-asset-a798674649ba4a46a015ff1c783a7e0c
+  "Wooden Barrel Keg (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-barrel-keg-game-ready-asset-0c6adc0389d346d39bb38683da516e7a
+  "Wooden Pillory (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-pillory-game-ready-asset-45692b99588a425394ff5f036a19433d
+  "Wooden Table (game ready asset)" by Pixel Life, CC BY 4.0
+      https://sketchfab.com/3d-models/wooden-table-game-ready-asset-4618e56258e54e259a617f38be5b094a
+  "Antique Iron Safe" by pixelgrapher, CC BY 4.0
+      https://sketchfab.com/3d-models/antique-iron-safe-196cf0d3d5094b50874dbf51064a7d3e
+  "Old Machine" by re1monsen, CC BY 4.0
+      https://sketchfab.com/3d-models/old-machine-2cd85a013c69451781fb207b5c2f3e22
+  "Gear Low-poly Free" by Ruslan Malovsky, CC BY 4.0
+      https://sketchfab.com/3d-models/gear-low-poly-free-44a720424b444d419264cf39a2e8fa23
   "Hanging Light" by s4306270, CC BY 4.0
       https://sketchfab.com/3d-models/hanging-light-d7ebaf7437274376ad2609a6323ad534
-  "Scifi Gun" by Slav92, CC BY 4.0
-      https://sketchfab.com/3d-models/scifi-gun-7d5065a2ee0b44cf97aa560ed3c3b1fa
+  "Medieval House" by Saar Designer, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-house-f7b677a3db09449984c0f7bee5eb179e
+  "neogothical pier architectural asset pack" by Samuel Francis Johnson (Oneironauticus), CC BY 4.0
+      https://sketchfab.com/3d-models/neogothical-pier-architectural-asset-pack-fe0c11a87f1d404baa5b6156ea885356
+  "Old Bookshelf" by Sanzid, CC BY 4.0
+      https://sketchfab.com/3d-models/old-bookshelf-3f572626cc8242e4b808ecb5d832eaff
+  "Rusty Petrol Generator" by Showdoze, CC BY 4.0
+      https://sketchfab.com/3d-models/rusty-petrol-generator-f02b85c8698e48ab9b1c6845fab57c23
+  "Skull Gate" by Siamak Tavakoli, CC BY 4.0
+      https://skfb.ly/opyGZ
+  "Portal Frame" by soidev, CC BY 4.0
+      https://sketchfab.com/3d-models/portal-frame-da34b37a224e4e49b307c0b17a50af2c
+  "Substance Designer - Old Wood" by soidev, CC BY 4.0
+      https://skfb.ly/6xv9y
+  "Low-Poly Arrow v2.0" by Teslov, CC BY 4.0
+      https://sketchfab.com/3d-models/low-poly-arrow-v20-7a8542971fd0460aaae5bdd24790881b
+  "Old Key" by TheFalkonett, CC BY 4.0
+      https://sketchfab.com/3d-models/old-key-d846b203f4754ee3825e8c4c76d21b21
+  "Barrels!" by TooManyDemons, CC BY 4.0
+      https://sketchfab.com/3d-models/barrels-1009f5c51391437e9ed2b97f04b9af31
+  "Crumbling Stone Caskets (Unity, UE4)" by TooManyDemons, CC BY 4.0
+      https://sketchfab.com/3d-models/crumbling-stone-caskets-unity-ue4-73717d8ca4c44fd994c7c21583f39aae
+  "Substance Material: DarkMetal_Panels" by TooManyDemons, CC BY 4.0
+      https://skfb.ly/6xpLF
+  "Furnace" by Tronin Dmitry, CC BY 4.0
+      https://sketchfab.com/3d-models/furnace-64f344213c084424ba438875e62bd452
+  "Magic Key" by unfa, CC BY 4.0
+      https://sketchfab.com/3d-models/magic-key-bd55b399a34e4c08af84e214959e1dc8
+  "antique table" by Viktor.Zhuravlev, CC BY 4.0
+      https://sketchfab.com/3d-models/antique-table-dd87fbbae3c4481fb10c26a2546a99e1
+  "Taran" by Viktor.Zhuravlev, CC BY 4.0
+      https://sketchfab.com/3d-models/taran-0c0a0b95c01549d4944b6f3eb72a5589
+  "antique table" by Viktor_, CC BY 4.0
+      https://skfb.ly/oPPAp
+  "stone table" by Viktor_, CC BY 4.0
+      https://sketchfab.com/3d-models/stone-table-aa45dee27278483895f225443235eb61
+  "Gravel Stones" by Vladislav, CC BY 4.0
+      https://skfb.ly/6YF9X
+  "Medieval house" by Young_Wizard, CC BY 4.0
+      https://sketchfab.com/3d-models/medieval-house-4ec56df1c24d422ea85d1cfbf21bbe8c
+  "KV-2 heavy tank 1940" by Yury Misiyuk, CC BY 4.0
+      https://sketchfab.com/3d-models/kv-2-heavy-tank-1940-ed4ce3da390e4aa6bddb0c7507fa93cd
+  "Living Flesh Blob - Free Organic Horror Asset" by Yury Misiyuk, CC BY 4.0
+      https://sketchfab.com/3d-models/living-flesh-blob-free-organic-horror-asset-6357bbc094d54cf5ba150ef2951b3750
+  "Old wooden chest" by Yury Misiyuk, CC BY 4.0
+      https://sketchfab.com/3d-models/old-wooden-chest-45f93c78e5174036801bfb535c139ac7
   "Oiiaioooooiai Cat" by Zhuier, CC BY 4.0
       https://sketchfab.com/3d-models/oiiaioooooiai-cat-30d27bf7fb224849b76e208a6eccdb36
+  "Fern" by zvanstone, CC BY 4.0
+      https://sketchfab.com/3d-models/fern-0773992894ef4747b94f03e6eb69d620
+  "Old key made from copper and gold" by Навіжена Лярва, CC BY 4.0
+      https://sketchfab.com/3d-models/old-key-made-from-copper-and-gold-d2e1aa2d2b4b424282d3b643fc8169cf

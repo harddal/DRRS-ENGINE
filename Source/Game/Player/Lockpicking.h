@@ -33,6 +33,10 @@
 //   FALSE     stiff, and clicks at the line like the binding pin, but never sets:
 //             it drops back. Costs time, never wear.
 //
+// An IMPOSSIBLE lock is one of difficulty 1, whatever it was given, whose last real
+// pin clicks like any other and then lets go. Nothing on screen says so. Slips and
+// security pins still do what they do to any other lock.
+//
 // The lock itself is described by its pin count, its difficulty and three numbers:
 // a SEED, which fixes the pin heights, which pins are tricks and the order the
 // others bind in, how many are SET, which is always a prefix of that order, and its
@@ -65,13 +69,13 @@ namespace Lockpicking
 
 	// False if the player has no pick, is busy, the lock is already broken, or the
 	// entity has no script to report to. difficulty is 0 (wide window) to 1
-	// (narrow). An indestructible lock never wears.
+	// (narrow). An indestructible lock never wears. An impossible one never opens.
 	bool begin(entityid lock, int pins, float difficulty, int seed, int setPins,
-	           float wear, bool indestructible);
+	           float wear, bool indestructible, bool impossible);
 
 	// A new lock attached to nothing, no pick needed. It can break like any other.
 	// For the 'lockpick' console command.
-	bool beginPractice(int pins, float difficulty);
+	bool beginPractice(int pins, float difficulty, bool impossible);
 
 	// Backs out, keeping the pins set. Safe to call when nothing is being picked.
 	void cancel(const char* why);
@@ -92,8 +96,8 @@ namespace Lockpicking
 	extern int g_autoPlay;
 
 	// Thousands of simulated locks, no player needed: a careful hand must always
-	// open them, a rough one must slip, and an indestructible lock must never
-	// break. Reports times and how many locks a rough hand breaks, for tuning.
+	// open them, a rough one must slip, an indestructible lock must never break,
+	// and an impossible one must never open. Reports times and how many locks a rough hand breaks, for tuning.
 	std::string selfTest();
 
 	// ---- Tuning ---------------------------------------------------------------

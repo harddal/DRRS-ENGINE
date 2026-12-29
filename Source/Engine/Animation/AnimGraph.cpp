@@ -1,5 +1,6 @@
 #include "Engine/Animation/AnimGraph.h"
 
+#include "Engine/Animation/SkeletonTopology.h"
 #include "Engine/World/Components/MeshComponent.h"
 
 #include "spdlog/spdlog.h"
@@ -106,6 +107,29 @@ bool AnimGraph::bind(MeshComponent& mc)
     // the pass then does nothing, which is the right failure for a correction.
     m_footIK.bind(skinned);
     m_footIK.reset();
+
+    m_rootJoint = -1;
+    {
+        SkeletonTopology topology;
+        if (topology.bind(skinned))
+            m_rootJoint = topology.find("Hips");
+
+        if (m_rootJoint >= 0)
+        {
+            m_rootParent.makeIdentity();
+            m_rootParentInv.makeIdentity();
+
+            const int parent = topology.parent(static_cast<u32>(m_rootJoint));
+            if (parent >= 0)
+            {
+                std::vector<core::matrix4> rest;
+                topology.restGlobals(rest);
+                m_rootParent = rest[parent];
+                if (!m_rootParent.getInverse(m_rootParentInv))
+                    m_rootJoint = -1;
+            }
+        }
+    }
 
     m_node    = mc.node;
     m_skinned = skinned;
@@ -249,6 +273,9 @@ void AnimGraph::retireSlot(Slot& s)
     s.touched = false;
     s.state   = -1;
     s.share   = 0.0f;
+
+    s.rootMotion = false;
+    s.rootLift   = 1.0f;
 }
 
 // Find the slot in 'state' already playing this segment, or take a free one.
@@ -338,6 +365,8 @@ bool AnimGraph::play(MeshComponent& mc, const char* clipName,
     s.phaseOffset = -1.0f;
     s.reverse     = false;
     s.synced      = false;
+    s.rootMotion  = false;
+    s.rootLift    = 1.0f;
     s.active      = true;
     s.touched     = true;
 
@@ -427,6 +456,8 @@ bool AnimGraph::playBlend(MeshComponent& mc, const AnimBlendEntry* entries, int 
         {
             s.player = AnimClipPlayer();
             s.player.play(begin, end, true, 1.0f);
+            s.rootMotion = false;
+            s.rootLift   = 1.0f;
         }
 
         s.clipName    = entry.clip;
@@ -738,6 +769,11 @@ void AnimGraph::update(float seconds)
                          s.player.loop,
                          s.pose);
 
+        // Before the blend, so a cross-fade mixes two poses that both stand on
+        // the entity rather than dragging the body between two places.
+        if (s.rootMotion)
+            stripRootMotion(s);
+
         if (!haveAny)
         {
             m_pose.joints = s.pose.joints;
@@ -835,6 +871,92 @@ void AnimGraph::update(float seconds)
     // before its own skinMesh(), which is what makes it safe when several nodes
     // share one cached CSkinnedMesh.
     m_node->setExternalPose(m_pose.joints);
+}
+
+// ---------------------------------------------------------------------------
+// Root motion
+// ---------------------------------------------------------------------------
+
+void AnimGraph::setRootMotion(bool extract, float lift)
+{
+    const int i = dominantSlot();
+    if (i < 0)
+        return;
+
+    m_slots[i].rootMotion = extract;
+    m_slots[i].rootLift   = lift;
+}
+
+core::vector3df AnimGraph::rootOffset(float meshFrame) const
+{
+    const int i = dominantSlot();
+    if (i < 0 || m_rootJoint < 0 || !m_skinned)
+        return core::vector3df();
+
+    const Slot& s = m_slots[i];
+    return rootPosition(s, meshFrame) - rootPosition(s, static_cast<float>(s.player.begin));
+}
+
+// The root joint's mesh-space position at a frame, read straight from its keys.
+// Only the keys inside the range being played count, as in AnimSampler: every
+// clip shares one timeline, and the next key along may belong to another clip.
+core::vector3df AnimGraph::rootPosition(const Slot& s, float meshFrame) const
+{
+    const float first = static_cast<float>(s.player.begin);
+    const float last  = static_cast<float>(s.player.end);
+    const float frame = core::clamp(meshFrame, first, last);
+
+    const scene::ISkinnedMesh::SJoint* joint =
+        m_skinned->getAllJoints()[m_rootJoint]->getAnimationSource();
+    const core::array<scene::ISkinnedMesh::SPositionKey>& keys = joint->PositionKeys;
+
+    int before = -1;
+    int after  = -1;
+    for (u32 k = 0; k < keys.size(); ++k)
+    {
+        if (keys[k].frame < first) continue;
+        if (keys[k].frame > last)  break;
+
+        if (keys[k].frame <= frame)
+        {
+            before = static_cast<int>(k);
+        }
+        else
+        {
+            after = static_cast<int>(k);
+            break;
+        }
+    }
+
+    if (before < 0) before = after;
+    if (after < 0)  after  = before;
+    if (before < 0)
+        return core::vector3df();
+
+    core::vector3df p = keys[before].position;
+    const float span = keys[after].frame - keys[before].frame;
+    if (span > 0.0f)
+        p = core::lerp(p, keys[after].position, (frame - keys[before].frame) / span);
+
+    m_rootParent.transformVect(p);
+    return p;
+}
+
+// Put the hips back over the entity and leave their height, scaled above the
+// first frame's by rootLift.
+void AnimGraph::stripRootMotion(Slot& s) const
+{
+    if (m_rootJoint < 0 || static_cast<u32>(m_rootJoint) >= s.pose.size())
+        return;
+
+    const core::vector3df start  = rootPosition(s, static_cast<float>(s.player.begin));
+    const core::vector3df offset = rootPosition(s, s.player.cursor) - start;
+
+    core::vector3df p = start;
+    p.Y += (offset.Y > 0.0f) ? offset.Y * s.rootLift : offset.Y;
+
+    m_rootParentInv.transformVect(p);
+    s.pose.joints[m_rootJoint].Position = p;
 }
 
 void AnimGraph::release()

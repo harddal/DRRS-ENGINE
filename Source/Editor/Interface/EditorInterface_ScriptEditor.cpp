@@ -83,9 +83,9 @@ static const TextEditor::Palette& ascPalette()
         p[static_cast<size_t>(TextEditor::Color::identifier)]				 = IM_COL32(0xC0, 0xC0, 0xC0, 255);
         p[static_cast<size_t>(TextEditor::Color::knownIdentifier)]			 = IM_COL32(0x80, 0x80, 0xFF, 255);
         p[static_cast<size_t>(TextEditor::Color::comment)]					 = IM_COL32(0x00, 0x80, 0x00, 255);
-        p[static_cast<size_t>(TextEditor::Color::background)]				 = IM_COL32(0x1E, 0x1E, 0x1E, 255);
+        p[static_cast<size_t>(TextEditor::Color::background)]				 = IM_COL32(0x12, 0x12, 0x13, 255);
         p[static_cast<size_t>(TextEditor::Color::cursor)]					 = IM_COL32(0xE0, 0xE0, 0xE0, 255);
-        p[static_cast<size_t>(TextEditor::Color::selection)]				 = IM_COL32(0x20, 0x60, 0xA0, 255);
+        p[static_cast<size_t>(TextEditor::Color::selection)]				 = IM_COL32(0x4E, 0x43, 0x2C, 255);
         p[static_cast<size_t>(TextEditor::Color::whitespace)]				 = IM_COL32(0x50, 0x50, 0x50, 255);
         p[static_cast<size_t>(TextEditor::Color::matchingBracketBackground)] = IM_COL32(0x46, 0x46, 0x46, 255);
         p[static_cast<size_t>(TextEditor::Color::matchingBracketActive)]	 = IM_COL32(0x8C, 0x8C, 0x8C, 255);

@@ -2,6 +2,7 @@
 
 #include "Engine/Engine.h"
 #include "Utility/Utility.h"
+#include "Utility/EngineVersion.h"
 #include "Editor/ImGuiLogSink.h"
 
 #ifdef NDEBUG
@@ -51,6 +52,9 @@ Application::Application(const std::string& name, const std::string& args) : m_r
 #endif
     m_log->flush_on(spdlog::level::warn);
     spdlog::flush_every(std::chrono::seconds(1));
+
+    // First line of every log, so a log from another PC says which build wrote it.
+    spdlog::info("DRRS Engine {}", EngineVersion::summary());
 
     SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG {
         spdlog::default_logger()->flush();

@@ -541,6 +541,9 @@ void MainMenu::Draw(bool is_ingame_menu)
 				// warning vanished exactly when it had just become true.
 				ImGui::TextDisabled("    Changing this needs a restart to take effect");
 			}
+
+			ImGui::SliderFloat("Prop Draw Distance", &render.propCullDistance, 0.0f, 200.0f,
+							   render.propCullDistance > 0.0f ? "%.0f m" : "No limit");
 			ImGui::Spacing();
 			ImGui::Spacing();
 			ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.80f, 0.42f, 0.08f, 1.00f));

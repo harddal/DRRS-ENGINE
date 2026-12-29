@@ -15,6 +15,7 @@
 #include "Game/Components.h"
 #include "Engine/Prop/PropManager.h"
 #include "Engine/Resource/MaterialLibrary.h"
+#include "Editor/EntityVisual.h"
 #include "Editor/PropIconCache.h"
 #include "Editor/SpawnDragDrop.h"
 
@@ -1321,6 +1322,7 @@ static void s_collectPropMeshPaths(const PropMeshFolder& folder, std::vector<std
 void EditorInterface::loadEntityList()
 {
 	m_entityList.clear();
+	EntityVisual::invalidate();	// re-read edited .ent files too
 
 	recursive_directory_iterator it("content/entity/"), end;
 
@@ -1455,101 +1457,215 @@ void EditorInterface::draw_window_spawn_entity()
 		m_hasLoadedEntityList = true;
 	}
 
-	ImGui::SetNextWindowSize(DPI_SCALED_IMVEC2(250, 500), ImGuiCond_FirstUseEver);
-	if (ImGui::Begin("Entity Spawn Menu", &m_windowData.draw_window_spawn_entity))
+	ImGui::SetNextWindowSize(DPI_SCALED_IMVEC2(420, 560), ImGuiCond_FirstUseEver);
+	if (!ImGui::Begin("Entity Spawn Menu", &m_windowData.draw_window_spawn_entity))
 	{
-		static char s_spawn_filter[128] = "";
-		float refreshW = ImGui::CalcTextSize("Refresh").x + ImGui::GetStyle().FramePadding.x * 2.f;
-		ImGui::SetNextItemWidth(-refreshW - ImGui::GetStyle().ItemSpacing.x);
-		ImGui::InputTextWithHint("##spawn_filter", "Filter...", s_spawn_filter, sizeof(s_spawn_filter));
-		ImGui::SameLine();
-		if (ImGui::Button("Refresh"))
-			loadEntityList();
-		ImGui::Separator();
-		ImGui::TextDisabled("Click to place at the origin, or drag into the 3D view.");
-		ImGui::Separator();
+		ImGui::End();
+		return;
+	}
 
-		if (s_spawn_filter[0] != '\0')
+	const float dpi = RenderManager::Get()->getConfiguration().dpi_scale;
+
+	static char  s_spawn_filter[128] = "";
+	static float s_entityIconSize    = 96.0f;	// 0 == list mode (no icons)
+
+	enum { SHOW_ALL, SHOW_MODELS, SHOW_MARKERS };
+	static int   s_entityShow        = SHOW_ALL;
+
+	float refreshW = ImGui::CalcTextSize("Refresh").x + ImGui::GetStyle().FramePadding.x * 2.f;
+	ImGui::SetNextItemWidth(-refreshW - ImGui::GetStyle().ItemSpacing.x);
+	ImGui::InputTextWithHint("##spawn_filter", "Filter...", s_spawn_filter, sizeof(s_spawn_filter));
+	ImGui::SameLine();
+	if (ImGui::Button("Refresh"))
+		loadEntityList();
+
+	ImGui::RadioButton("All", &s_entityShow, SHOW_ALL);
+	ImGui::SameLine();
+	ImGui::RadioButton("Models", &s_entityShow, SHOW_MODELS);
+	ImGui::SetItemTooltip("Entities with a MeshComponent.");
+	ImGui::SameLine();
+	ImGui::RadioButton("Markers", &s_entityShow, SHOW_MARKERS);
+	ImGui::SetItemTooltip("Entities without a model: lights, logic, sounds, zones...\n"
+	                      "They show their editor sprite or debug shape.");
+
+	const int queued = PropIconCache::pending();
+	if (queued > 0)
+	{
+		ImGui::SameLine();
+		ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.31f, 1.0f), "baking %d...", queued);
+		if (ImGui::IsItemHovered() && !PropIconCache::currentJob().empty())
+			ImGui::SetTooltip("%s", PropIconCache::currentJob().c_str());
+	}
+
+	ImGui::SetNextItemWidth(-1.0f);
+	ImGui::SliderFloat("##entityIconSize", &s_entityIconSize, 0.0f, 128.0f,
+	                   s_entityIconSize < 1.0f ? "name list" : "icons: %.0f px");
+	ImGui::SetItemTooltip("Drag to 0 for a plain name list instead of icons.");
+
+	ImGui::TextDisabled("Click to place at the origin, or drag into the 3D view.");
+	ImGui::Separator();
+	ImGui::BeginChild("##entityScroll", ImVec2(0, 0), false);
+
+	auto leafName = [](const std::string& path)
+	{
+		return path.substr(path.find_last_of('\\') + 1);
+	};
+
+	// One entry: the widget, its drag source, context menu and tooltip. iconSize
+	// 0 draws the plain name button of list mode.
+	auto drawEntry = [&](const std::string& path, float iconSize)
+	{
+		const EntityVisual::Info& info = EntityVisual::get(path);
+		const std::string leaf = leafName(path);
+
+		ImGui::PushID(path.c_str());
+		ImGui::BeginGroup();
+
+		unsigned int glTex = 0;
+		bool clicked;
+		if (iconSize <= 0.0f)
 		{
-			for (const auto& path : m_entityList)
-			{
-				std::string filename = path.substr(path.find_last_of('\\') + 1);
-				bool match = false;
-				const char* haystack = filename.c_str();
-				const char* needle   = s_spawn_filter;
-				for (; *haystack; ++haystack)
-				{
-					if (tolower((unsigned char)*haystack) == tolower((unsigned char)*needle))
-					{
-						const char* h = haystack, *n = needle;
-						while (*h && *n && tolower((unsigned char)*h) == tolower((unsigned char)*n)) { ++h; ++n; }
-						if (!*n) { match = true; break; }
-					}
-				}
-				if (!match) continue;
-				ImGui::PushID(path.c_str());
-				const bool clicked = ImGui::Button(filename.c_str());
-				// Immediately after the widget: both this and any context menu
-				// read the last-item id.
-				SpawnDragDrop::beginEntitySource(path, filename);
-				if (clicked)
-				{
-					WorldManager::Get()->spawnEntity(_asset_ent(path));
-					g_sceneInteractor.selectNewSpawnedEntityNextFrame();
-				}
-				ImGui::PopID();
-			}
+			clicked = ImGui::Button(leaf.c_str());
 		}
 		else
 		{
-
-		std::vector<std::string> folder;
-
-		bool cont = false;
-		for (const auto& path : m_entityList)
-		{
-			for (const auto& subpath : folder)
+			glTex = info.meshMissing ? 0 : EntityVisual::iconFor(info);
+			if (glTex)
 			{
-				if (path.substr(0, path.find_first_of('\\')) == subpath)
-				{
-					cont = true;
-
-					break;
-				}
-
-				cont = false;
+				// Some editor sprites are solid black and some solid white; both
+				// read on mid grey, and black is lost on the bare button.
+				const ImVec4 backing = info.kind == EntityVisual::Kind::SPRITE
+					? ImVec4(0.38f, 0.40f, 0.45f, 1.0f) : ImVec4(0, 0, 0, 0);
+				clicked = ImGui::ImageButton("##icon",
+					ImTextureRef((ImTextureID)(uintptr_t)glTex),
+					ImVec2(iconSize, iconSize), ImVec2(0, 0), ImVec2(1, 1), backing,
+					ImVec4(info.tint[0], info.tint[1], info.tint[2], 1.0f));
 			}
-
-			if (!cont)
+			else
 			{
-				folder.emplace_back(path.substr(0, path.find_first_of('\\')));
-			}
-		}
-
-		for (const auto& subpath : folder)
-		{
-			if (ImGui::CollapsingHeader(subpath.c_str()))
-			{
-				for (const auto& path : m_entityList)
-				{
-					if (path.substr(0, path.find_first_of('\\')) == subpath)
-					{
-						const std::string leaf = path.substr(path.find_last_of('\\') + 1);
-						ImGui::PushID(path.c_str());
-						const bool clicked = ImGui::Button(leaf.c_str());
-						SpawnDragDrop::beginEntitySource(path, leaf);
-						if (clicked)
-						{
-							WorldManager::Get()->spawnEntity(_asset_ent(path));
-							g_sceneInteractor.selectNewSpawnedEntityNextFrame();
-						}
-						ImGui::PopID();
-					}
-				}
+				// Same outer size as an ImageButton, so the grid stays aligned.
+				// Still clickable: a missing icon never blocks placing it.
+				const ImVec2 pad = ImGui::GetStyle().FramePadding;
+				const char* text = info.meshMissing                          ? "missing\nmesh"
+				                 : info.kind == EntityVisual::Kind::NONE     ? "no\nmodel"
+				                 : info.kind == EntityVisual::Kind::SPRITE   ? "missing\nsprite"
+				                                                             : "...";
+				clicked = ImGui::Button(text, ImVec2(iconSize + pad.x * 2.0f, iconSize + pad.y * 2.0f));
 			}
 		}
-		} // else (no filter)
+
+		// Immediately after the widget: this and the context menu both read the
+		// last-item id.
+		SpawnDragDrop::beginEntitySource(path, leaf, glTex);
+
+		if (!info.iconKey.empty() && ImGui::BeginPopupContextItem("##iconCtx"))
+		{
+			ImGui::TextDisabled("%s", path.c_str());
+			ImGui::Separator();
+			if (ImGui::MenuItem("Re-render icon"))
+				PropIconCache::requestRebake(info.iconKey);
+			ImGui::EndPopup();
+		}
+
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::BeginTooltip();
+			ImGui::TextUnformatted(path.c_str());
+			if (info.kind == EntityVisual::Kind::MESH)
+				ImGui::TextDisabled("%s", info.meshPath.c_str());
+			if (info.meshMissing)
+				ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "The mesh file does not exist.");
+			ImGui::EndTooltip();
+		}
+
+		if (iconSize > 0.0f)
+		{
+			ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + iconSize);
+			ImGui::TextUnformatted(leaf.c_str());
+			ImGui::PopTextWrapPos();
+		}
+
+		ImGui::EndGroup();
+		ImGui::PopID();
+
+		if (clicked)
+		{
+			WorldManager::Get()->spawnEntity(_asset_ent(path));
+			g_sceneInteractor.selectNewSpawnedEntityNextFrame();
+		}
+	};
+
+	auto drawEntries = [&](const std::vector<std::string>& paths)
+	{
+		if (s_entityIconSize < 1.0f)
+		{
+			for (const auto& path : paths)
+				drawEntry(path, 0.0f);
+			return;
+		}
+
+		const float iconSize = s_entityIconSize * dpi;
+		const float cellPad  = 10.0f * dpi;
+		const float cellW    = iconSize + ImGui::GetStyle().FramePadding.x * 2.0f + cellPad;
+
+		int columns = static_cast<int>((ImGui::GetContentRegionAvail().x + cellPad) / cellW);
+		if (columns < 1) columns = 1;
+
+		// Laid out by explicit X so a long name cannot push its row out of line.
+		const float startX = ImGui::GetCursorPosX();
+		int col = 0;
+		for (const auto& path : paths)
+		{
+			if (col > 0)
+				ImGui::SameLine(startX + col * cellW);
+			drawEntry(path, iconSize);
+			col = (col + 1) % columns;
+		}
+	};
+
+	auto lower = [](std::string s)
+	{
+		for (char& c : s) c = static_cast<char>(tolower((unsigned char)c));
+		return s;
+	};
+	const std::string needle = lower(s_spawn_filter);
+
+	// Bucket what passes the filters by top-level folder, folders in list order.
+	// Within a folder the entities with a model come first.
+	std::vector<std::string> folderOrder;
+	std::unordered_map<std::string, std::pair<std::vector<std::string>, std::vector<std::string>>> folders;
+	for (const auto& path : m_entityList)
+	{
+		if (!needle.empty() && lower(leafName(path)).find(needle) == std::string::npos)
+			continue;
+
+		const bool isModel = EntityVisual::get(path).kind == EntityVisual::Kind::MESH;
+		if ((s_entityShow == SHOW_MODELS && !isModel) || (s_entityShow == SHOW_MARKERS && isModel))
+			continue;
+
+		const std::string folder = path.substr(0, path.find_first_of('\\'));
+		if (!folders.count(folder))
+			folderOrder.push_back(folder);
+		auto& bucket = folders[folder];
+		(isModel ? bucket.first : bucket.second).push_back(path);
 	}
+
+	std::vector<std::string> matches;
+	for (const auto& folder : folderOrder)
+	{
+		auto& bucket = folders[folder];
+		std::vector<std::string> paths = std::move(bucket.first);
+		paths.insert(paths.end(), bucket.second.begin(), bucket.second.end());
+
+		if (!needle.empty())
+			matches.insert(matches.end(), paths.begin(), paths.end());	// one flat grid
+		else if (ImGui::CollapsingHeader(folder.c_str()))
+			drawEntries(paths);
+	}
+	if (!needle.empty())
+		drawEntries(matches);
+
+	ImGui::EndChild();
 	ImGui::End();
 }
 

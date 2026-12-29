@@ -749,7 +749,7 @@ void RagdollSystem::step(f32 dtMs)
 
     // Water zones are owned by the game layer; WorldManager already depends on
     // it, and so does PhysicsSystem's prop buoyancy, which this mirrors.
-    static const std::vector<std::pair<core::vector3df, core::vector3df>> s_noZones;
+    static const std::vector<WaterZone> s_noZones;
     const auto& zones = WorldManager::Get() ? WorldManager::Get()->gameplaySystem()->waterZones() : s_noZones;
 
     for (auto& r : m_ragdolls)

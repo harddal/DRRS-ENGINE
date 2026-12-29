@@ -1230,6 +1230,7 @@ IMPLEMENTING SUPPORT for ImGuiBackendFlags_RendererHasTextures:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "imgui_skin.h"     // ENGINE PATCH
 
 // System includes
 #include <stdio.h>      // vsnprintf, sscanf, printf
@@ -4043,7 +4044,10 @@ void ImGui::RenderFrame(ImVec2 p_min, ImVec2 p_max, ImU32 fill_col, bool borders
 {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
-    window->DrawList->AddRectFilled(p_min, p_max, fill_col, rounding);
+    if (GImGuiSkin && GImGuiSkin->Field && rounding > 0.0f) // ENGINE PATCH
+        GImGuiSkin->Field(window->DrawList, p_min, p_max, fill_col, rounding);
+    else
+        window->DrawList->AddRectFilled(p_min, p_max, fill_col, rounding);
     const float border_size = g.Style.FrameBorderSize;
     if (borders && border_size > 0.0f)
     {
@@ -7573,6 +7577,8 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
             if (window->ViewportOwned)
                 title_bar_col |= IM_COL32_A_MASK; // No alpha
             window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, window_rounding, ImDrawFlags_RoundCornersTop);
+            if (GImGuiSkin && GImGuiSkin->TitleBar) // ENGINE PATCH
+                GImGuiSkin->TitleBar(window->DrawList, title_bar_rect.Min, title_bar_rect.Max, title_bar_is_highlight);
         }
 
         // Menu bar
@@ -19525,6 +19531,8 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
     ImU32 title_bar_col = GetColorU32(host_window->Collapsed ? ImGuiCol_TitleBgCollapsed : is_focused ? ImGuiCol_TitleBgActive : ImGuiCol_TitleBg);
     ImDrawFlags rounding_flags = CalcRoundingFlagsForRectInRect(title_bar_rect, host_window->Rect(), g.Style.DockingSeparatorSize);
     host_window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, host_window->WindowRounding, rounding_flags);
+    if (GImGuiSkin && GImGuiSkin->TitleBar) // ENGINE PATCH
+        GImGuiSkin->TitleBar(host_window->DrawList, title_bar_rect.Min, title_bar_rect.Max, is_focused);
 
     // Docking/Collapse button
     if (has_window_menu_button)

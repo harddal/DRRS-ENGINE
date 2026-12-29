@@ -178,9 +178,9 @@ namespace
 		return false;
 	}
 
-	const std::vector<std::pair<vector3df, vector3df>>& waterZones()
+	const std::vector<WaterZone>& waterZones()
 	{
-		static const std::vector<std::pair<vector3df, vector3df>> s_none;
+		static const std::vector<WaterZone> s_none;
 
 		auto* world = WorldManager::Get();
 		if (!world)

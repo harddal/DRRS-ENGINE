@@ -124,11 +124,23 @@ protected:
 	{
 		core::stringc name;
 		GLenum type;
+		// ENGINE FORK #13: see findUniform() / valueChanged()
+		u32 hash;
+		GLint location;
+		u32 valueBytes;		//!< bytes of 'value' the program holds; 0 = unknown
+		u8 value[64];		//!< up to one mat4; anything larger is always sent
 	};
+
+	// ENGINE FORK #13
+	void indexUniforms();
+	s32 findUniform(const c8* name) const;
+	GLint uniformLocation(u32 index, const c8* name) const;
+	bool valueChanged(u32 index, const void* data, u32 bytes);
 
 	GLhandleARB Program;
 	GLuint Program2;
 	core::array<SUniformInfo> UniformInfo;
+	core::array<s32> UniformTable;	// ENGINE FORK #13: open-addressed, name hash -> UniformInfo index, -1 = empty
 	s32 UserData;
 };
 

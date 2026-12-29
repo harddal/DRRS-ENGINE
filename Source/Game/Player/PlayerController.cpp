@@ -81,12 +81,12 @@ const float
 
 	g_topAngle         = -89.5f,
 	g_bottomAngle      =  89.5f,
-	g_walkSpeed        =  8.0f,   // units/sec — normal ground speed
-	g_sprintSpeed      =  10.0f,   // units/sec — sprint
-	g_crouchSpeed      =  5.0f,   // units/sec — crouched
-	g_jumpSpeed        =  10.5f,   // units/sec — initial upward velocity
-	g_gravity          = 20.0f,   // units/sec² — base downward acceleration (rising)
-	g_fallGravityMult  =  1.4f,   // extra gravity while falling — snappier, less floaty arc
+	g_walkSpeed        =  6.5f,   // units/sec — normal ground speed
+	g_sprintSpeed      =  8.5f,   // units/sec — sprint
+	g_crouchSpeed      =  4.0f,   // units/sec — crouched
+	g_jumpSpeed        =  9.0f,   // units/sec: initial upward velocity (apex ~1.76 u)
+	g_gravity          = 23.0f,   // units/sec² — base downward acceleration (rising)
+	g_fallGravityMult  =  1.5f,   // extra gravity while falling — snappier, less floaty arc
 	g_climbSpeed       =  3.0f,   // units/sec — ladder climb rate (CONTENT_LADDER brushes)
 	g_swimSpeed        =  5.5f,   // units/sec — swim drive ALONG THE LOOK VECTOR
 	g_swimSprintMult   =  1.45f,  // sprint underwater. A swim that is always
@@ -133,7 +133,7 @@ const float
 	// Water jump: the hop that gets you out at a ledge. Without it the swim flag
 	// simply drops at the lip, gravity returns, and the player bobs against the
 	// edge with no input that helps.
-	g_swimClimbSpeed   =  9.5f,   // units/sec — upward kick
+	g_swimClimbSpeed   = 10.2f,   // units/sec — upward kick
 	g_swimClimbPush    =  5.0f,   // units/sec — forward push over the lip
 
 	// Diving in from height. The entry speed is clamped so a long plunge punches
@@ -147,7 +147,9 @@ const float
 	g_groundAccel      = 10.0f,   // GoldSrc sv_accelerate equivalent
 	g_groundFriction   =  8.0f,   // GoldSrc sv_friction equivalent (default, overridden per material)
 	g_airAccel         = 16.0f,   // air acceleration — responsive air steering
-	g_airSpeedCap      =  7.0f,   // max units/sec gainable per direction in air (bounded boomer-style)
+	g_airSpeedCap      =  5.7f,   // max units/sec gainable per direction in air (bounded boomer-style)
+	g_noclipSpeed      = 24.0f,   // units/sec: a debug fly speed, independent of the walk tuning
+	g_noclipFastSpeed  = 30.0f,   // units/sec: the same with sprint held
 	g_headBobFrequency = 10.0f,
 	g_headBobAmplitude =  0.03f;
 
@@ -340,11 +342,13 @@ void PlayerController::update(float dt)
 	{
 		s_setPosPending = false;
 		letGoOfRope();
+		m_mantle.cancel();
 		player.getComponent<CCTComponent>().controller->setFootPosition(
 			physx::PxExtendedVec3(s_setPosX, s_setPosY, s_setPosZ));
 		m_cameraYaw   = s_setPosYaw;
 		m_cameraPitch = 0.0f;
 		m_playerVelocity.set(0.0f, 0.0f, 0.0f);
+		m_waterCarry.set(0.0f, 0.0f, 0.0f);
 		m_smoothedY = static_cast<float>(player.getComponent<CCTComponent>().controller->getPosition().y);
 		spdlog::info("setpos: foot {} {} {} yaw {}", s_setPosX, s_setPosY, s_setPosZ, s_setPosYaw);
 	}
@@ -368,6 +372,7 @@ void PlayerController::update(float dt)
 			dismount(m_mountOwner);
 
 		m_climber.letGo();
+		m_mantle.cancel();
 
 		m_targetCrouchHeight = 0.2f;
 		player.getComponent<SoundComponent>().play("die");
@@ -676,7 +681,13 @@ void PlayerController::update(float dt)
 
 	// Jump, crouch and USE. All three belong to the mount while seated — USE in
 	// particular, which is how the player lets go of it.
-	if (!isPlayerLocked() && !m_mountOwner)
+	if (m_mantle.active())
+	{
+		// Both hands on the ledge. A key let go meanwhile still has to count as let go.
+		if (InputManager::Get()->isActionReleased("jump")) m_jumpConsumed = false;
+		if (InputManager::Get()->isActionReleased("use"))  g_used = false;
+	}
+	else if (!isPlayerLocked() && !m_mountOwner)
 	{
 		// Track jump input for buffering and reset consumed flag when button released
 		if (InputManager::Get()->isActionPressed("jump"))
@@ -803,7 +814,7 @@ void PlayerController::update(float dt)
 				swimVertInput = -1.0f;
 			}
 		}
-		else if (m_isCrouched)
+		else if (m_isCrouched && (!m_mantleCrouch || Mantle::hasRoom(*cct.controller, 2.0f * IRR_PHYSX_DIM_SCALAR)))
 		{
 			// Raycast in the center and at each edge of the controller to prevent standing up inside of geometry
 			if (!PhysicsManager::Get()->raycast(transform.getPosition() + irr::core::vector3df(0.0f, 0.57f, 0.0f), irr::core::vector3df(0.0, 1.0, 0.0), 0.5).hit &&
@@ -815,6 +826,7 @@ void PlayerController::update(float dt)
 				// Set target height for smooth lerp transition to standing state
 				m_targetCrouchHeight = 2.0f;
 				m_isCrouched = false;
+				m_mantleCrouch = false;
 			}
 		}
 
@@ -958,6 +970,73 @@ void PlayerController::update(float dt)
 		}
 	}
 
+	// --- Mantle ----------------------------------------------------------
+	// Jump and forward held in the air with a ledge in reach: pull up onto it.
+	// Not out of a fall that would hurt, or any drop could be cancelled at the
+	// last ledge.
+	bool mantleKey = InputManager::Get()->isActionPressed("jump");
+
+	if (Mantle::g_testMs > 0.0f)
+	{
+		// "mantle test": the keys, held by the console instead of the player.
+		mantleKey = true;
+		z_move    = 1.0f;
+		if (Mantle::g_testJump && g_isOnSurface)
+		{
+			Mantle::g_testJump = false;
+			m_playerVelocity.Y = g_jumpSpeed;
+			jumpedThisFrame    = true;
+		}
+
+		if (!m_mantle.active())
+			Mantle::g_testMs -= dt;
+		if (Mantle::g_testMs <= 0.0f)
+		{
+			const physx::PxExtendedVec3 foot = cct.controller->getFootPosition();
+			spdlog::info("mantle test: no ledge taken, feet {:.2f} {:.2f} {:.2f}", foot.x, foot.y, foot.z);
+		}
+	}
+
+	// g_isOnSurface alone is not enough: standing still it drops out for a frame
+	// every few, because a grounded move() with no downward speed touches nothing.
+	const bool airborne = !g_isOnSurface && currentTime - m_lastGroundedTime > 60;
+
+	if (mantleKey && z_move > 0.0f && airborne && !m_mantle.active()
+		&& !isSwimming() && !onRope && !onLadder && !m_noclip && !m_isDead && !isPlayerLocked() && !m_mountOwner
+		&& m_playerVelocity.Y > -m_hardLandSpeed)
+	{
+		const float     yaw = deg2rad(m_cameraYaw);
+		const vector3df look(sinf(yaw), 0.0f, cosf(yaw));
+
+		if (m_mantle.tryStart(*cct.controller, look, m_playerVelocity.Y, g_gravity, currentTime))
+		{
+			if (Mantle::g_testMs > 0.0f)
+				spdlog::info("mantle test: grabbed, feet at {:.2f}, vertical speed {:.1f}, health {}",
+					static_cast<float>(cct.controller->getFootPosition().y), m_playerVelocity.Y, getCurrentHealth());
+
+			m_isJumping         = false;   // or releasing jump would cut a speed that is gone
+			m_isDodging         = false;
+			m_lastJumpInputTime = -1000;   // spent; not a jump to buffer for the top
+
+			if (m_mantle.needsCrouch())
+			{
+				m_targetCrouchHeight = 0.5f;
+				m_isCrouched         = true;
+				m_mantleCrouch       = true;
+			}
+		}
+	}
+
+	const bool mantling = m_mantle.active();
+	if (mantling)
+	{
+		x_move   = 0.0f;
+		z_move   = 0.0f;
+		swimming = false;
+		m_playerVelocity.set(0.0f, 0.0f, 0.0f);
+		m_lastAirVelocityY = 0.0f;   // the fall ended at the ledge
+	}
+
 	// Apply gravity continuously (unless swimming or holding a ladder).
 	// Falling uses stronger gravity for a snappier, less floaty arc.
 	if (swimming)
@@ -967,10 +1046,10 @@ void PlayerController::update(float dt)
 		// acceleration and buoyancy all act on the same vector, and splitting
 		// them across two places is what let the old code double-damp Y.
 	}
-	else if (!onLadder)
+	else if (!onLadder && !mantling)
 	{
 		// One gravity both ways on a rope. The heavier fall would put energy into
-		// the sway: down at 28, back up against 20, wider each time.
+		// the sway: down at 34.5, back up against 23, wider each time.
 		float gravity = (m_playerVelocity.Y < 0.0f && !onRope) ? g_gravity * g_fallGravityMult : g_gravity;
 		m_playerVelocity.Y -= gravity * (dt / 1000.0f);
 	}
@@ -1014,9 +1093,9 @@ void PlayerController::update(float dt)
 		else if (m_lastAirVelocityY < -4.0f)
 		{
 			// Power curve: grows slowly near jump speed, aggressively on high falls.
-			// ~6.5 m/s (normal jump) → ~0.6°, ~11 m/s (3m fall) → ~2.8°, caps at 4°
+			// A full jump lands at ~11 u/s (~3.7 deg); caps at 4 deg just above that.
 			float excess = -m_lastAirVelocityY - 4.0f;
-			float magnitude = powf(excess, 1.5f) * 0.15f;
+			float magnitude = powf(excess, 1.5f) * 0.20f;
 			g_CameraFX.addLandingBob(std::min(magnitude, 4.0f));
 		}
 
@@ -1462,6 +1541,9 @@ void PlayerController::update(float dt)
 		}
 	}
 
+	if (mantling)
+		cct.displacement = m_mantle.step(*cct.controller, elapsedSeconds);
+
 	// Noclip overrides the whole velocity/gravity pipeline: fly along the camera
 	// look vector (pitch included), with jump/crouch as world up/down. Same
 	// pitch/yaw convention as Math::GetDirectionVector. The move() call below
@@ -1488,7 +1570,7 @@ void PlayerController::update(float dt)
 		if (fly.getLengthSQ() > 0.0001f)
 			fly.normalize();
 
-		const float flySpeed = (InputManager::Get()->isActionPressed("sprint") ? g_sprintSpeed : g_walkSpeed) * 3.0f;
+		const float flySpeed = (InputManager::Get()->isActionPressed("sprint") ? g_noclipFastSpeed : g_noclipSpeed);
 
 		cct.displacement = physx::PxVec3(fly.X, fly.Y, fly.Z) * (flySpeed * elapsedSeconds);
 
@@ -1502,7 +1584,13 @@ void PlayerController::update(float dt)
 	if (m_noclip)
 		CharacterInteraction::reset(m_physicsBody);
 	else
+	{
 		cct.displacement += CharacterInteraction::beforeMove(m_physicsBody, *cct.controller, cct.displacement, elapsedSeconds);
+
+		// The river, after the player's own motion for the same reason.
+		updateWaterCarry(swimming, onRope || onLadder || mantling || m_mountOwner, elapsedSeconds);
+		cct.displacement += PxVec3(m_waterCarry.X, 0.0f, m_waterCarry.Z) * elapsedSeconds;
+	}
 
 	// Ride kinematic movers (elevators, doors): PhysX CCTs are not carried by
 	// kinematic platforms, so track the actor under our feet and add its
@@ -1530,7 +1618,7 @@ void PlayerController::update(float dt)
 		if (mover)
 		{
 			const physx::PxVec3 pos = mover->getGlobalPose().p;
-			if (mover == m_groundMover)
+			if (mover == m_groundMover && !mantling)   // a mantle follows its own ledge
 				cct.displacement += pos - physx::PxVec3(m_groundMoverLastPos.X, m_groundMoverLastPos.Y, m_groundMoverLastPos.Z);
 			m_groundMoverLastPos = irr::core::vector3df(pos.x, pos.y, pos.z);
 		}
@@ -1577,6 +1665,23 @@ void PlayerController::update(float dt)
 				onRope = false;
 			}
 		}
+		else if (mantling)
+		{
+			const Mantle::Result result = m_mantle.settle(*cct.controller, currentTime);
+
+			// Step off the climb already moving, if that is what is being asked for.
+			if (result == Mantle::MR_DONE && !isPlayerLocked() && InputManager::Get()->isActionPressed("forward"))
+				m_playerVelocity.Z = 3.0f;
+
+			if (result != Mantle::MR_CLIMBING && Mantle::g_testMs > 0.0f)
+			{
+				const physx::PxExtendedVec3 foot = cct.controller->getFootPosition();
+				spdlog::info("mantle test: {}{}, feet {:.2f} {:.2f} {:.2f}",
+					result == Mantle::MR_DONE ? "climbed" : "blocked",
+					m_mantle.needsCrouch() ? " (crouched)" : "", foot.x, foot.y, foot.z);
+				Mantle::g_testMs = 0.0f;
+			}
+		}
 		else if (!m_climber.holding())
 		{
 			// Jumping or falling into a rope catches it.
@@ -1595,7 +1700,7 @@ void PlayerController::update(float dt)
 		// Logged while in or near water. wantDY vs gotDY is the tell for a
 		// collision: the CCT was asked to move and something stopped it.
 		static int s_traceTail = 0;
-		if (isSwimming() || m_isHeadUnderWater)
+		if (isSwimming() || m_isHeadUnderWater || m_waterDepth > 0.0f)
 			s_traceTail = 90;   // keep logging ~1.5 s after leaving the water
 		if (g_swimTrace && s_traceTail > 0)
 		{
@@ -1605,13 +1710,13 @@ void PlayerController::update(float dt)
 			{
 				s_trace.open("swim_trace.log", std::ios::out | std::ios::trunc);
 				s_trace << "t dt cctY smY eyeY surf below velY wantDY gotDY "
-				           "isSwim swimming headUnder onSurf flags(D/U/S) wjLeft jump jumpConsumed isJumping\n";
+				           "isSwim swimming headUnder onSurf flags(D/U/S) wjLeft jump jumpConsumed isJumping x z carryX carryZ depth\n";
 			}
 			const float eyeY  = camera.camera->getAbsolutePosition().Y;
 			const double yNow = cct.controller->getPosition().y;
 			char line[512];
 			snprintf(line, sizeof(line),
-				"%d %d %.3f %.3f %.3f %.3f %.3f %.3f %.4f %.4f %d %d %d %d %d%d%d %d %d %d %d\n",
+				"%d %d %.3f %.3f %.3f %.3f %.3f %.3f %.4f %.4f %d %d %d %d %d%d%d %d %d %d %d %.3f %.3f %.3f %.3f %.2f\n",
 				currentTime, static_cast<int>(dt),
 				yNow, m_smoothedY, eyeY, m_waterSurfaceY,
 				(m_waterSurfaceY + g_swimEyeRest) - eyeY, m_playerVelocity.Y,
@@ -1622,7 +1727,9 @@ void PlayerController::update(float dt)
 				(collisionFlags & PxControllerCollisionFlag::eCOLLISION_SIDES) ? 1 : 0,
 				m_waterJumpUntil - currentTime,
 				InputManager::Get()->isActionPressed("jump") ? 1 : 0,
-				m_jumpConsumed ? 1 : 0, m_isJumping ? 1 : 0);
+				m_jumpConsumed ? 1 : 0, m_isJumping ? 1 : 0,
+				cct.controller->getPosition().x, cct.controller->getPosition().z,
+				m_waterCarry.X, m_waterCarry.Z, m_waterDepth);
 			s_trace << line;
 			s_trace.flush();
 		}
@@ -1661,8 +1768,8 @@ void PlayerController::update(float dt)
 		static_cast<float>(cct.controller->getPosition().y),
 		static_cast<float>(cct.controller->getPosition().z));
 
-	// On a rope there are no steps to absorb, only lag to add to the climb.
-	const float kVerticalSmoothRate = onRope ? 60.0f : 18.0f;  // higher = snappier, lower = smoother
+	// Climbing, there are no steps to absorb, only lag to add.
+	const float kVerticalSmoothRate = (onRope || mantling) ? 60.0f : 18.0f;  // higher = snappier, lower = smoother
 	float yFactor = 1.0f - expf(-kVerticalSmoothRate * (dt / 1000.0f));
 	m_smoothedY += (targetPosition.Y - m_smoothedY) * yFactor;
 
@@ -1705,8 +1812,14 @@ void PlayerController::update(float dt)
 		static_cast<float>(cct.controller->getPosition().y),
 		static_cast<float>(cct.controller->getPosition().z));
 
-	if (currentCCTPosition.X > m_lastCCTPosition.X || currentCCTPosition.Z > m_lastCCTPosition.Z ||
-		currentCCTPosition.X < m_lastCCTPosition.X || currentCCTPosition.Z < m_lastCCTPosition.Z)
+	// Being carried by a current is not walking: without this, standing still in a
+	// river bobs the head and plays footsteps.
+	const bool onlyCarried = m_waterCarry.getLengthSQ() > 0.0f
+		&& m_playerVelocity.X * m_playerVelocity.X + m_playerVelocity.Z * m_playerVelocity.Z < 0.01f;
+
+	if (!onlyCarried &&
+		(currentCCTPosition.X > m_lastCCTPosition.X || currentCCTPosition.Z > m_lastCCTPosition.Z ||
+		 currentCCTPosition.X < m_lastCCTPosition.X || currentCCTPosition.Z < m_lastCCTPosition.Z))
 	{
 		m_isMoving = true;
 		
@@ -1723,7 +1836,7 @@ void PlayerController::update(float dt)
 		float bobValue = sin(g_headBobTimer);
 		// The walk bob is a footfall cadence -- it has no business running while
 		// swimming, where the swim sway up in the FX block is the whole motion.
-		float bobOffset = (isSwimming() || onRope) ? 0.0f : bobValue * g_headBobAmplitude;
+		float bobOffset = (isSwimming() || onRope || mantling) ? 0.0f : bobValue * g_headBobAmplitude;
 		
 		// Calculate base camera offset based on current crouch height (lerped smoothly)
 		// Map height from [0.5, 2.0] to camera offset [0.25, 0.8]
@@ -2338,6 +2451,52 @@ bool PlayerController::tryWaterJump(const irr::core::vector3df& position, float 
 	return true;
 }
 
+// Eases m_waterCarry toward what the water is doing to the player this frame.
+// Swimming speed is already relative to the water, so this one vector is the whole
+// effect: upstream is slow because the water is moving against you.
+void PlayerController::updateWaterCarry(bool swimming, bool held, float seconds)
+{
+	if (held)
+	{
+		m_waterCarry.set(0.0f, 0.0f, 0.0f);
+		return;
+	}
+
+	vector3df target(0.0f, 0.0f, 0.0f);
+	float     rate;   // 1/sec
+
+	if (swimming)
+	{
+		target = m_waterFlow;
+		rate   = g_swimFriction;
+	}
+	else if (!g_isOnSurface)
+	{
+		// Out of the water with nothing to push against: a jump keeps its drift.
+		rate = 0.5f;
+	}
+	else if (m_waterDepth > 0.0f && !m_physicsBody.ground)
+	{
+		// Feet down. Harder with depth, and a weak push does nothing, so a gentle
+		// stream cannot slide someone who is standing still.
+		const float t    = clamp((m_waterDepth - 0.25f) / 0.75f, 0.0f, 1.0f);
+		const vector3df push = m_waterFlow * (t * t * (3.0f - 2.0f * t));
+		if (push.getLength() >= 0.5f)
+			target = push;
+		rate = g_swimFriction;
+	}
+	else
+	{
+		// Dry ground, or a floating prop: the prop already carries its rider.
+		rate = 8.0f;
+	}
+
+	m_waterCarry += (target - m_waterCarry) * (1.0f - expf(-rate * seconds));
+
+	if (target.getLengthSQ() == 0.0f && m_waterCarry.getLengthSQ() < 0.0001f)
+		m_waterCarry.set(0.0f, 0.0f, 0.0f);
+}
+
 void PlayerController::playJumpSound(anax::Entity& player)
 {
     // The jump frame skips the grounded branch, so m_groundMaterial still holds the
@@ -2549,6 +2708,7 @@ void PlayerController::applyPlayerState(const PlayerSaveState& in, bool restoreP
 	// Air is deliberately not in the sidecar: a load always starts with full
 	// lungs, so a checkpoint saved mid-dive cannot become a drowning loop.
 	m_breath.reset();
+	m_waterCarry.set(0.0f, 0.0f, 0.0f);
 
 	// Only the pools the sidecar actually mentions, so a save written before an
 	// AMMO_TYPE was appended leaves the new pool alone instead of zeroing it.
@@ -2622,6 +2782,8 @@ void PlayerController::applyPlayerState(const PlayerSaveState& in, bool restoreP
 
 		if (cct.controller)
 		{
+			m_mantle.cancel();
+
 			// setFootPosition, not move(): this is a load, not a step, and the
 			// spot is one the player already occupied, so geometry does not get
 			// a vote. The capsule is placed where its feet were.
@@ -2673,6 +2835,7 @@ bool PlayerController::mount(const PlayerMount& m, const void* owner)
 		return false;
 
 	m_climber.letGo();   // the seat keeps the weapon away from here on
+	m_mantle.cancel();
 
 	const bool fresh = (m_mountOwner == nullptr);
 

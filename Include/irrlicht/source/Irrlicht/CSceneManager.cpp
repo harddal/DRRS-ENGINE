@@ -4,6 +4,7 @@
 
 #include "IrrCompileConfig.h"
 #include "CSceneManager.h"
+#include "IRenderFastPaths.h"
 #include "IVideoDriver.h"
 #include "IFileSystem.h"
 #include "SAnimatedMesh.h"
@@ -1155,6 +1156,16 @@ const core::aabbox3d<f32>& CSceneManager::getBoundingBox() const
 }
 
 
+// ENGINE FORK #12 - application culling (IRenderFastPaths.h).
+static FNodeCullHook NodeCullHook = 0;
+static void*         NodeCullUser = 0;
+
+void setNodeCullHook(FNodeCullHook hook, void* user)
+{
+	NodeCullHook = hook;
+	NodeCullUser = user;
+}
+
 //! returns if node is culled
 bool CSceneManager::isCulled(const ISceneNode* node) const
 {
@@ -1164,6 +1175,10 @@ bool CSceneManager::isCulled(const ISceneNode* node) const
 		_IRR_IMPLEMENT_MANAGED_MARSHALLING_BUGFIX;
 		return false;
 	}
+	// ENGINE FORK #12
+	if (node->getAutomaticCulling() & scene::EAC_APP_HIDDEN)
+		return true;
+
 	bool result = false;
 
 	// has occlusion query information
@@ -1217,6 +1232,10 @@ bool CSceneManager::isCulled(const ISceneNode* node) const
 			}
 		}
 	}
+
+	// ENGINE FORK #12: last, so it only sees nodes that would be drawn
+	if (!result && NodeCullHook)
+		result = NodeCullHook(node, NodeCullUser);
 
 	_IRR_IMPLEMENT_MANAGED_MARSHALLING_BUGFIX;
 	return result;

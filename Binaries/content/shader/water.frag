@@ -82,7 +82,8 @@ uniform float uWaterFogEnd;    // $fogend       -- water depth of full fog
 uniform float uRefractAmount;  // $refractamount
 uniform float uReflectAmount;  // $reflectamount
 uniform float uNormalTiling;   // normal-map tiles per world unit
-uniform float uFlowSpeed;      // scroll rate multiplier
+uniform float uFlowSpeed;      // ripple shimmer rate; no direction
+uniform vec2  uCurrentOffset;  // world X/Z distance this water has flowed
 uniform float uFresnelPower;   // $fresnelpower
 uniform float uWaveStrength;   // wave normal XY gain ("choppiness")
 
@@ -147,6 +148,14 @@ void main()
 
     vec2 uv; vec3 T, B;
     worldProjection(N, vWorldPos, uv, T, B);
+
+    // The current: slide the whole pattern by the distance the water has moved,
+    // in world units, so it travels at exactly the speed a swimmer is carried.
+    // Through T and B so the side faces scroll along their own plane too. The
+    // layers' small drifts below still run on top, or a river would be a rigid
+    // sheet sliding past.
+    vec3 flowed = vec3(uCurrentOffset.x, 0.0, uCurrentOffset.y);
+    uv -= vec2(dot(flowed, T), dot(flowed, B));
 
     float tiling = max(uNormalTiling, 1e-4);
     vec2  baseUV = uv * tiling;

@@ -83,15 +83,18 @@ namespace
 
 		float wear           = 0.0f;      // of 100; the lock breaks when it gets there
 		bool  indestructible = false;
+		bool  impossible     = false;     // the last real pin never sets
 		bool  jammed         = false;
 
 		void build(int pinCount, float difficulty, int seed, int alreadySet,
-		           float alreadyWorn = 0.0f, bool neverBreaks = false)
+		           float alreadyWorn = 0.0f, bool neverBreaks = false, bool neverOpens = false)
 		{
 			*this = LockSim();
 
 			wear           = std::max(0.0f, alreadyWorn);
 			indestructible = neverBreaks;
+			impossible     = neverOpens;
+			if (impossible) difficulty = 1.0f;
 
 			pins = irr::core::clamp(pinCount, MIN_PINS, MAX_PINS);
 			difficulty = irr::core::clamp(difficulty, 0.0f, 1.0f);
@@ -269,7 +272,7 @@ namespace
 			else
 				settledMs = std::max(0.0f, settledMs - dtMs);
 
-			if (settledMs >= g_settleMs && decoy)
+			if (settledMs >= g_settleMs && (decoy || (impossible && setCount == real - 1)))
 				return events | letGo();
 
 			if (settledMs >= g_settleMs)
@@ -479,7 +482,7 @@ namespace
 	}
 
 	bool start(bool practice, entityid lock, int pins, float difficulty, int seed, int setPins,
-	           float wear, bool indestructible)
+	           float wear, bool indestructible, bool impossible)
 	{
 		if (s_session.active || !g_PlayerController) return false;
 
@@ -493,16 +496,16 @@ namespace
 		s_session.practice = practice;
 		s_session.lock     = lock;
 		s_session.health   = g_PlayerData.currentHealth;
-		s_session.sim.build(pins, difficulty, seed, setPins, wear, indestructible);
+		s_session.sim.build(pins, difficulty, seed, setPins, wear, indestructible, impossible);
 		playerPosition(s_session.stoodAt);
 
 		precache();
 		LockpickView::preload();
 		play(kGate, 0.5f, 0.8f);
 
-		spdlog::info("lockpick: begin{} pins={} ({} real) difficulty={:.2f} seed={} set={} wear={:.0f}{}",
-			practice ? " (practice)" : "", s_session.sim.pins, s_session.sim.real, difficulty, seed, s_session.sim.setCount,
-			s_session.sim.wear, indestructible ? " indestructible" : "");
+		spdlog::info("lockpick: begin{} pins={} ({} real) difficulty={:.2f} seed={} set={} wear={:.0f}{}{}",
+			practice ? " (practice)" : "", s_session.sim.pins, s_session.sim.real, impossible ? 1.0f : difficulty, seed, s_session.sim.setCount,
+			s_session.sim.wear, indestructible ? " indestructible" : "", impossible ? " impossible" : "");
 		return true;
 	}
 
@@ -542,19 +545,19 @@ namespace Lockpicking
 	bool active() { return s_session.active; }
 
 	bool begin(entityid lock, int pins, float difficulty, int seed, int setPins,
-	           float wear, bool indestructible)
+	           float wear, bool indestructible, bool impossible)
 	{
 		if (isPropHandle(lock) || !lockScript(lock)) return false;
 		if (!hasPick()) return false;
 		if (!indestructible && wear >= 100.0f) return false;
 
-		return start(false, lock, pins, difficulty, seed, setPins, wear, indestructible);
+		return start(false, lock, pins, difficulty, seed, setPins, wear, indestructible, impossible);
 	}
 
-	bool beginPractice(int pins, float difficulty)
+	bool beginPractice(int pins, float difficulty, bool impossible)
 	{
 		return start(true, 0, pins, difficulty, static_cast<int>(std::random_device{}() & 0x7fffffff), 0,
-		             0.0f, false);
+		             0.0f, false, impossible);
 	}
 
 	void cancel(const char* why) { finish(why); }
@@ -872,7 +875,35 @@ namespace Lockpicking
 			letGo += (seen & EV_FALSE) ? 1 : 0;
 		}
 
+		// An impossible lock, worked by a hand that knows where the pins are and makes
+		// no mistakes: it gets to the last pin, over and over, and never past it.
+		int refused = 0, opened = 0;
+		for (int seed = 1; seed <= locks; ++seed)
+		{
+			const int pins = MIN_PINS + seed % MAX_PINS;
+
+			LockSim sim, hardest;
+			sim.build(pins, 0.0f, seed, 99, 0.0f, true, true);
+			hardest.build(pins, 1.0f, seed, 0);
+			pass = pass && sim.setCount == sim.real - 1 && sim.real == hardest.real && sim.half == hardest.half;
+
+			sim.build(pins, 0.0f, seed, 0, 0.0f, true, true);
+			int drops = 0;
+			for (int i = 0; i < 3600 && !sim.isOver(); ++i)
+			{
+				sim.selected = sim.binding();
+				const unsigned seen = sim.step(0.0f, sim.inGate ? 0.0f : 6.0f, dt);
+				if ((seen & EV_FALSE) && sim.setCount == sim.real - 1) ++drops;
+			}
+			refused += drops > 1 ? 1 : 0;
+			opened  += sim.isOpen() ? 1 : 0;
+		}
+		pass = pass && refused == locks && opened == 0;
+
 		char line[160];
+		snprintf(line, sizeof(line), "impossible, of %d: %d refused at the last pin, %d opened\n", locks, refused, opened);
+		out += line;
+
 		snprintf(line, sizeof(line), "trick pins, of %d: %d jammed, %d indestructible relocked, %d swept past safely, %d false let go\n",
 		         locks, jams, relocks, swept, letGo);
 		out += line;

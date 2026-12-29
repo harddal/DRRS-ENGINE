@@ -63,6 +63,8 @@ std::string thumbnailCacheCommand(const std::string& arg);
 
 #include "angelscript.h"
 #include <ISkinningOptions.h>
+#include <IRenderFastPaths.h>
+#include "Engine/Renderer/SceneOcclusion.h"
 #include "angelscript/sdk/add_on/scripthelper/scripthelper.h"
 
 // Line colors
@@ -575,13 +577,14 @@ void GameConsole::registerBuiltins()
 	});
 
 	// --- Lockpicking --------------------------------------------------------
-	registerCommand("lockpick", "[pins 1-10] [difficulty 0-1] practise on a lock attached to nothing (it can break); over 0.5 has trick pins",
+	registerCommand("lockpick", "[pins 1-10] [difficulty 0-1] [impossible 0/1] practise on a lock attached to nothing (it can break); over 0.5 has trick pins",
 		[this](const std::vector<std::string>& args, const std::string&)
 	{
 		const int   pins       = args.size() > 0 ? atoi(args[0].c_str()) : 3;
 		const float difficulty = args.size() > 1 ? static_cast<float>(atof(args[1].c_str())) : 0.3f;
+		const bool  impossible = args.size() > 2 && atoi(args[2].c_str()) != 0;
 
-		if (Lockpicking::beginPractice(pins, difficulty))
+		if (Lockpicking::beginPractice(pins, difficulty, impossible))
 			print("close the console and pick; move to back out");
 		else
 			printLine(kColError, "cannot pick now (no first-person player, or their hands are busy)");
@@ -3374,6 +3377,46 @@ void GameConsole::registerBuiltins()
 		spdlog::info("{}", line);
 	});
 
+	registerCommand("r_occlusion", "[0|1|check] skip what is hidden behind brush walls; 'check' logs any pixel it gets wrong in this view; no arg prints counts",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* rm = RenderManager::Get();
+		SceneOcclusion* occlusion = rm->occlusion();
+		if (!args.empty() && args[0] == "check")
+		{
+			rm->requestOcclusionCheck();
+			print("r_occlusion: result in the log");
+			return;
+		}
+		if (!args.empty())
+			occlusion->setEnabled(args[0] != "0" && args[0] != "off");
+
+		const SceneOcclusion::Stats& s = occlusion->lastFrame();
+		char line[200];
+		snprintf(line, sizeof(line), "r_occlusion: %s | last frame: %d of %d node tests hidden, %u wall triangles, %.2f ms",
+		         occlusion->isEnabled() ? "on" : "off", s.hidden, s.tested, s.triangles, s.buildMs);
+		print(line);
+		spdlog::info("{}", line);
+	});
+
+	registerCommand("r_prop_distance", "[units] props farther than this are not drawn, 0 = no limit; no arg prints. For this session: the main menu settings save it",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		auto* rm = RenderManager::Get();
+		if (!args.empty())
+			rm->setPropCullDistance(static_cast<float>(atof(args[0].c_str())));
+		print("r_prop_distance = " + std::to_string(rm->propCullDistance()));
+	});
+
+	// Irrlicht patch #13 (IRenderFastPaths.h).
+	registerCommand("r_uniformcache", "[0|1] only send shader values that changed (default 1); no arg prints",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty())
+			irr::video::setUniformCache(args[0] != "0" && args[0] != "off");
+		print(std::string("r_uniformcache: ") + (irr::video::getUniformCache() ? "on" : "off"));
+	});
+
 	// Irrlicht patch #9: per-node skinned copies (ISkinningOptions.h).
 	registerCommand("r_skincache", "[0|1] skinned nodes skin into their own buffers and re-skin only when the pose changes (default 1); no arg prints",
 		[this](const std::vector<std::string>& args, const std::string&)
@@ -3645,6 +3688,26 @@ void GameConsole::registerBuiltins()
 			on = (args[0] != "0" && args[0] != "off" && args[0] != "false");
 		g_swimTrace = on;
 		print(std::string("swim_trace ") + (on ? "on -> swim_trace.log" : "off"));
+	});
+
+	registerCommand("mantle", "[0|1 | reach <units> | test [fall]] climbing ledges with jump + forward held; reach is above the feet; test tries it here, fall without jumping first",
+		[this](const std::vector<std::string>& args, const std::string&)
+	{
+		if (!args.empty() && args[0] == "test")
+		{
+			Mantle::g_testMs   = 1500.0f;
+			Mantle::g_testJump = args.size() < 2 || args[1] != "fall";
+			print("mantle test queued");
+			return;
+		}
+		if (args.size() > 1 && args[0] == "reach")
+			Mantle::g_reach = irr::core::clamp(static_cast<float>(atof(args[1].c_str())), 0.5f, 3.0f);
+		else if (!args.empty())
+			Mantle::g_enabled = (args[0] != "0" && args[0] != "off" && args[0] != "false");
+
+		char line[96];
+		snprintf(line, sizeof(line), "mantle %s, reach %.2f", Mantle::g_enabled ? "on" : "off", Mantle::g_reach);
+		print(line);
 	});
 
 	registerCommand("setpos", "<x> <y> <z> [yaw] put the player's feet here, facing yaw",

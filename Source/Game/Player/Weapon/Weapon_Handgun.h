@@ -122,10 +122,13 @@ private:
 
 	// --- Audio leads ---------------------------------------------------------
 	// Seconds from the start of each .wav to its transient, converted to frames
-	// at the current clip speed by soundLeadFrames(). Same files as the SMG.
-	static constexpr float m_removeMagLeadSec = 0.276f;
-	static constexpr float m_insertMagLeadSec = 0.400f;
-	static constexpr float m_slideLeadSec     = 0.047f;
+	// at the current clip speed by soundLeadFrames(). Measured off this gun's own
+	// recordings (see the path table in the .cpp); re-measure if one is re-recorded.
+	static constexpr float m_removeMagLeadSec = 0.153f; // magazine leaving the well
+	static constexpr float m_insertMagLeadSec = 0.110f;
+	// The take is a full rack: pulled back at 0.03 s, slammed home at 0.30 s. The
+	// lead is the SLAM's, so the pull falls on the hand taking hold of the slide.
+	static constexpr float m_slideLeadSec     = 0.298f;
 
 	bool m_magOutPlayed  = false;
 	bool m_magInPlayed   = false;
@@ -141,6 +144,7 @@ private:
 	void enterState(State next);
 	void playEmptyVariant(const char* clip, const char* emptyClip);
 	void creditMagazine();
+	void playDryFire();
 	void ejectSpentCase();
 	void updateReloadEvents(float frame, int magOut, int magIn, int slideFrame);
 };

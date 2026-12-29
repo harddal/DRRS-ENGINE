@@ -81,6 +81,15 @@ namespace
         default:                          return RA::PLUS_Y;
         }
     }
+
+    // Make ImGuizmo let go of its handle.  It only notices a mouse release
+    // inside Manipulate(), so a drag that ends without another Manipulate()
+    // call would leave IsUsing() stuck on, and that blocks face picking.
+    void releaseGizmo()
+    {
+        ImTransformControl::Enable(false);
+        ImTransformControl::Enable(true);
+    }
 }
 
 void BrushTool::init(SceneInteractionManager* owner)
@@ -104,6 +113,17 @@ void BrushTool::setMode(BrushToolMode mode)
         return;
     commitPaintStroke();    // a mode change must not lose the stroke's undo entry
     commitSculptStroke();
+    // A gizmo drag cut off by the mode change never reaches its commit: put the
+    // brushes back as they were at grab.
+    if (m_dragActive || m_faceDragActive)
+    {
+        if (BrushManager::Get())
+            for (const auto& start : (m_dragActive ? m_dragStart : m_faceDragStart))
+                BrushManager::Get()->replaceBrush(start.id, start);
+        m_dragStart.clear();
+        m_faceDragStart.clear();
+        releaseGizmo();
+    }
     m_mode = mode;
     // Entering a modal brush tool: an entity or prop still selected from before
     // would keep its gizmo on screen next to the brush one, and a single drag
@@ -310,12 +330,35 @@ void BrushTool::drawSelectionOverlays()
 void BrushTool::drawWholeBrushGizmo()
 {
     const auto& selection = m_owner->getSelectedBrushes();
+
+    // A drag belongs to the brushes it grabbed.  If the selection changed under
+    // it, finish it on those brushes; carrying on would write their shapes into
+    // the newly selected ones.
+    if (m_dragActive)
+    {
+        std::vector<uint32_t> grabbed;
+        for (const auto& start : m_dragStart)
+            grabbed.push_back(start.id);
+        if (grabbed != selection)
+        {
+            commitGizmoDrag(grabbed);
+            releaseGizmo();
+        }
+    }
+
     if (selection.empty())
         return;
 
     Brush* primary = BrushManager::Get()->getBrush(selection[0]);
     if (!primary || !primary->geometryValid)
+    {
+        if (m_dragActive)
+        {
+            commitGizmoDrag(selection);
+            releaseGizmo();
+        }
         return;
+    }
 
     const auto cfg = m_owner->getConfiguration();
     // Position grid for translate/scale; angle (deg) for rotate — ImGuizmo reads snap[0]
@@ -343,11 +386,13 @@ void BrushTool::drawWholeBrushGizmo()
 
     if (ImTransformControl::IsUsing())
     {
+        const bool moved = !m_dragActive || transform != m_dragGizmoMatrix;
         if (!m_dragActive)
             beginGizmoDrag(selection, preDragCenter);
 
         m_dragGizmoMatrix = transform;
-        applyGizmoDrag(selection);
+        if (moved)
+            applyGizmoDrag(selection);
     }
     else if (m_dragActive)
     {
@@ -367,6 +412,7 @@ void BrushTool::beginGizmoDrag(const std::vector<uint32_t>& selection,
     {
         Brush* brush = BrushManager::Get()->getBrush(id);
         m_dragStart.push_back(brush ? *brush : Brush());
+        m_dragStart.back().id = id;     // keeps a missing brush matched to its selection slot
 
         BrushSnapshot snap;
         snap.id = id;
@@ -392,20 +438,32 @@ void BrushTool::applyGizmoDrag(const std::vector<uint32_t>& selection)
     toPivot.setTranslation(-m_dragCenter);
     const matrix4 A = m_dragGizmoMatrix * toPivot;
 
+    // Work on copies: a transform that collapses a brush (scaled flat) makes
+    // rebuild() prune its faces, and the live brush must never see that.  All or
+    // nothing, so the selection can't drift apart; it holds its last valid shape
+    // until the gizmo comes back into range.
+    std::vector<Brush> candidates;
+    candidates.reserve(m_dragStart.size());
     for (size_t i = 0; i < selection.size() && i < m_dragStart.size(); i++)
     {
-        Brush* live = BrushManager::Get()->getBrush(selection[i]);
+        const Brush* live = BrushManager::Get()->getBrush(selection[i]);
         const Brush& src = m_dragStart[i];
-        if (!live || src.faces.empty())
+        if (!live || !src.geometryValid)
             continue;
 
-        live->faces.clear();
-        live->faces.reserve(src.faces.size());
+        Brush candidate = *live;
+        candidate.faces.clear();
+        candidate.faces.reserve(src.faces.size());
         for (const auto& face : src.faces)
-            live->faces.push_back(transformFace(face, A));
+            candidate.faces.push_back(transformFace(face, A));
 
-        BrushManager::Get()->markBrushDirty(selection[i]);
+        if (!BrushGeometry::rebuild(candidate))
+            return;
+        candidates.push_back(std::move(candidate));
     }
+
+    for (const auto& candidate : candidates)
+        BrushManager::Get()->replaceBrush(candidate.id, candidate);
 }
 
 void BrushTool::commitGizmoDrag(const std::vector<uint32_t>& selection)
@@ -687,8 +745,11 @@ void BrushTool::updateFaceMode()
 
 void BrushTool::drawFaceMode()
 {
-    // Drop refs whose brush/face vanished (deleted, pruned by a rebuild)
-    for (auto it = m_selectedFaces.begin(); it != m_selectedFaces.end(); )
+    // Drop refs whose brush/face vanished (deleted, pruned by a rebuild).  Not
+    // during a drag: there the refs index the drag-start copy, and the live brush
+    // can be short of faces the push has temporarily swallowed.  commitFaceDrag
+    // revalidates them.
+    for (auto it = m_selectedFaces.begin(); !m_faceDragActive && it != m_selectedFaces.end(); )
     {
         Brush* b = BrushManager::Get()->getBrush(it->brushId);
         if (!b || it->faceIndex < 0 || it->faceIndex >= static_cast<int>(b->faces.size()))
@@ -697,7 +758,16 @@ void BrushTool::drawFaceMode()
             ++it;
     }
     if (m_selectedFaces.empty())
+    {
+        // Selection cleared mid-drag: finish the drag, or its flag stays set and
+        // updateFaceMode ignores every click from here on
+        if (m_faceDragActive)
+        {
+            commitFaceDrag();
+            releaseGizmo();
+        }
         return;
+    }
 
     auto* rm = RenderManager::Get();
 
@@ -709,6 +779,8 @@ void BrushTool::drawFaceMode()
     for (const auto& ref : m_selectedFaces)
     {
         Brush* brush = BrushManager::Get()->getBrush(ref.brushId);
+        if (!brush || ref.faceIndex >= static_cast<int>(brush->faces.size()))
+            continue;       // only possible mid-drag, see above
         const BrushFace& face = brush->faces[ref.faceIndex];
         if (face.loop.size() < 3)
             continue;
@@ -761,13 +833,16 @@ void BrushTool::drawFaceMode()
 
         // Constrain the gizmo translation to the primary face normal
         const vector3df delta = transform.getTranslation() - m_faceDragCentroid;
-        m_faceDragOffset = delta.dotProduct(m_faceDragNormal);
+        const float offset = delta.dotProduct(m_faceDragNormal);
+        const bool moved = offset != m_faceDragOffset;      // 0 at grab
+        m_faceDragOffset = offset;
 
         matrix4 constrained;
         constrained.setTranslation(m_faceDragCentroid + m_faceDragNormal * m_faceDragOffset);
         m_faceGizmoMatrix = constrained;
 
-        applyFaceDrag();
+        if (moved)
+            applyFaceDrag();
     }
     else if (m_faceDragActive)
     {
@@ -813,11 +888,14 @@ void BrushTool::applyFaceDrag()
     // selected face along ITS OWN normal by the shared drag distance.
     for (const auto& start : m_faceDragStart)
     {
-        Brush* live = BrushManager::Get()->getBrush(start.id);
+        const Brush* live = BrushManager::Get()->getBrush(start.id);
         if (!live)
             continue;
 
-        live->faces = start.faces;
+        // Work on a copy: pushing a face onto the opposite one makes rebuild()
+        // prune the faces in between, and the live brush must never see that.
+        Brush candidate = *live;
+        candidate.faces = start.faces;
         for (const auto& ref : m_selectedFaces)
         {
             if (ref.brushId != start.id ||
@@ -825,14 +903,17 @@ void BrushTool::applyFaceDrag()
                 continue;
 
             const BrushFace& src = start.faces[ref.faceIndex];
-            BrushFace& dst = live->faces[ref.faceIndex];
+            BrushFace& dst = candidate.faces[ref.faceIndex];
             const vector3df offset = src.plane.Normal * m_faceDragOffset;
             for (int i = 0; i < 3; i++)
                 dst.planePoints[i] = src.planePoints[i] + offset;
             // Plane offset is along the normal, so the Valve-220 UV frame is
             // invariant — no shift refit needed.
         }
-        BrushManager::Get()->markBrushDirty(start.id);
+
+        // Rejected when the push collapses the brush: it holds its last valid
+        // shape until the face is pulled back.
+        BrushManager::Get()->replaceBrush(start.id, candidate);
     }
 }
 

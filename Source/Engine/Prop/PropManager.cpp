@@ -1,6 +1,7 @@
 #include "Engine/Prop/PropManager.h"
 
 #include <fstream>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -8,6 +9,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "Engine/Engine.h"
 #include "Engine/Renderer/RenderManager.h"
 #include "Engine/Renderer/FoliagePrep.h"
 #include "Engine/Renderer/Lightmapper/LightmapBaker.h"
@@ -330,6 +332,42 @@ bool PropManager::isInteractableNode(irr::scene::ISceneNode* node)
 // Internal — node spawning
 // ---------------------------------------------------------------------------
 
+// Irrlicht's selectors read the raw vertices, but the parts of an animated glTF
+// carry their node transform on the buffer (see bufferTransform() in
+// PhysicsManager.cpp), so shots hit a phantom at the wrong place and scale. Such
+// a prop gets a selector over its first frame instead; its raw vertices never
+// moved with the animation either.
+static ITriangleSelector* createPropSelector(ISceneManager* smgr, const StaticProp& prop)
+{
+    IMesh* mesh = prop.trimesh->getMeshType() == EAMT_SKINNED ? prop.trimesh->getMesh(0) : nullptr;
+
+    bool offset = false;
+    for (u32 b = 0; mesh && b < mesh->getMeshBufferCount(); ++b)
+        offset |= !static_cast<SSkinMeshBuffer*>(mesh->getMeshBuffer(b))->Transformation.isIdentity();
+    if (!offset)
+        return smgr->createTriangleSelector(prop.node);
+
+    SMesh* placed = new SMesh();
+    for (u32 b = 0; b < mesh->getMeshBufferCount(); ++b)
+    {
+        const auto* src = static_cast<SSkinMeshBuffer*>(mesh->getMeshBuffer(b));
+        auto* dst = new SMeshBuffer();
+        dst->Vertices.set_used(src->getVertexCount());
+        for (u32 v = 0; v < src->getVertexCount(); ++v)
+        {
+            dst->Vertices[v].Pos = src->getPosition(v);
+            src->Transformation.transformVect(dst->Vertices[v].Pos);
+        }
+        dst->Indices = src->Indices;
+        placed->addMeshBuffer(dst);
+        dst->drop();
+    }
+
+    ITriangleSelector* selector = smgr->createTriangleSelector(placed, prop.node);   // copies the triangles
+    placed->drop();
+    return selector;
+}
+
 void PropManager::spawnNode(StaticProp& prop)
 {
     if (prop.mesh.empty()) return;
@@ -398,9 +436,8 @@ void PropManager::spawnNode(StaticProp& prop)
 
     applyNodeAnimation(prop);
 
-    // Triangle selector — required for ray-cast picking in the editor.
-    // Props are never animated so we always use the mesh-exact selector.
-    auto* selector = smgr->createTriangleSelector(prop.node);
+    // Triangle selector: editor picking and bullet traces, mesh-exact.
+    ITriangleSelector* selector = createPropSelector(smgr, prop);
     if (selector)
     {
         prop.node->setTriangleSelector(selector);
@@ -500,12 +537,43 @@ void PropManager::update()
 
     const vector3df camPos = cam->getAbsolutePosition();
 
+    // The global draw distance (RenderConfiguration::propCullDistance) covers
+    // props without a distance of their own. Not vegetation, which is painted
+    // with one. Off while editing: a level is laid out from far away.
+    float drawDistance = RenderManager::Get()->propCullDistance();
+    if (Engine::Get()->stateManager()->current() == ESID_EDITOR)
+        drawDistance = 0.0f;
+    // A scope brings the distance closer: keep a prop the same size on screen
+    // when it goes, whatever the zoom. 72 degrees is the unzoomed view.
+    drawDistance *= std::max(1.0f, std::tan(36.0f * DEGTORAD) / std::tan(cam->getFOV() * 0.5f));
+
     for (auto& prop : m_props)
     {
-        if (!prop.node || prop.cullDistance <= 0.0f) continue;
+        if (!prop.node) continue;
         if (m_batchedMode && prop.inBatch) continue;
         const float dist = (prop.node->getAbsolutePosition() - camPos).getLength();
-        prop.node->setVisible(dist <= prop.cullDistance);
+
+        if (prop.cullDistance > 0.0f)
+            prop.node->setVisible(dist <= prop.cullDistance);
+
+        bool tooFar = drawDistance > 0.0f && prop.cullDistance <= 0.0f && !prop.isVegetation &&
+                      dist > drawDistance;
+        if (tooFar)
+        {
+            // Big props are still big on screen at that distance, so they stay in
+            // proportion: a 12 m machine goes at three times the setting.
+            const float FULL_SIZE = 4.0f;
+            const vector3df extent = prop.node->getTransformedBoundingBox().getExtent();
+            const float size = std::max(extent.X, std::max(extent.Y, extent.Z));
+            tooFar = dist > drawDistance * std::max(1.0f, size / FULL_SIZE);
+        }
+
+        // Not setVisible(): ray queries skip invisible nodes, so shots would pass
+        // through a distant prop.
+        const u32 culling = prop.node->getAutomaticCulling();
+        const u32 wanted  = tooFar ? (culling | EAC_APP_HIDDEN) : (culling & ~static_cast<u32>(EAC_APP_HIDDEN));
+        if (wanted != culling)
+            prop.node->setAutomaticCulling(wanted);
     }
 
     // Batches sit at the origin with world-space vertices, so the mesh box is

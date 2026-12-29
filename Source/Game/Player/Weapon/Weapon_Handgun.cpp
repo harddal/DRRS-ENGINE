@@ -2,6 +2,7 @@
 #include "WaterBallistics.h"
 
 #include <algorithm>
+#include <string>
 
 // Windows.h defines min/max as macros and this project does not use NOMINMAX.
 #undef min
@@ -37,16 +38,33 @@ namespace
 	// Longest axis of a casing, in model units. The gun is ~0.39 long in the
 	// same units, which puts a 9 mm case at about this.
 	const float kCaseLength = 0.03f;
+
+	// Our own recordings, without extension (playRandomized2D adds it, and would
+	// pick up numbered takes). Two are trimmed copies of the take beside them:
+	//   pistoldryfire_trim     starts on the hammer fall; the take has 0.27 s of
+	//                          trigger pull before it, which would read as lag
+	//   pistolmagremove_tight  0.33 s of pause cut from between the catch and the
+	//                          magazine coming out, to fit the reload clip
+	const char* const kSndDryFire   = "content/sound/weapon/pistrolweaponsounds/pistoldryfire_trim";
+	const char* const kSndMagRemove = "content/sound/weapon/pistrolweaponsounds/pistolmagremove_tight";
+	const char* const kSndMagInsert = "content/sound/weapon/pistrolweaponsounds/pistolmaginsert";
+	const char* const kSndRack      = "content/sound/weapon/pistrolweaponsounds/pistolracksound";
+
+	// The takes are all normalised to full scale, so these set them level with
+	// the rest of the pack's handling sounds and under the gunshot.
+	const float kVolDryFire   = 0.5f;
+	const float kVolMagRemove = 0.6f;
+	const float kVolMagInsert = 0.8f;
+	const float kVolRack      = 0.2f;
 }
 
 void Weapon_Handgun::precache()
 {
 	ParticleManager::Get()->precache("spark", _asset_psys("spark"));
 
-	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/dryfire.wav",      true);
-	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/cock_rifle.wav",   true);
-	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/remove_mag.wav",   true);
-	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/insert_mag.wav",   true);
+	for (const char* path : { kSndDryFire, kSndMagRemove, kSndMagInsert, kSndRack })
+		SoundManager::Get()->sound()->addSoundSourceFromFile((std::string(path) + ".wav").c_str(), true);
+
 	SoundManager::Get()->sound()->addSoundSourceFromFile("content/sound/weapon/pistol/fire1.wav", true);
 }
 
@@ -290,6 +308,12 @@ void Weapon_Handgun::creditMagazine()
 	m_rounds += drawFromReserve(m_magSize - m_rounds);
 }
 
+void Weapon_Handgun::playDryFire()
+{
+	SoundManager::Get()->sound()->playRandomized2D(
+		kSndDryFire, 0.05f, 1, kVolDryFire, "handgun_dryfire");
+}
+
 // Frame-driven, because the skinned magazine has no geometry of its own to
 // measure (see the header). Each reload clip passes its own frames; a negative
 // slideFrame means the clip never moves the slide, so there is no cue.
@@ -301,14 +325,14 @@ void Weapon_Handgun::updateReloadEvents(float frame, int magOut, int magIn, int 
 	{
 		m_magOutPlayed = true;
 		SoundManager::Get()->sound()->playRandomized2D(
-			"content/sound/weapon/remove_mag", 0.05f, 1, -1.0f, "handgun_mag");
+			kSndMagRemove, 0.05f, 1, kVolMagRemove, "handgun_mag");
 	}
 
 	if (!m_magInPlayed && f >= magIn - soundLeadFrames(m_insertMagLeadSec))
 	{
 		m_magInPlayed = true;
 		SoundManager::Get()->sound()->playRandomized2D(
-			"content/sound/weapon/insert_mag", 0.05f, 1, -1.0f, "handgun_mag");
+			kSndMagInsert, 0.05f, 1, kVolMagInsert, "handgun_mag");
 	}
 
 	if (f >= magIn)
@@ -318,7 +342,7 @@ void Weapon_Handgun::updateReloadEvents(float frame, int magOut, int magIn, int 
 	{
 		m_slidePlayed = true;
 		SoundManager::Get()->sound()->playRandomized2D(
-			"content/sound/weapon/cock_rifle", 0.08f, 2, 0.8f, "handgun_slide");
+			kSndRack, 0.04f, 1, kVolRack, "handgun_slide");
 	}
 }
 
@@ -457,8 +481,7 @@ void Weapon_Handgun::update()
 			}
 			else
 			{
-				SoundManager::Get()->sound()->playRandomized2D(
-					"content/sound/weapon/dryfire", 0.05f, 1, -1.0f, "handgun_dryfire");
+				playDryFire();
 			}
 		}
 		break;
@@ -634,7 +657,7 @@ void Weapon_Handgun::reload()
 
 	if (reserveRemaining() <= 0)
 	{
-		playEmptyReserveSound();
+		playDryFire(); // this gun's own click rather than the shared one
 		return;
 	}
 

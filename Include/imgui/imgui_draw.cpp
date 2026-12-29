@@ -36,6 +36,7 @@ Index of this file:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "imgui_skin.h"     // ENGINE PATCH
 #ifdef IMGUI_ENABLE_FREETYPE
 #include "misc/freetype/imgui_freetype.h"
 #endif
@@ -1443,6 +1444,8 @@ void ImDrawList::PathBezierQuadraticCurveTo(const ImVec2& p2, const ImVec2& p3, 
     }
 }
 
+const ImGuiSkinHooks* GImGuiSkin = NULL; // ENGINE PATCH: see imgui_skin.h
+
 void ImDrawList::PathRect(const ImVec2& a, const ImVec2& b, float rounding, ImDrawFlags flags)
 {
     if (rounding >= 0.5f)
@@ -1466,6 +1469,19 @@ void ImDrawList::PathRect(const ImVec2& a, const ImVec2& b, float rounding, ImDr
         PathLineTo(a);
         PathLineTo(ImVec2(b.x, a.y));
         PathLineTo(b);
+        PathLineTo(ImVec2(a.x, b.y));
+    }
+    else if (GImGuiSkin && GImGuiSkin->CutCorners) // ENGINE PATCH
+    {
+        const float cut_tl = (flags & ImDrawFlags_RoundCornersTopLeft)     ? rounding : 0.0f;
+        const float cut_br = (flags & ImDrawFlags_RoundCornersBottomRight) ? rounding : 0.0f;
+        if (cut_tl > 0.0f)
+            PathLineTo(ImVec2(a.x, a.y + cut_tl));
+        PathLineTo(ImVec2(a.x + cut_tl, a.y));
+        PathLineTo(ImVec2(b.x, a.y));
+        if (cut_br > 0.0f)
+            PathLineTo(ImVec2(b.x, b.y - cut_br));
+        PathLineTo(ImVec2(b.x - cut_br, b.y));
         PathLineTo(ImVec2(a.x, b.y));
     }
     else
@@ -5981,6 +5997,8 @@ void ImGui::RenderArrow(ImDrawList* draw_list, ImVec2 pos, ImU32 col, ImGuiDir d
     const float h = draw_list->_Data->FontSize * 1.00f;
     float r = h * 0.40f * scale;
     ImVec2 center = pos + ImVec2(h * 0.50f, h * 0.50f * scale);
+    if (GImGuiSkin && GImGuiSkin->Arrow) // ENGINE PATCH
+        return GImGuiSkin->Arrow(draw_list, center, r, col, dir);
 
     ImVec2 a, b, c;
     switch (dir)
@@ -6016,6 +6034,9 @@ void ImGui::RenderBullet(ImDrawList* draw_list, ImVec2 pos, ImU32 col)
 
 void ImGui::RenderCheckMark(ImDrawList* draw_list, ImVec2 pos, ImU32 col, float sz)
 {
+    if (GImGuiSkin && GImGuiSkin->CheckMark) // ENGINE PATCH
+        return GImGuiSkin->CheckMark(draw_list, pos, sz, col);
+
     float thickness = ImMax(sz / 5.0f, 1.0f);
     sz -= thickness * 0.5f;
     pos += ImVec2(thickness * 0.25f, thickness * 0.25f);
@@ -6046,6 +6067,9 @@ void ImGui::RenderArrowPointingAt(ImDrawList* draw_list, ImVec2 pos, ImVec2 half
 // and because the saved space means that the left-most tab label can stay at exactly the same position as the label of a loose window.
 void ImGui::RenderArrowDockMenu(ImDrawList* draw_list, ImVec2 p_min, float sz, ImU32 col)
 {
+    if (GImGuiSkin && GImGuiSkin->DockMenu) // ENGINE PATCH
+        return GImGuiSkin->DockMenu(draw_list, p_min, sz, col);
+
     draw_list->AddRectFilled(p_min + ImVec2(sz * 0.20f, sz * 0.15f), p_min + ImVec2(sz * 0.80f, sz * 0.30f), col);
     RenderArrowPointingAt(draw_list, p_min + ImVec2(sz * 0.50f, sz * 0.85f), ImVec2(sz * 0.30f, sz * 0.40f), ImGuiDir_Down, col);
 }
@@ -6071,6 +6095,14 @@ void ImGui::RenderRectFilledInRangeH(ImDrawList* draw_list, const ImRect& rect, 
     if (rounding == 0.0f)
     {
         draw_list->AddRectFilled(p0, p1, col, 0.0f);
+        return;
+    }
+
+    if (GImGuiSkin && GImGuiSkin->CutCorners) // ENGINE PATCH: the frame's own shape, limited to the filled range
+    {
+        draw_list->PushClipRect(p0, p1, true);
+        draw_list->AddRectFilled(rect.Min, rect.Max, col, rounding);
+        draw_list->PopClipRect();
         return;
     }
 

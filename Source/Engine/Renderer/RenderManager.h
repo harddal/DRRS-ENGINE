@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -60,6 +61,10 @@ struct RenderConfiguration
         // NOT in serialize() below -- stored separately, see the note there.
         textureQuality;
 
+    // Props farther than this from the camera are not drawn (world units, 0 = no
+    // limit). See PropManager::update for the exceptions. Stored like textureQuality.
+    float propCullDistance;
+
     template <class Archive>
     void serialize(Archive& archive)
     {
@@ -103,7 +108,8 @@ struct RenderConfiguration
         anisotropyFactor(0),
         antialiasingFactor(0),
         frameLimit(60),
-        textureQuality(0)
+        textureQuality(0),
+        propCullDistance(50.0f)
     {}
 };
 
@@ -1034,6 +1040,7 @@ public:
 
 class ClusteredLightManager;
 class DecalManager;
+class SceneOcclusion;
 
 class RenderManager
 {
@@ -1533,6 +1540,16 @@ public:
     // never get a capture, so they must never be told they have one.
     bool isRefractionCaptured() const   { return m_refractionCaptured && !m_renderingPreview; }
 
+    // --- Water currents ---
+    // The surface scrolls by the distance each body of water has flowed. That is
+    // accumulated here rather than computed as velocity * time, which would make
+    // the whole surface jump whenever a script changed the speed.
+    void setWaterCurrent(irr::u32 id, const irr::core::vector3df& velocity);
+    void removeWaterCurrent(irr::u32 id) { m_waterCurrents.erase(id); }
+    // World X/Z distance flowed; zero for an id with no current. normalTiling
+    // wraps it where the normal map repeats, 0 = do not wrap.
+    irr::core::vector2df waterCurrentOffset(irr::u32 id, float normalTiling) const;
+
     // --- Underwater camera effect (console: r_underwater) ---
     // GameplaySystem clears and refills the volume list every logic tick. The
     // renderer decides submersion itself, once per RENDERED frame, from the
@@ -1683,6 +1700,15 @@ public:
     ClusteredLightManager* clusteredLights() const { return m_clusteredLights; }
     // Screen-space decals (bullet holes, scorch marks) — spawn from game code.
     DecalManager* decals() const { return m_decalManager; }
+    // Skips nodes hidden behind brush walls. Never null.
+    SceneOcclusion* occlusion() const { return m_occlusion; }
+    // Next frame, draw the pre-pass with and without occlusion culling and log how
+    // many pixels differ (r_occlusion check).
+    void requestOcclusionCheck() { m_occlusionCheck = true; }
+
+    // Live value of RenderConfiguration::propCullDistance; the menu saves it.
+    void  setPropCullDistance(float d) { m_configuration.propCullDistance = d > 0.0f ? d : 0.0f; }
+    float propCullDistance() const     { return m_configuration.propCullDistance; }
     // True while the Entity Builder / Particle Designer preview scene renders;
     // the preview uses its own camera + lights, so shaders fall back to the
     // legacy 8-light path for those draws.
@@ -1987,6 +2013,17 @@ public:
     bool                  m_waterRefractEnabled = true;     // r_water_refract
     bool                  m_refractionCaptured  = false;    // valid for this frame's transparent pass
 
+    // Water currents by entity id, advanced once per drawn frame.
+    struct WaterCurrent
+    {
+        irr::core::vector3df velocity;
+        double offsetX = 0.0;
+        double offsetZ = 0.0;
+    };
+    void advanceWaterCurrents();
+    std::unordered_map<irr::u32, WaterCurrent> m_waterCurrents;
+    irr::u32              m_waterCurrentTime    = 0;        // ms, last advance
+
     // Underwater camera pass. Picks the volume this frame's near plane is in,
     // fills m_underwaterCallback and toggles the "underwater" chain pass.
     void updateUnderwaterPass();
@@ -2019,6 +2056,11 @@ public:
 
     // Screen-space decals
     DecalManager*          m_decalManager     = nullptr;
+
+    // Occlusion culling
+    SceneOcclusion*        m_occlusion        = nullptr;
+    bool                   m_occlusionCheck   = false;
+    void checkOcclusion();
 
     // Per-frame UBO (std140 "PerFrame" block, binding point 0). Holds time,
     // camera basis, fog, ambient, shadow params, cluster params — everything

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <deque>
 #include <fstream>
 #include <string>
@@ -55,6 +56,10 @@ namespace
     const char* k_meshRoot = "content/mesh/";
     const char* k_iconRoot = "content/mesh_icon/";
 
+    // Entity presets (see Look) are keyed by .ent path and get their own folder.
+    const char* k_entityRoot     = "content/entity/";
+    const char* k_entityIconRoot = "content/mesh_icon/_entity/";
+
     // ---------------------------------------------------------------------
     // Cache state
     // ---------------------------------------------------------------------
@@ -76,6 +81,7 @@ namespace
     std::unordered_map<std::string, Entry> s_entries;
     std::deque<std::string>                s_queue;
     std::unordered_set<std::string>        s_queued;   // membership test for s_queue
+    std::unordered_map<std::string, Look>  s_looks;    // keys that are not plain meshes
 
     // Bake infrastructure, created on the first bake and kept.
     ISceneManager*  s_iconSM       = nullptr;
@@ -90,6 +96,7 @@ namespace
     IAnimatedMeshSceneNode* s_armedNode = nullptr;
     IAnimatedMesh*  s_armedMesh         = nullptr;
     bool            s_armedMeshWasCached = false;
+    s32             s_armedMeshRefs     = 0;      // before our node took one
     std::vector<std::string> s_armedNewTextures;  // uploaded by this bake only
     unsigned int    s_armedRenderCount  = 0;
 
@@ -113,6 +120,10 @@ namespace
     std::string iconPathFor(const std::string& meshPath)
     {
         std::string rel = normalizeSlashes(meshPath);
+
+        const std::string entityPrefix = k_entityRoot;
+        if (rel.compare(0, entityPrefix.size(), entityPrefix) == 0)
+            return std::string(k_entityIconRoot) + rel.substr(entityPrefix.size()) + ".png";
 
         const std::string prefix = k_meshRoot;
         if (rel.size() > prefix.size() && rel.compare(0, prefix.size(), prefix) == 0)
@@ -375,7 +386,12 @@ namespace
 
             RenderManager* rm = RenderManager::Get();
 
-            s_armedMeshWasCached = meshIsCached(path);
+            // 'path' is the icon's key; for an entity preset the mesh is elsewhere.
+            const auto        lookIt   = s_looks.find(path);
+            const Look*       look     = lookIt != s_looks.end() ? &lookIt->second : nullptr;
+            const std::string meshPath = look ? look->mesh : path;
+
+            s_armedMeshWasCached = meshIsCached(meshPath);
             std::unordered_set<std::string> before = textureNameSnapshot();
 
             IAnimatedMesh* mesh = nullptr;
@@ -384,7 +400,7 @@ namespace
                 // keeps the full-resolution textures the open scene uploaded.
                 RenderManager::ScopedTextureSizeCap cap(
                     s_armedMeshWasCached ? 0 : k_bakeTextureCap);
-                mesh = rm->loadMesh(path);
+                mesh = rm->loadMesh(meshPath);
             }
 
             if (!mesh || mesh->getMeshBufferCount() == 0)
@@ -398,6 +414,8 @@ namespace
                 continue;   // try the next job in this same update
             }
 
+            s_armedMeshRefs = mesh->getReferenceCount();
+
             IAnimatedMeshSceneNode* node = s_iconSM->addAnimatedMeshSceneNode(mesh);
             if (!node)
             {
@@ -406,6 +424,15 @@ namespace
             }
             node->setPosition(vector3df(0, 0, 0));
             node->setAnimationSpeed(0.0f);   // icons are a still, never frame 1 of a walk
+            if (look)
+            {
+                // Before applyIconMaterials(), which fills an empty slot 0.
+                // Not size-capped: they are evicted next frame anyway, and one
+                // that has to stay (see teardownArmed) is then full resolution.
+                for (const auto& t : look->textures)
+                    if (ITexture* tex = rm->driver()->getTexture(t.second.c_str()))
+                        node->setMaterialTexture(static_cast<u32>(t.first), tex);
+            }
             applyIconMaterials(node);
             node->updateAbsolutePosition();
 
@@ -569,11 +596,22 @@ namespace
         // one leaves a dangling pointer. Node, then mesh, then textures.
         if (s_armedNode) { s_armedNode->remove(); s_armedNode = nullptr; }
 
-        if (s_armedMesh && !s_armedMeshWasCached)
+        // Clicking an entry places it, and the click can land in the one frame
+        // its own icon is being baked. The scene then draws this very mesh, and
+        // evicting its textures would leave that node with dangling pointers. A
+        // reference we did not take is how that shows; keep everything.
+        const bool inUse = s_armedMesh && s_armedMesh->getReferenceCount() > s_armedMeshRefs;
+        if (inUse)
+            spdlog::info("PropIconCache: '{}' went into use during its bake; not evicting it",
+                         s_armedPath);
+
+        if (s_armedMesh && !s_armedMeshWasCached && !inUse)
             rm->sceneManager()->getMeshCache()->removeMesh(s_armedMesh);
         s_armedMesh = nullptr;
 
-        if (!s_armedMeshWasCached)
+        // A cached mesh uploaded nothing itself, so for one of those the list is
+        // only what a Look loaded.
+        if (!inUse)
         {
             IVideoDriver* driver = rm->driver();
             for (const std::string& name : s_armedNewTextures)
@@ -710,6 +748,33 @@ unsigned int iconFor(const std::string& meshPath)
     return 0;
 }
 
+void setLook(const std::string& key, const Look& look)
+{
+    auto it = s_looks.find(key);
+    if (it != s_looks.end())
+    {
+        if (it->second == look)
+            return;
+        it->second = look;
+        requestRebake(key);
+        return;
+    }
+    s_looks[key] = look;
+
+    // First sight this session: an icon older than the file that defines it was
+    // baked from something else. Only dropped here; iconFor() queues the bake
+    // when something wants to draw it.
+    boost::system::error_code ec;
+    const std::string iconPath = iconPathFor(key);
+    if (!fs::exists(iconPath, ec) || ec)
+        return;
+    const std::time_t iconTime   = fs::last_write_time(iconPath, ec);
+    if (ec) return;
+    const std::time_t sourceTime = fs::last_write_time(look.source, ec);
+    if (!ec && sourceTime > iconTime)
+        forget(key);
+}
+
 void requestRebake(const std::string& meshPath)
 {
     forget(meshPath);
@@ -784,6 +849,7 @@ void shutdown()
         s_iconCam = nullptr;
     }
     s_entries.clear();
+    // s_looks stays: EntityVisual registers a look once and keeps using its key.
 }
 
 } // namespace PropIconCache

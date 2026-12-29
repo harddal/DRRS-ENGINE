@@ -329,6 +329,9 @@ void updateChunkNode(BrushChunk& chunk, const std::vector<const Brush*>& brushes
             // left at the Irrlicht default (-1) — chunks are resolved by node
             // pointer via BrushManager::getChunkFromNode, never by entity ID.
             chunk.node = smgr->addAnimatedMeshSceneNode(animMesh);
+            // Real frustum planes; see PropManager::spawnNode.
+            if (chunk.node)
+                chunk.node->setAutomaticCulling(EAC_FRUSTUM_BOX);
         }
         else
         {

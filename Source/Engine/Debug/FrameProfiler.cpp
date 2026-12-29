@@ -13,11 +13,12 @@ namespace
 		"world update", "state update", "physics", "cloth sim", "cloth meshes", "ui", "animation", "draw+present",
 		" cpu shadow", " cpu drawAll", " cpu prepass",
 		" gpu shadow", " gpu drawAll", " gpu prepass", " gpu frame",
-		" prepass draws"   // a count, not ms
+		" prepass draws",  // a count, not ms
+		" cpu occlusion"   // part of cpu drawAll
 	};
 	// Stages that run per fixed tick (also reported per tick).
 	const bool kPerTick[FrameProfiler::STAGE_COUNT] = { true, true, true, true, false, false, false, false,
-	                                                     false, false, false, false, false, false, false, false };
+	                                                     false, false, false, false, false, false, false, false, false };
 
 	bool   s_on        = false;
 	double s_remaining = 0.0;   // ms of capture left

@@ -1,5 +1,6 @@
 #include "EditorInterface.h"
 #include "EditorInterface_Internal.h"
+#include "EditorSkin.h"
 
 #include "Editor/EditorState.h"
 #include "Editor/ImGuiLogSink.h"
@@ -33,68 +34,8 @@ bool g_resetDockLayout = false;
 std::string g_currentScenePath;
 std::vector<entityid> g_undoEntities;
 
-void SetIMGUI_SceneEditorTheme()
-{
-	// Accent: steel blue  #1A6CB0 / hover #2580CC / active #105088
-	// Base:   mid slate   #222530 / panel #2A2E3C / raised #313649
-
-	// -- Text --
-	ImGui::PushStyleColor(ImGuiCol_Text,                ImVec4(0.880f, 0.890f, 0.910f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TextDisabled,        ImVec4(0.420f, 0.440f, 0.480f, 1.000f));
-
-	// -- Backgrounds --
-	ImGui::PushStyleColor(ImGuiCol_WindowBg,            ImVec4(0.165f, 0.176f, 0.220f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_PopupBg,             ImVec4(0.145f, 0.153f, 0.192f, 0.980f));
-	ImGui::PushStyleColor(ImGuiCol_MenuBarBg,           ImVec4(0.118f, 0.125f, 0.157f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_Border,              ImVec4(0.255f, 0.267f, 0.325f, 1.000f));
-
-	// -- Widget surfaces (inputs, checkboxes, combos) --
-	ImGui::PushStyleColor(ImGuiCol_FrameBg,             ImVec4(0.200f, 0.212f, 0.263f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,      ImVec4(0.235f, 0.247f, 0.306f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_FrameBgActive,       ImVec4(0.102f, 0.196f, 0.333f, 1.000f));
-
-	// -- Headers (tree nodes, selectables, collapsing headers) --
-	ImGui::PushStyleColor(ImGuiCol_Header,              ImVec4(0.102f, 0.224f, 0.400f, 0.600f));
-	ImGui::PushStyleColor(ImGuiCol_HeaderHovered,       ImVec4(0.145f, 0.408f, 0.698f, 0.800f));
-	ImGui::PushStyleColor(ImGuiCol_HeaderActive,        ImVec4(0.145f, 0.408f, 0.698f, 1.000f));
-
-	// -- Title bars --
-	ImGui::PushStyleColor(ImGuiCol_TitleBg,             ImVec4(0.118f, 0.125f, 0.157f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed,    ImVec4(0.118f, 0.125f, 0.157f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TitleBgActive,       ImVec4(0.102f, 0.216f, 0.388f, 1.000f));
-
-	// -- Buttons --
-	ImGui::PushStyleColor(ImGuiCol_Button,              ImVec4(0.122f, 0.129f, 0.161f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_ButtonHovered,       ImVec4(0.145f, 0.408f, 0.698f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_ButtonActive,        ImVec4(0.102f, 0.314f, 0.565f, 1.000f));
-
-	// -- Sliders & checkmarks --
-	ImGui::PushStyleColor(ImGuiCol_SliderGrab,          ImVec4(0.145f, 0.408f, 0.698f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_SliderGrabActive,    ImVec4(0.200f, 0.490f, 0.800f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_CheckMark,           ImVec4(0.200f, 0.540f, 0.900f, 1.000f));
-
-	// -- Scrollbar --
-	ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,       ImVec4(0.255f, 0.267f, 0.325f, 1.000f));
-
-	// -- Separators --
-	ImGui::PushStyleColor(ImGuiCol_Separator,           ImVec4(0.255f, 0.267f, 0.325f, 1.000f));
-
-	// -- Tabs --
-	ImGui::PushStyleColor(ImGuiCol_Tab,                 ImVec4(0.130f, 0.137f, 0.173f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TabHovered,          ImVec4(0.118f, 0.314f, 0.553f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TabActive,           ImVec4(0.102f, 0.224f, 0.416f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TabUnfocused,        ImVec4(0.130f, 0.137f, 0.173f, 1.000f));
-	ImGui::PushStyleColor(ImGuiCol_TabUnfocusedActive,  ImVec4(0.082f, 0.165f, 0.298f, 1.000f));
-
-	// -- Docking --
-	ImGui::PushStyleColor(ImGuiCol_DockingPreview,      ImVec4(0.145f, 0.408f, 0.698f, 0.700f));
-	ImGui::PushStyleColor(ImGuiCol_DockingEmptyBg,      ImVec4(0.118f, 0.125f, 0.157f, 1.000f));
-}
-
 void EditorInterface::draw()
 {
-	SetIMGUI_SceneEditorTheme();
-
 	detectKeyShortcuts();
 
 	ImGuiIO& io = ImGui::GetIO();
@@ -164,7 +105,7 @@ void EditorInterface::draw()
 		ImGui::DockSpace(dockspaceId, ImVec2(0.0f, ds_height));
 
 		// Restore opaque WindowBg for all child windows drawn inside this fullscreen container.
-		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.165f, 0.176f, 0.220f, 1.0f));
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorSkin::kPanel);
 
 		draw_menubar_main();
 
@@ -215,8 +156,6 @@ void EditorInterface::draw()
 	drawMaterialEditorWindow();
 	draw_quit_prompt();
 	draw_invalid_playerstart_prompt();
-
-	ImGui::PopStyleColor(30); // theme colors
 }
 
 void EditorInterface::showExclusivePanel(ExclusivePanel panel)
